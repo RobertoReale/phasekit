@@ -38,6 +38,9 @@ history records it (2026-08-25 to 2026-11-17). The date is set when the release 
   decides how it resumes.
 - A sequence comes back after a reboot, and a runner that was killed is restarted.
 - Targets with no commits, notes-only phases and a deleted plan are handled.
+- `run`, `reply`, `continue`, `finish`, `merge` and `auto` refuse to run on the phasekit
+  checkout they were loaded from, and say how to work in a separate clone instead. `-DryRun`
+  and the read-only commands still work there.
 - `phasekit pause` and `phasekit resume` stop a sequence, everything the agent left running
   included, and carry on in the same conversation.
 - A gate can declare that one refusal is not an answer; the one stop that always has the same
