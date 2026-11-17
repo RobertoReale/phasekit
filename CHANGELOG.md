@@ -1,0 +1,101 @@
+# Changelog
+
+Every notable change to phasekit is recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
+version you are running, and every agent log opens with the same line.
+
+## [1.0.0] - Unreleased
+
+The first numbered version. It gathers everything built since the first commit, as the git
+history records it (2026-08-25 to 2026-11-17). The date is set when the release is tagged.
+
+### Added
+
+#### Running a plan
+
+- A plan-driven runner for unattended agent sessions: one phase per headless run, on its own
+  `plan/phase-<n>` branch, one commit per task, the gates green before each commit.
+- `phasekit init` scaffolds `PLAN.md`, `PROMPTS.md`, `AGENT-RULES.md` and `phasekit.json`.
+- Run a single task, not only a whole phase.
+- `phasekit reply` answers a question in the same conversation, from `-Text` or `-File`.
+- `phasekit continue` picks up an interrupted phase; `phasekit finish` commits work whose
+  conversation is gone.
+- `phasekit check` and `phasekit merge` verify a finished phase and merge it into the main
+  branch, honouring `mainBranch`.
+- The prompt tells the agent where the plan and the prompts actually are, skips a gate run
+  already measured on the same tree, and hands on the previous target's last report.
+- `strictMcp` starts sessions with no MCP server.
+- `phasekit version` prints the phasekit, pwsh and OS versions, and every agent log opens
+  with the same line.
+
+#### Unattended sequences
+
+- `phasekit auto` walks `autoSequence` unattended: run, verify, merge, next, with an optional
+  `-Push` that retries a network failure and refuses a rejected push.
+- Targets appended to `autoSequence` while `auto` runs are picked up.
+- An interrupted target resumes instead of restarting; work on the branch, not the session,
+  decides how it resumes.
+- A sequence comes back after a reboot, and a runner that was killed is restarted.
+- Targets with no commits, notes-only phases and a deleted plan are handled.
+- `phasekit pause` and `phasekit resume` stop a sequence, everything the agent left running
+  included, and carry on in the same conversation.
+- A gate can declare that one refusal is not an answer; the one stop that always has the same
+  answer is answered.
+- A fast `verify` mode runs the slow gates once per milestone.
+
+#### Usage limits, accounts and resilience
+
+- A usage limit is waited out until its announced reset, and the wait survives the machine
+  suspending.
+- A dropped connection, a machine with no network, a spent allowance and an expired login are
+  told apart; only the latest attempt decides.
+- A full context window is recovered in a fresh conversation, within `maxContextRestarts`.
+- A context ceiling caps how large a session grows.
+- `phasekit account` switches the Claude account runs use when an allowance runs out, before
+  `limitFallback` hands the target to another model; fix rounds fall back too.
+- An agent that has gone silent is stopped and resumed (`stallMinutes`).
+- The agent's output is decoded as UTF-8, and a reader of its log no longer stops the run.
+
+#### Models and agents
+
+- Effort chosen per target, and tiers that pick the model per task (`autoTier`).
+- Any model on Google Antigravity, written `agy:<model>`, as a second quota.
+- `phasekit models` shows which model and effort each target runs on, and why.
+
+#### Review, arbiter and lessons
+
+- An independent, read-only reviewer (`review`, `reviewModel`) and fix rounds (`fixRounds`),
+  also on demand with `phasekit review <target>`.
+- An arbiter that answers a stopped target's technical questions (`arbiter`).
+- Lessons: what one agent learns, the next ones are told; `phasekit lessons` lists them, and
+  `add` and `drop` edit them by hand.
+
+#### Planning
+
+- `phasekit draft` writes the plan with you in an interactive session.
+- `phasekit lint` checks the plan mechanically: ledger, task sections, sequence, gates, and
+  `phasekit auto` refuses a plan with errors.
+- `phasekit steps` shows what each phase and target is, in the plan's own words.
+
+#### Seeing what happens
+
+- The run is streamed as one readable line per event, and `phasekit logs` follows it across
+  phase boundaries; `-Full` adds whole commands, edits, tool output and thinking markers.
+- A detached run (`-Detach`) survives the terminal closing and can be read while it runs.
+- `phasekit status` and `phasekit dashboard` show how far a sequence has got and how long is
+  left.
+- `phasekit spend` shows what each target cost: requests, peak context, tokens, and Claude's
+  own allowance readings per account.
+- `phasekit forecast` says when the sequence ends, usage limits, resets and the time between
+  targets included.
+- A stop note names the failed gate, quotes its output and quotes what the agent said last.
+
+#### Platforms and project
+
+- Runs on Windows, macOS and Linux.
+- One test runner, `tools/run-tests.ps1`, shared by CI and the gates.
+- Licensed under Apache 2.0; versions published before 15 November 2026 remain available
+  under MIT.
+
+[1.0.0]: https://github.com/RobertoReale/phasekit/commits/main

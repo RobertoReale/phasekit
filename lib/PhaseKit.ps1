@@ -3,6 +3,20 @@
 
 $ErrorActionPreference = 'Stop'
 
+# Which phasekit this is. CHANGELOG.md has an entry for every value it has taken; the owner
+# tags the release, never a run.
+$script:PhaseKitVersion = '1.0.0'
+
+function Get-PhaseKitVersionLine {
+    <#
+        "phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)": what `phasekit version`
+        prints and the first line of every agent log, so a bug report, or a log attached to
+        one, says which phasekit it ran on and where.
+    #>
+    $os = ([string] [System.Runtime.InteropServices.RuntimeInformation]::OSDescription).Trim()
+    return "phasekit $script:PhaseKitVersion (pwsh $($PSVersionTable.PSVersion), $os)"
+}
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -2457,6 +2471,12 @@ function Invoke-Agent {
             }
         }
         $env:CLAUDE_CONFIG_DIR = $account.dir
+    }
+    # A new log opens with the version line. Every retry, resume and restart appends to the
+    # same log, so only the first attempt finds it missing or empty. It is a phasekit note,
+    # which every reader of the log already skips, so old logs without it read the same.
+    if (-not (Test-Path -LiteralPath $LogPath) -or (Get-Item -LiteralPath $LogPath).Length -eq 0) {
+        try { Add-LogLine -LogPath $LogPath -Line "$script:NoteMarker $(Get-PhaseKitVersionLine)" } catch { }
     }
     # Which account this attempt runs under, in the log itself: the allowance readings
     # that follow belong to it, and `phasekit dashboard` shows them per account.
