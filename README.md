@@ -161,6 +161,7 @@ anything.
 | `phasekit lessons drop <id>` | Retire one by hand; `-Text` says why |
 | `phasekit review <target>` | An independent, read-only review of a target's branch as it stands ([details](#a-second-opinion-and-a-second-chance-review-and-fixrounds)) |
 | `phasekit models` | Which model and effort each target runs on, and why ([details](#many-models-one-plan-tiers-the-right-model-per-task-and-a-second-quota)) |
+| `phasekit version` | Which phasekit, pwsh and OS this is: `phasekit 1.0.0 (pwsh <x>, <os>)`. Every agent log opens with the same line, so a bug report can quote either |
 
 Useful flags: `-Detach` (survives closing the terminal), `-DryRun` (print the prompt and
 the exact `claude` command, run nothing), `-Watch` (redraw the dashboard), `-NoBranch`,
@@ -1042,6 +1043,7 @@ Others solve the same problem differently, and two of phasekit's options come fr
 - [docs/method.md](docs/method.md) — why the plan is shaped this way
 - [docs/writing-a-plan.md](docs/writing-a-plan.md) — how to write tasks an agent can execute
 - [docs/troubleshooting.md](docs/troubleshooting.md) — the failure modes, and what they look like
+- [CHANGELOG.md](CHANGELOG.md) — what each version added
 
 ## Licence
 

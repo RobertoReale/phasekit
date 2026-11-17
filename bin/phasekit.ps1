@@ -24,6 +24,7 @@
     phasekit steps                      # what each phase and target is about
     phasekit steps G.2                  # that one target, in full
     phasekit logs -Follow               # watch a detached run
+    phasekit version                    # which phasekit, pwsh and OS, for a bug report
 #>
 
 [CmdletBinding()]
@@ -144,6 +145,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit lessons drop <id>       retire one by hand (-Text gives the reason)
   phasekit pause                   stop the sequence now; nothing restarts it until resume
   phasekit resume                  carry on where the pause stopped, same conversation
+  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report
 
 Options
   -Detach          run in a process that survives this terminal closing, then follow it
@@ -2657,6 +2659,8 @@ switch ($Command.ToLowerInvariant()) {
     'lessons' { exit (Invoke-Lessons) }
     'lint' { exit (Invoke-Lint) }
     'draft' { exit (Invoke-Draft) }
+    # Output, not host text: `phasekit version > version.txt` and a test can both capture it.
+    'version' { Get-PhaseKitVersionLine; exit 0 }
     'models' {
         # Which model and effort each target of the sequence will run on, and why. Not $item:
         # at this level that is the script's own -Item parameter, typed [string], and a
