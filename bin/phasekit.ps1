@@ -226,6 +226,62 @@ function Initialize-Run {
     return $cfg
 }
 
+function Get-GitTopLevel {
+    # The repository's top-level as git spells it, or $null outside a repository.
+    param([string] $Dir)
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { return $null }
+    $top = [string] (git -C $Dir rev-parse --show-toplevel 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $top.Trim()) { return $null }
+    return $top.Trim()
+}
+
+function Assert-NotInstallation {
+    <#
+        Invariant 1 as a check instead of a convention. The commands that check out
+        branches, commit or merge refuse to run when the project is the phasekit checkout
+        this script was loaded from: every other project's runner loads that checkout on
+        every call, and would pick up whatever half-written branch the sequence had left
+        checked out there.
+
+        Both sides are git top-levels, because git spells them the same way (case,
+        separators, links resolved) where two hand-built paths need not agree. A phasekit
+        that is not a repository top-level of its own, unpacked from an archive or vendored
+        inside a project, is never the project's top-level, so it is never refused.
+
+        A missing or broken phasekit.json is left to the command itself to report.
+    #>
+    param([Parameter(Mandatory)] [string] $CommandName)
+
+    $install = Get-GitTopLevel -Dir $root
+    if (-not $install) { return }
+    $prefix = [string] (git -C $root rev-parse --show-prefix 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $prefix.Trim()) { return }
+
+    try { $cfg = Get-PhaseKitConfig -Path $Config } catch { return }
+
+    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    foreach ($dir in @($cfg.codeDir, $cfg.workingDir)) {
+        $top = Get-GitTopLevel -Dir $dir
+        if (-not $top -or -not [string]::Equals($top, $install, $comparison)) { continue }
+
+        $bin = Join-Path $root 'bin' 'phasekit.ps1'
+        Write-Host ''
+        Write-Host "  phasekit $CommandName refused: $top is the phasekit installation this command was loaded from." -ForegroundColor Red
+        Write-Host '  Other projects load this checkout on every call, and a sequence here would leave them' -ForegroundColor Red
+        Write-Host '  running whatever branch it had checked out.' -ForegroundColor Red
+        Write-Host ''
+        Write-Host '  Work in a separate clone instead, and drive it from this installation:'
+        Write-Host "    git clone `"$top`" ../phasekit-dev"
+        Write-Host '    cd ../phasekit-dev'
+        Write-Host "    pwsh -NoProfile -File `"$bin`" $CommandName"
+        Write-Host ''
+        Write-Host '  -DryRun and the read-only commands (status, check, dashboard, lint, steps, models,' -ForegroundColor DarkGray
+        Write-Host '  forecast, spend, logs, version) still work here.' -ForegroundColor DarkGray
+        Write-Host ''
+        exit 1
+    }
+}
+
 function New-LogPath {
     param($Config, [string] $Phase)
     $safe = $Phase -replace '[^\w.-]', '_'
@@ -1749,6 +1805,14 @@ function Invoke-Logs {
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
+
+# Invariant 1: never a sequence on the installation itself. Checked before detaching, so a
+# refusal is said in this terminal rather than in a child nobody is watching. A dry run
+# changes nothing and is let through; merge has no dry run, so it is always checked.
+$verb = $Command.ToLowerInvariant()
+if ($verb -eq 'merge' -or ($verb -in @('run', 'reply', 'continue', 'finish', 'auto') -and -not $DryRun)) {
+    Assert-NotInstallation -CommandName $verb
+}
 
 # Detaching forwards the same command minus -Detach, so the child does the real work.
 if ($Detach -and -not $env:PHASEKIT_DETACHED) {

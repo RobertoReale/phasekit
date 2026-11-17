@@ -84,6 +84,18 @@ function phasekit { & "C:\path\to\phasekit\bin\phasekit.ps1" @args }   # Windows
 function phasekit { & "$HOME/phasekit/bin/phasekit.ps1" @args }         # macOS, Linux
 ```
 
+That checkout is the installation every project's runs load, so phasekit never runs a sequence
+on it: `run`, `reply`, `continue`, `finish`, `merge` and `auto` refuse there, because the branch
+a sequence checks out would be the code every other runner loads next. `-DryRun` and the
+read-only commands still work. To use phasekit on phasekit itself, run it in a separate clone
+and drive that clone from the installation:
+
+```powershell
+git clone C:\path\to\phasekit ..\phasekit-dev
+cd ..\phasekit-dev
+phasekit auto
+```
+
 ## Quickstart
 
 ```powershell
