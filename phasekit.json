@@ -1,0 +1,87 @@
+{
+  "workingDir": ".",
+  "codeDir": ".",
+
+  "plan": "PLAN.md",
+  "prompts": "PROMPTS.md",
+  "logDir": ".phasekit/logs",
+
+  "model": "opus",
+  "effort": "high",
+
+  "mainBranch": "main",
+  "branchPrefix": "plan/phase-",
+  "requireCleanTree": true,
+  "autoCompact": 150000,
+  "strictMcp": true,
+  "notify": true,
+  "verify": "full",
+
+  "planSections": ["Problem", "Change", "Blast radius", "Done when"],
+
+  "review": true,
+  "reviewModel": ["opus", "agy:gemini-4-hydrogen-high"],
+  "reviewEffort": "high",
+  "fixRounds": ["same", "opus/xhigh"],
+
+  "autoTier": true,
+  "tiers": {
+    "mechanical": "sonnet/medium",
+    "standard": "opus/high",
+    "hard": "opus/xhigh"
+  },
+
+  "arbiter": true,
+  "arbiterModel": "agy:claude-opus-5-5-high",
+
+  "usageLimit": {
+    "maxRetries": 10,
+    "waitMinutes": 20,
+    "maxContextRestarts": 2
+  },
+
+  "gates": [
+    { "name": "plan lint", "cwd": ".", "run": "pwsh -NoProfile -File bin/phasekit.ps1 lint" }
+  ],
+
+  "autoSequence": [
+    { "target": "0.1", "tier": "mechanical", "note": "adds the pwsh suite gate" },
+    { "target": "0.2", "tier": "standard" },
+    { "target": "0.3", "tier": "standard" },
+    { "target": "1.1", "tier": "standard", "note": "ends by asking D1" },
+    { "target": "1.2", "tier": "standard", "note": "decision gate D1: stops for the owner until PLAN.md section 3 has an answer" },
+    { "target": "1.3", "tier": "standard" },
+    { "target": "1.4", "tier": "standard", "note": "adds the links gate" },
+    { "target": "1.5", "tier": "hard" },
+    { "target": "1.6", "tier": "standard" },
+    { "target": "2.1", "tier": "standard" },
+    { "target": "2.2", "tier": "standard", "note": "adds the contract (pwsh) gate" },
+    { "target": "2.3", "tier": "standard" },
+    { "target": "2.4", "tier": "hard" },
+    { "target": "2.5", "tier": "standard" },
+    { "target": "2.6", "tier": "hard" },
+    { "target": "2.7", "tier": "standard" },
+    { "target": "2.8", "tier": "standard" },
+    { "target": "3.1", "tier": "standard", "note": "adds the contract (python) and python static gates" },
+    { "target": "3.2", "tier": "mechanical" },
+    { "target": "3.3", "tier": "standard" },
+    { "target": "3.4", "tier": "standard" },
+    { "target": "3.5", "tier": "standard" },
+    { "target": "3.6", "tier": "standard" },
+    { "target": "3.7", "tier": "standard" },
+    { "target": "3.8", "tier": "standard" },
+    { "target": "3.9", "tier": "hard" },
+    { "target": "3.10", "tier": "hard" },
+    { "target": "3.11", "tier": "hard" },
+    { "target": "3.12", "tier": "standard" },
+    { "target": "3.13", "tier": "standard" },
+    { "target": "3.14", "tier": "hard" },
+    { "target": "3.15", "tier": "hard" },
+    { "target": "3.16", "tier": "mechanical" },
+    { "target": "4.1", "tier": "hard" },
+    { "target": "4.2", "tier": "standard" },
+    { "target": "4.3", "tier": "standard" },
+    { "target": "4.4", "tier": "standard" },
+    { "target": "4.5", "tier": "standard" }
+  ]
+}
