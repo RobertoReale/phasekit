@@ -80,7 +80,7 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 | Gate | Command | Green means | From |
 |---|---|---|---|
 | plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
-| pwsh suite | `pwsh -NoProfile -File tools/run-tests.ps1` | exit 0, every `tests/*.tests.ps1` passes | [0.1] |
+| pwsh suite | `pwsh -NoProfile -File tools/run-tests.ps1` | exit 0, every `tests/*.tests.ps1` passes | now |
 | contract (pwsh) | `uv run --extra dev python -m pytest -q tests/contract --impl pwsh` | 0 failed | [2.2] |
 | contract (python) | `uv run --extra dev python -m pytest -q tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | [3.1] |
 | python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | [3.1] |
@@ -1087,7 +1087,7 @@ shares the quota with it.
 
 Ticked only when the commit exists.
 
-- [ ] 0.1 One test runner for CI and the gates
+- [x] 0.1 One test runner for CI and the gates
 - [ ] 0.2 A version number, a changelog, phasekit version
 - [ ] 0.3 Refuse to run a sequence on the installation itself
 - [ ] 1.1 What the providers' terms actually say

@@ -20,15 +20,4 @@ jobs:
 
       - name: Run every test file
         shell: pwsh
-        run: |
-          $PSVersionTable.PSVersion
-          $failed = @()
-          foreach ($t in Get-ChildItem tests -Filter '*.tests.ps1' | Sort-Object Name) {
-            Write-Host "::group::$($t.Name)"
-            pwsh -NoProfile -File $t.FullName
-            $code = $LASTEXITCODE
-            Write-Host '::endgroup::'
-            if ($code -ne 0) { $failed += $t.Name; Write-Host "::error::$($t.Name) failed (exit $code)" }
-            else { Write-Host "ok  $($t.Name)" }
-          }
-          if ($failed.Count) { Write-Host "Failed: $($failed -join ', ')"; exit 1 }
+        run: pwsh -NoProfile -File tools/run-tests.ps1

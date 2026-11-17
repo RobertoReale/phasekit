@@ -41,7 +41,8 @@
   },
 
   "gates": [
-    { "name": "plan lint", "cwd": ".", "run": "pwsh -NoProfile -File bin/phasekit.ps1 lint" }
+    { "name": "plan lint", "cwd": ".", "run": "pwsh -NoProfile -File bin/phasekit.ps1 lint" },
+    { "name": "pwsh suite", "cwd": ".", "run": "pwsh -NoProfile -File tools/run-tests.ps1" }
   ],
 
   "autoSequence": [
