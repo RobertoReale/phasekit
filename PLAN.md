@@ -69,8 +69,8 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 |---|---|---|---|
 | plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
 | pwsh suite | `pwsh -NoProfile -File tools/run-tests.ps1` | exit 0, every `tests/*.tests.ps1` passes | now |
-| contract (pwsh) | `uv run --extra dev python -m pytest -q tests/contract --impl pwsh` | 0 failed | [2.2] |
-| contract (python) | `uv run --extra dev python -m pytest -q tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | [3.1] |
+| contract (pwsh) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh` | 0 failed | now |
+| contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | [3.1] |
 | python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | [3.1] |
 
 Python gates run through `uv run`, so the dev tools (pytest, ruff, mypy) live in the project's
@@ -1131,7 +1131,7 @@ Ticked only when the commit exists.
 - [x] 0.3 Refuse to run a sequence on the installation itself
 - [x] 1.1 What the providers' terms actually say
 - [x] 2.1 Fake CLIs in Python
-- [ ] 2.2 The contract harness
+- [x] 2.2 The contract harness
 - [ ] 2.3 Contract: plan and inspection commands
 - [ ] 2.4 Contract: runs and sequences
 - [ ] 2.5 Contract: limits, accounts, models

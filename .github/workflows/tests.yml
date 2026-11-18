@@ -21,3 +21,20 @@ jobs:
       - name: Run every test file
         shell: pwsh
         run: pwsh -NoProfile -File tools/run-tests.ps1
+
+  # The language-neutral behaviour contract (tests/contract), against the pwsh implementation.
+  # It drives phasekit through the Python fakes of tests/fakes, so it spends nothing either.
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Run the contract against pwsh
+        shell: pwsh
+        run: uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh

@@ -1,0 +1,507 @@
+"""
+The harness of the behaviour contract (PLAN.md 2.2).
+
+A contract test drives the `phasekit` command as a black box and checks only what a user or a
+project can observe: exit codes, stdout, files, git state. The same test drives either
+implementation:
+
+    uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh
+    uv run --extra dev python -m pytest -q -n auto tests/contract --impl python
+
+What it gives a test:
+
+- `--impl pwsh|python` (default: PHASEKIT_IMPL, else pwsh) picks the command the `phasekit`
+  fixture runs: `pwsh -NoProfile -File bin/phasekit.ps1` or `python -m phasekit`.
+- `@pytest.mark.area(...)` names every port area a test needs (AREAS). With --impl python a
+  test runs only when all of its areas are listed in ported.txt; the others are deselected,
+  and a run that selects nothing is green.
+- `empty_repo` (a git repository with one commit and nothing else) and `repo` (the same with a
+  minimal plan), each in the test's own temporary folder, so the tests run in parallel.
+- The Python fakes of tests/fakes first on PATH for every call, and a guard that fails the test
+  before the call when `claude` or `agy` would resolve anywhere else (invariant 5).
+- `State`, which reads the files of invariant 4 the way phasekit writes them.
+
+Tests call commands with the pwsh flag spelling (`-DryRun`, `-Json`); the Python CLI accepts
+it as well (PLAN.md 3.1). Standard library and pytest only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+FAKES = ROOT / "tests" / "fakes"
+TEMPLATES = ROOT / "templates"
+PORTED = Path(__file__).with_name("ported.txt")
+
+IMPLS = ("pwsh", "python")
+
+# The areas of PLAN.md Phase 3, one per port task (3.2 to 3.16).
+AREAS = (
+    "config", "plan", "git", "gates", "lessons", "prompt", "models", "streams", "limits",
+    "forecast", "review", "runs", "sequence", "resilience", "draft",
+)
+
+# The environment variables the fakes read (tests/README.md). Each call starts with none of
+# them set, so a value left in the caller's environment never steers a test.
+FAKE_VARS = (
+    "PK_FAKE_DIR", "PK_REVIEWS", "PK_FIX_AT", "PK_TAMPER", "PK_ASK", "PK_ASK_ON_FIX",
+    "PK_ARBITER", "PK_CLAUDE_LIMIT", "PK_CLAUDE_LIMIT_ACCOUNTS", "PK_CLAUDE_LIMIT_KINDS",
+    "PK_CLAUDE_AUTH_ACCOUNTS", "PK_CLAUDE_LOGGED_OUT", "PK_AGY_MODELS", "PK_AGY_LIMIT",
+    "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
+)
+
+DEFAULT_TIMEOUT = 600
+
+
+# ---------------------------------------------------------------------------
+# Options, markers, selection
+# ---------------------------------------------------------------------------
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--impl",
+        choices=IMPLS,
+        default=os.environ.get("PHASEKIT_IMPL") or "pwsh",
+        help="the implementation the contract drives: pwsh (bin/phasekit.ps1) or python "
+             "(python -m phasekit). Default: PHASEKIT_IMPL, else pwsh.",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "area(*names): the port areas a contract test needs (" + ", ".join(AREAS) + "). "
+        "With --impl python it runs only when all of them are in tests/contract/ported.txt.",
+    )
+    impl = config.getoption("--impl")
+    if impl not in IMPLS:
+        # A default from PHASEKIT_IMPL is not checked by argparse's choices.
+        raise pytest.UsageError(f"--impl (or PHASEKIT_IMPL) must be pwsh or python, not {impl!r}")
+
+
+def read_ported(path: Path = PORTED) -> set[str]:
+    """The areas listed in ported.txt: one per line; blank lines and # comments are skipped."""
+    names = set()
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line not in AREAS:
+            raise pytest.UsageError(f"{path.name}: {line!r} is not an area ({', '.join(AREAS)})")
+        names.add(line)
+    return names
+
+
+def item_areas(item: pytest.Item) -> set[str]:
+    names: set[str] = set()
+    for mark in item.iter_markers("area"):
+        names.update(mark.args)
+    return names
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    problems = []
+    for item in items:
+        names = item_areas(item)
+        if not names:
+            problems.append(f"{item.nodeid}: no @pytest.mark.area(...)")
+        unknown = sorted(n for n in names if n not in AREAS)
+        if unknown:
+            problems.append(f"{item.nodeid}: unknown area {', '.join(unknown)}")
+    if problems:
+        raise pytest.UsageError("every contract test names its areas (" + ", ".join(AREAS) + "):\n  "
+                                + "\n  ".join(problems))
+
+    if config.getoption("--impl") != "python":
+        return
+    ported = read_ported()
+    keep, drop = [], []
+    for item in items:
+        (keep if item_areas(item) <= ported else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    # With --impl python, nothing selected means nothing is ported yet: green, not exit 5.
+    if session.config.getoption("--impl") == "python" and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
+        session.exitstatus = pytest.ExitCode.OK
+
+
+# ---------------------------------------------------------------------------
+# The guard: no call reaches a real claude or agy (invariant 5)
+# ---------------------------------------------------------------------------
+
+def _is_command(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    return os.name == "nt" or path.suffix == ".ps1" or os.access(path, os.X_OK)
+
+
+def resolve_command(name: str, path_value: str) -> Path | None:
+    """
+    Where a caller looking `name` up on this PATH would land: the first PATH folder holding
+    `name.ps1` (pwsh resolves a script before an executable in the same folder), or `name`
+    with one of PATHEXT's extensions on Windows, or an executable `name` elsewhere.
+    """
+    exts = [""]
+    if os.name == "nt":
+        exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in path_value.split(os.pathsep):
+        if not folder.strip():
+            continue
+        base = Path(folder.strip().strip('"'))
+        for candidate in [base / f"{name}.ps1"] + [base / f"{name}{e}" for e in exts]:
+            if _is_command(candidate):
+                return candidate
+    return None
+
+
+def _inside_fakes(path: str | Path | None) -> bool:
+    if not path:
+        return False
+    try:
+        return Path(path).resolve().parent == FAKES.resolve()
+    except OSError:
+        return False
+
+
+def guard_fakes(env: Mapping[str, str]) -> None:
+    """Fail the test, before anything runs, if `claude` or `agy` would not be a fake."""
+    path_value = env.get("PATH", "")
+    for name in ("claude", "agy"):
+        hits = {"PATH lookup": resolve_command(name, path_value),
+                "shutil.which": shutil.which(name, path=path_value)}
+        for how, hit in hits.items():
+            if not _inside_fakes(hit):
+                pytest.fail(f"invariant 5: `{name}` would resolve to {hit or 'nothing on PATH'} "
+                            f"({how}), not to the fake in {FAKES}. A contract test must never "
+                            f"reach a real claude or agy.", pytrace=False)
+
+
+# ---------------------------------------------------------------------------
+# Running phasekit
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Result:
+    args: list[str]
+    code: int
+    stdout: str
+    stderr: str
+
+    @property
+    def output(self) -> str:
+        """stdout then stderr, as a person at a terminal sees both."""
+        return self.stdout + self.stderr
+
+    @property
+    def lines(self) -> list[str]:
+        return self.output.splitlines()
+
+
+def impl_command(impl: str) -> list[str]:
+    if impl == "pwsh":
+        pwsh = shutil.which("pwsh") or "pwsh"
+        return [pwsh, "-NoProfile", "-File", str(ROOT / "bin" / "phasekit.ps1")]
+    return [sys.executable, "-m", "phasekit"]
+
+
+class PhaseKit:
+    """
+    Runs the implementation under test. `phasekit("lint")` runs it in the test's repository
+    with the test's own environment: the fakes first on PATH, PK_FAKE_DIR, PHASEKIT_HOME and
+    PHASEKIT_CLAUDE_HOME in the test's folder, CLAUDE_CONFIG_DIR unset, and none of the
+    fakes' variables except those the test passes in `env`.
+    """
+
+    def __init__(self, impl: str, cwd: Path, sandbox: Path) -> None:
+        self.impl = impl
+        self.command = impl_command(impl)
+        self.cwd = cwd
+        self.fake_dir = sandbox / "fake"
+        self.home = sandbox / "home"
+        self.fake_dir.mkdir(parents=True, exist_ok=True)
+        self.home.mkdir(parents=True, exist_ok=True)
+
+    def environment(self, env: Mapping[str, str | None] | None = None) -> dict[str, str]:
+        base = {k: v for k, v in os.environ.items() if k not in FAKE_VARS}
+        for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL"):
+            base.pop(k, None)
+        base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
+        base["PK_FAKE_DIR"] = str(self.fake_dir)
+        base["PK_PYTHON"] = sys.executable
+        base["PHASEKIT_HOME"] = str(self.home)
+        base["PHASEKIT_CLAUDE_HOME"] = str(self.home / "accounts")
+        base["PYTHONIOENCODING"] = "utf-8"
+        for k, v in (env or {}).items():
+            if v is None:
+                base.pop(k, None)
+            else:
+                base[k] = v
+        return base
+
+    def __call__(self, *args: str, cwd: Path | None = None, env: Mapping[str, str | None] | None = None,
+                 timeout: float = DEFAULT_TIMEOUT) -> Result:
+        full_env = self.environment(env)
+        guard_fakes(full_env)
+        argv = self.command + [str(a) for a in args]
+        proc = subprocess.run(argv, cwd=str(cwd or self.cwd), env=full_env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=timeout)
+        decode = lambda b: b.decode("utf-8", errors="replace").replace("\r\n", "\n")  # noqa: E731
+        return Result(argv, proc.returncode, decode(proc.stdout), decode(proc.stderr))
+
+    def fake_file(self, name: str) -> str:
+        """A file the fakes record into (calls.txt, prompts.txt, ...), '' when absent."""
+        p = self.fake_dir / name
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+# ---------------------------------------------------------------------------
+# Repositories
+# ---------------------------------------------------------------------------
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", check=True)
+    return proc.stdout
+
+
+def write(path: Path, text: str) -> None:
+    """A text file as Set-Content writes one: UTF-8 without a BOM, LF line endings."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+
+
+def init_repo(repo: Path) -> Path:
+    """A git repository on `main` with the test's own identity and one commit."""
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+    for key, value in (("user.email", "test@example.invalid"), ("user.name", "test"),
+                       ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+        git(repo, "config", key, value)
+    write(repo / "README.md", "# A project\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "start")
+    return repo
+
+
+PLAIN_SECTION = ("### A.1 - Add a setting\n\n**Problem.** Users want to choose the interval.\n\n"
+                 "**Done when.** the setting is stored and read.")
+
+# The gate of the pwsh tests' projects (tests/models.setup.ps1): green once good.txt exists,
+# which the fakes write on a fix round.
+GOOD_GATE = {"name": "good", "cwd": ".",
+             "run": "if (Test-Path good.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }"}
+
+
+def add_plan(repo: Path, settings: Mapping[str, Any] | None = None, section: str = PLAIN_SECTION,
+             good: bool = False) -> Path:
+    """
+    The minimal plan the pwsh tests use (tests/models.setup.ps1, New-Project): one phase A with
+    one task A.1, its ledger box, a PROMPTS.md, and a phasekit.json with the "good" gate and
+    `settings` laid over it. Committed.
+    """
+    write(repo / "PLAN.md", f"# Plan\n\n## 1. PHASE A - Only\n\n{section}\n\n## 2. Ledger\n\n- [ ] A.1 the only task\n")
+    write(repo / "PROMPTS.md", "# Prompts\n\n## task\n\nDo {{TASK}}.\n")
+    write(repo / ".gitignore", ".phasekit/\n")
+    write(repo / "CLAUDE.md", "# Project rules\n")
+    if good:
+        write(repo / "good.txt", "good\n")
+    cfg: dict[str, Any] = {
+        "plan": "PLAN.md", "prompts": "PROMPTS.md", "model": "sonnet", "effort": "medium",
+        "notify": False, "lessons": False, "handoff": False,
+        "gates": [dict(GOOD_GATE)], "autoSequence": ["A.1"],
+    }
+    cfg.update(settings or {})
+    write(repo / "phasekit.json", json.dumps(cfg, indent=2) + "\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "plan")
+    return repo
+
+
+@pytest.fixture
+def impl(request: pytest.FixtureRequest) -> str:
+    return str(request.config.getoption("--impl"))
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path) -> Path:
+    """The test's own folder: the repository, the fakes' records and phasekit's home are in it."""
+    return tmp_path
+
+
+@pytest.fixture
+def empty_repo(sandbox: Path) -> Path:
+    """A fresh git repository: one commit, a README, no plan."""
+    return init_repo(sandbox / "repo")
+
+
+@pytest.fixture
+def repo(empty_repo: Path) -> Path:
+    """A git repository with an initial commit and the minimal plan of add_plan."""
+    return add_plan(empty_repo)
+
+
+@pytest.fixture
+def phasekit(impl: str, sandbox: Path) -> PhaseKit:
+    """Runs the implementation under test in the test's repository (sandbox/repo)."""
+    return PhaseKit(impl, sandbox / "repo", sandbox)
+
+
+# ---------------------------------------------------------------------------
+# State files (invariant 4)
+# ---------------------------------------------------------------------------
+
+LEDGER_LINE = re.compile(r"^\s*- \[( |x|X)\]\s+(?P<id>[A-Za-z0-9]+\.\d+)\b")
+
+
+class State:
+    """
+    Reads what phasekit leaves on disk, in the formats invariant 4 keeps fixed: phasekit.json,
+    the ledger, PROMPTS.md blocks, lessons.json, the journal, the runner, pause, watchdog and
+    session files, decisions.md, the stop and finish notes, and the log names. Paths follow
+    phasekit.json (`plan`, `prompts`, `logDir`) and its defaults. A missing file reads as None.
+    """
+
+    def __init__(self, repo: Path, home: Path | None = None) -> None:
+        self.repo = repo
+        self.home = home
+
+    # phasekit.json and the paths it names
+    def config(self) -> dict[str, Any]:
+        return json.loads((self.repo / "phasekit.json").read_text(encoding="utf-8-sig"))
+
+    def _setting(self, key: str, default: str) -> str:
+        try:
+            return str(self.config().get(key) or default)
+        except FileNotFoundError:
+            return default
+
+    @property
+    def log_dir(self) -> Path:
+        return self.repo / self._setting("logDir", ".phasekit/logs")
+
+    def _text(self, path: Path) -> str | None:
+        return path.read_text(encoding="utf-8-sig") if path.exists() else None
+
+    def _json(self, path: Path) -> Any:
+        text = self._text(path)
+        return None if text is None else json.loads(text)
+
+    # PLAN.md and PROMPTS.md
+    def ledger(self) -> dict[str, bool]:
+        """Every ledger box in the plan: target id -> ticked."""
+        text = self._text(self.repo / self._setting("plan", "PLAN.md")) or ""
+        boxes: dict[str, bool] = {}
+        for line in text.splitlines():
+            m = LEDGER_LINE.match(line)
+            if m:
+                boxes[m.group("id")] = m.group(1) in ("x", "X")
+        return boxes
+
+    def prompt_block(self, phase: str) -> str | None:
+        """The fenced block under `## Phase <phase>` (or `## <phase>`), as Read-PhasePrompt finds it."""
+        text = self._text(self.repo / self._setting("prompts", "PROMPTS.md"))
+        if text is None:
+            return None
+        lines = text.splitlines()
+        heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"\b")
+        start = next((i for i, line in enumerate(lines) if heading.match(line)), -1)
+        if start < 0:
+            return None
+        body: list[str] = []
+        fenced = False
+        for line in lines[start + 1:]:
+            if not fenced and re.match(r"^##\s", line):
+                break
+            if re.match(r"^\s*```", line):
+                if fenced:
+                    break
+                fenced = True
+                continue
+            if fenced:
+                body.append(line)
+        return "\n".join(body).strip() if body else None
+
+    # files in logDir
+    def lessons(self) -> Any:
+        return self._json(self.log_dir / "lessons.json")
+
+    def journal(self) -> list[str] | None:
+        text = self._text(self.log_dir / "auto-progress.log")
+        return None if text is None else text.splitlines()
+
+    def runner(self) -> Any:
+        return self._json(self.log_dir / "auto-running.json")
+
+    def pause(self) -> Any:
+        return self._json(self.log_dir / "auto-paused.json")
+
+    def watchdog(self) -> Any:
+        return self._json(self.log_dir / "auto-watchdog.json")
+
+    def gates_green(self) -> Any:
+        return self._json(self.log_dir / "gates-green.json")
+
+    def session(self, phase: str) -> str | None:
+        text = self._text(self.log_dir / f"phase-{_safe(phase)}.session")
+        return None if text is None else text.strip()
+
+    def decisions(self) -> str | None:
+        return self._text(self.log_dir / "decisions.md")
+
+    def stopped(self) -> str | None:
+        return self._text(self.log_dir / "auto-stopped.txt")
+
+    def finished(self) -> str | None:
+        return self._text(self.log_dir / "auto-finished.txt")
+
+    def logs(self, kind: str = "phase", target: str | None = None) -> list[str]:
+        """Log names, sorted: `<kind>-<target>-<yyyyMMdd-HHmmss>[-n].log` (kind: phase, review, arbiter)."""
+        pattern = f"{kind}-{_safe(target)}-*.log" if target else f"{kind}-*.log"
+        return sorted(p.name for p in self.log_dir.glob(pattern)) if self.log_dir.exists() else []
+
+    # files in PHASEKIT_HOME
+    def account(self) -> str | None:
+        if self.home is None:
+            return None
+        text = self._text(self.home / "account")
+        return None if text is None else text.strip()
+
+    def account_limits(self) -> Any:
+        return None if self.home is None else self._json(self.home / "account-limits.json")
+
+
+def _safe(name: str | None) -> str:
+    # A target as phasekit spells it in a file name ($Phase -replace '[^\w.-]', '_').
+    return re.sub(r"[^\w.-]", "_", name or "")
+
+
+@pytest.fixture
+def state(sandbox: Path, phasekit: PhaseKit) -> State:
+    """The state files of the test's repository and of its PHASEKIT_HOME."""
+    return State(sandbox / "repo", phasekit.home)
+
+
+def read_lines(text: str | None) -> list[str]:
+    return [] if text is None else text.splitlines()
+
+
+def contains_in_order(lines: Iterable[str], expected: Iterable[str], match: Callable[[str, str], bool] | None = None) -> bool:
+    """Each expected item appears in `lines`, in this order (by default as a substring)."""
+    match = match or (lambda line, want: want in line)
+    it = iter(lines)
+    return all(any(match(line, want) for line in it) for want in expected)

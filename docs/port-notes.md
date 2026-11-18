@@ -210,3 +210,33 @@ newest comes last.
   these logs). With a reading on every request this shows more than it did; per-account
   windows are a task of their own. Spend from other repositories on the same account (e.g.
   TabDeclutter) is not in these logs, which is why a measured size is smaller than the quota.
+
+## 2.2 The contract harness
+
+- **`pyproject.toml` has no `[build-system]`**, so `uv run --extra dev` installs only pytest and
+  pytest-xdist into `.venv` and never tries to build a package that does not exist yet. 3.1
+  adds the backend and the entry point. `version` mirrors `$script:PhaseKitVersion` (1.0.0);
+  `license` is Apache-2.0, as LICENSE. `uv.lock` is committed so the gate and CI resolve the
+  same pytest; `testpaths = ["tests/contract"]` makes a bare `pytest` load the contract's
+  conftest, which is where `--impl` is defined.
+- **`-n auto` is in the gate command** (and in the 3.1 row of §1), not only in CI: the task says
+  the contract gates use xdist. One worker per core costs about a second of start-up, which a
+  one-test suite pays and a full contract earns back.
+- **Two repository fixtures, not one.** The task asks for "an initial commit and a minimal
+  plan", but the smoke test needs a repository without a plan (`init` writes one). `empty_repo`
+  is the initial commit alone; `repo` adds the minimal plan of `tests/models.setup.ps1`
+  (New-Project), so contract tests and pwsh tests start from the same project.
+- **The guard checks resolution instead of stripping PATH.** A real `claude` can share a folder
+  with pwsh, git or python (Homebrew's `bin`, `~/.local/bin`), so removing folders would break
+  the tools the call needs. Before every call the harness looks `claude` and `agy` up on the
+  child's PATH twice, as pwsh does (a `.ps1` first, then PATHEXT or an executable file) and as
+  `shutil.which` does, and fails the test unless both land in `tests/fakes`. `agy`'s fallbacks
+  outside PATH (`Get-AgyExecutable`) are never reached because PATH always finds the fake first.
+- **`--impl` is validated in `pytest_configure`** too, because argparse checks `choices` only
+  on the command line, not on a default taken from `PHASEKIT_IMPL`.
+- **An empty python selection exits 0.** pytest exits 5 when every test is deselected;
+  `pytest_sessionfinish` turns that into 0 for `--impl python` only, so an empty `--impl pwsh`
+  run (a broken collection) still fails.
+- **Noticed, not changed:** lint on the untouched starter reports `task 1.1 has no 'Done when'
+  section` for the template's `### 1.1 The gates` heading, which is a §1 subsection, not a task.
+  The smoke test pins the current count (3 errors, 1 warning); a fix belongs to a lint task.

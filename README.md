@@ -64,7 +64,9 @@ also the one that survives ssh.
 The whole test suite runs on all three, on every push ([the badge above](https://github.com/RobertoReale/phasekit/actions/workflows/tests.yml)).
 It drives `phasekit auto` end to end against a fake `claude` (`tests/fake-claude`), so
 reviews, fix rounds, lessons and the plan check are exercised on each platform without an
-account. [tests/README.md](tests/README.md) describes the fakes, in pwsh and in Python.
+account. A language-neutral behaviour contract (`tests/contract`, pytest through `uv`) runs on
+all three as well. [tests/README.md](tests/README.md) describes the fakes, in pwsh and in
+Python, and the contract.
 
 `tools/resume-at-logon.ps1` and `tools/watchdog.ps1` register **Windows** Task Scheduler
 tasks. Elsewhere they refuse and print the launchd, systemd or cron equivalent to set up

@@ -164,3 +164,43 @@ This round-trips what Python's `subprocess` sends: multi-line prompts, quotes, `
 runs still happens. On the first line of the command, an unquoted `&`, `|`, `<` or `>` is a
 cmd.exe operator. Callers that quote their arguments, as `subprocess` does, do not run into
 this. A pwsh caller never reaches the `.cmd`.
+
+## The behaviour contract
+
+`tests/contract` is the language-neutral contract (PLAN.md Phase 2): pytest tests that drive
+the `phasekit` command as a black box and check only what a user can observe (exit codes,
+output, files, git state). The same tests run against either implementation. The dev tools
+live in the project's `.venv` through `uv`, never in the machine's Python:
+
+```powershell
+uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh     # the "contract (pwsh)" gate
+uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # the ported areas only (3.1)
+uv run --extra dev python -m pytest -q tests/contract/test_smoke.py           # one file, serial
+```
+
+`--impl` defaults to `PHASEKIT_IMPL`, else `pwsh`. `pwsh` runs `pwsh -NoProfile -File
+bin/phasekit.ps1`, `python` runs `python -m phasekit`. Tests use the pwsh flag spelling
+(`-DryRun`, `-Json`).
+
+**Areas.** Every contract test carries `@pytest.mark.area(...)` naming every port area it needs:
+config, plan, git, gates, lessons, prompt, models, streams, limits, forecast, review, runs,
+sequence, resilience, draft. A test without one, or with an unknown name, stops the run. With
+`--impl python` a test runs only when all its areas are listed in `tests/contract/ported.txt`
+(one per line, `#` comments allowed); the others are deselected, and a run that selects nothing
+is green.
+
+**What `conftest.py` gives a test:**
+
+| Fixture or helper | What it is |
+|---|---|
+| `empty_repo` | a git repository on `main` in the test's own temporary folder: one commit, a README, a local identity, no plan |
+| `repo` | `empty_repo` plus the minimal plan of `tests/models.setup.ps1`: task A.1, its ledger box, PROMPTS.md, phasekit.json with the `good` gate; `add_plan(repo, settings, section, good)` builds a variant |
+| `phasekit` | runs the implementation under test: `phasekit("lint")` returns `code`, `stdout`, `stderr`, `output`; `phasekit.fake_file("calls.txt")` reads what the fakes recorded |
+| `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
+
+Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
+and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` unset, and none of the
+fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
+"approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
+and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
+(invariant 5: a test never reaches a real CLI).

@@ -22,10 +22,10 @@ task that creates each. Today:
 ```
 pwsh -NoProfile -File bin/phasekit.ps1 lint      # 0 errors
 pwsh -NoProfile -File tools/run-tests.ps1        # exit 0, every tests/*.tests.ps1 passes
+uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh   # 0 failed (slow)
 ```
 
-Later tasks add, in this order: the pwsh contract (2.2), and the Python contract and static
-checks (3.1). A task that creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the
+Later tasks add the Python contract and static checks (3.1). A task that creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the
 same commit.
 
 Gate commands run inside PowerShell, so write them in PowerShell syntax. Python gates run

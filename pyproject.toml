@@ -1,0 +1,28 @@
+# The dev tools for the behaviour contract (tests/contract, PLAN.md 2.2).
+#
+# There is no Python package yet. With no [build-system] table, uv does not build or install
+# this project: `uv run --extra dev` only puts the dev extra into the project's .venv
+# (git-ignored). The package, its build backend and its entry point arrive with PLAN.md 3.1.
+# The version follows $script:PhaseKitVersion in lib/PhaseKit.ps1.
+
+[project]
+name = "phasekit"
+version = "1.0.0"
+description = "A plan-driven runner for unattended coding-agent sessions."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+# Standard library only, always (PLAN.md §2, invariant 3).
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    # Every contract test works in its own temporary repository, so the contract gates run
+    # them in parallel with -n auto (https://pytest-xdist.readthedocs.io).
+    "pytest-xdist>=3",
+]
+
+[tool.pytest.ini_options]
+# A bare `pytest` collects the contract too, so its --impl option is always known.
+testpaths = ["tests/contract"]

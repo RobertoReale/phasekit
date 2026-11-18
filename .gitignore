@@ -1,6 +1,11 @@
 # phasekit run logs and session pins
 .phasekit/
 
+# the Python dev tools (uv run --extra dev) and what they leave behind
+.venv/
+.pytest_cache/
+__pycache__/
+
 # local scratch
 *.local.*
 answer-*.txt
