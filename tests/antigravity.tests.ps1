@@ -50,7 +50,7 @@ try {
     $c = ConvertTo-AgentCommand -ClaudeArgs @('-p', 'review', '--model', 'agy:m', '--allowedTools', 'Read', 'Bash(git diff:*)', '--disallowedTools', 'Edit', 'Write')
     Test-Case 'the reviewer runs in plan mode' (($c.args -join ' ') -match '--mode plan') 'True'
     Test-Case 'with no blanket approval' ($c.args -contains '--dangerously-skip-permissions') 'False'
-    Test-Case 'and only read-only git commands allowed' (($c.args -join ' ') -match 'git \(diff\|log\|show\|status\|blame\)') 'True'
+    Test-Case 'and only read-only git commands allowed' (($c.args -join ' ') -match 'command\(regex:\^git \(diff\|log\|show\|status\|blame\|') 'True'
     Test-Case 'claude''s tool lists are not passed on' (($c.args -join ' ') -match 'allowedTools|Bash\(git') 'False'
 
     $c = ConvertTo-AgentCommand -ClaudeArgs @('-p', 'x', '--model', 'sonnet')

@@ -814,9 +814,17 @@ What phasekit does, measured against agy 1.5.9:
   spent plan quota waits for its refresh instead of drawing on purchased AI credits.
   `"agyCredits": true` allows them.
 - **A read-only reviewer that really is.** A headless agy run with no approvals still
-  writes files (measured), so the Antigravity reviewer runs in plan mode, which changes
-  nothing in the project, with only `git diff/log/show/status/blame` allowed and the diff
-  handed to it in the prompt. phasekit still checks the tree afterwards.
+  writes files (measured), so the Antigravity reviewer (and arbiter) runs in plan mode,
+  which changes nothing in the project, with the diff handed to it in the prompt and only
+  the git commands that read allowed (`diff`, `log`, `show`, `status`, `blame`, `ls-files`,
+  `rev-parse`, `merge-base`, `cat-file`, alone or chained with `;` or `&&`; no pipe, no
+  redirection, nothing else). phasekit still checks the tree afterwards.
+- **A refused command is not the end of a review.** agy 1.5.11 refuses any other command,
+  and a refusal ends the run with an empty answer. Both the reviewer and the arbiter are
+  told the rule up front, and one that is refused anyway is resumed once, in the same
+  conversation, told what was refused and to finish; the log and the journal say so. A
+  second refusal leaves the review INCONCLUSIVE (the gates decide alone) and the question
+  with a person.
 - **Changing CLI between rounds.** A conversation cannot move between Claude Code and
   Antigravity, so a fix round on the other CLI starts a fresh session over the branch,
   told what was rejected.

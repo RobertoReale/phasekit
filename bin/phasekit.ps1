@@ -700,6 +700,49 @@ function Invoke-Review {
     return [pscustomobject]@{ verdict = 'INCONCLUSIVE'; findings = (($results | ForEach-Object { "$($_.model): $($_.findings)" }) -join '; '); log = $logs }
 }
 
+function Resume-RefusedReadOnlyRun {
+    <#
+        An Antigravity read-only run (the reviewer, the arbiter) that tries a command outside
+        its allow rule is refused, and agy then ends the run at once with an empty answer
+        (measured on agy 1.5.11: four of ten such runs in one sequence). The conversation is
+        intact, so it is resumed once: told which command was refused and the rule, and asked
+        to finish. Only once - a run refused again ends with no answer, as it did before.
+
+        Called while $script:SessionId still holds the run's conversation. Returns the
+        resumed run's exit code, or $null when there was nothing to resume.
+    #>
+    param(
+        [Parameter(Mandatory)] $Config,
+        [Parameter(Mandatory)] [string] $Target,
+        # 'review' or 'arbiter': for the note and the journal.
+        [Parameter(Mandatory)] [string] $Role,
+        # How the resumed run is to end: "finish and give your verdict ...".
+        [Parameter(Mandatory)] [string] $Finish,
+        [Parameter(Mandatory)] [string] $LogPath,
+        [Parameter(Mandatory)] [string] $SessionFile,
+        [Parameter(Mandatory)] [string[]] $Common
+    )
+    if ($script:LastAgentBackend -ne 'agy' -or -not $script:SessionId -or -not (Test-Path -LiteralPath $LogPath)) { return $null }
+    $denial = Get-AgyDenial -LogTail ((Get-Content -LiteralPath $LogPath -Tail 400) -join "`n")
+    if (-not $denial.denied) { return $null }
+
+    $refused = (($denial.command -replace '\s+', ' ').Trim())
+    if ($refused.Length -gt 300) { $refused = $refused.Substring(0, 300) + ' [...]' }
+    $what = if ($refused) { "a command ($refused)" } else { 'a command' }
+    $note = "$script:NoteMarker The read-only $Role was refused $what and ended with no answer: resuming the same conversation once."
+    Write-Host $note -ForegroundColor Yellow
+    Add-Content -LiteralPath $LogPath -Value ''
+    Add-Content -LiteralPath $LogPath -Value $note
+    Write-AutoProgress "$Target : the $Role was refused a command - resumed once"
+
+    $said = if ($refused) { "Your command was refused: $refused`n" } else { "Your last command was refused.`n" }
+    $msg = ($said + (Get-AgyReadOnlyNote) +
+            "`nDo not run that command again: you have what you need, or can read it with your file tools. " + $Finish)
+    $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $msg) + $Common
+    return (Invoke-AgentWithLimitRetry -Config $Config -Phase $Target -FirstArgs $resume `
+            -LogPath $LogPath -SessionFile $SessionFile -Common $Common)
+}
+
 function Invoke-OneReview {
     <#
         Runs the independent reviewer on a finished target's branch and returns its verdict:
@@ -708,7 +751,8 @@ function Invoke-OneReview {
         do - the verdict is then worthless and a person has to look).
 
         Read-only is enforced by the tools it is given, not asked for: file reads and the
-        git commands that only read. Usage limits are waited out like any other run.
+        git commands that only read. Usage limits are waited out like any other run, and an
+        Antigravity reviewer refused a command is resumed once (Resume-RefusedReadOnlyRun).
     #>
     param([Parameter(Mandatory)] $Config, [Parameter(Mandatory)] [string] $Target, $Previous)
 
@@ -756,9 +800,20 @@ function Invoke-OneReview {
     $rc.maxContextRestarts = 0
     $savedSession = $script:SessionId
     $script:SessionId = $null
+    $readVerdict = {
+        $w = if (Test-Path -LiteralPath $log) { Get-AgentLastWords -LogTail ((Get-Content -LiteralPath $log -Tail 400) -join "`n") -MaxChars 12000 } else { '' }
+        ConvertFrom-ReviewVerdict -Text $w
+    }
+    $resumed = $false
     try {
         $exit = Invoke-AgentWithLimitRetry -Config $rc -Phase $Target -FirstArgs (@('-p', $prompt) + $common) `
             -LogPath $log -SessionFile $sessionFile -Common $common
+        if ((& $readVerdict).verdict -eq 'INCONCLUSIVE') {
+            $again = Resume-RefusedReadOnlyRun -Config $rc -Target $Target -Role 'review' -LogPath $log `
+                -SessionFile $sessionFile -Common $common `
+                -Finish 'Finish the review and give your verdict, ending with the VERDICT line in the form you were given.'
+            if ($null -ne $again) { $exit = $again; $resumed = $true }
+        }
     }
     finally { $script:SessionId = $savedSession }
 
@@ -767,9 +822,9 @@ function Invoke-OneReview {
     if ($headAfter -ne $headBefore -or $treeAfter -ne $treeBefore) {
         return [pscustomobject]@{ verdict = 'TAMPERED'; findings = 'the repository changed while the read-only reviewer ran'; log = $log }
     }
-    $words = if (Test-Path -LiteralPath $log) { Get-AgentLastWords -LogTail ((Get-Content -LiteralPath $log -Tail 400) -join "`n") -MaxChars 12000 } else { '' }
-    $v = ConvertFrom-ReviewVerdict -Text $words
+    $v = & $readVerdict
     if ($exit -ne 0 -and $v.verdict -eq 'INCONCLUSIVE') { $v.findings = "the review session ended with exit $exit" }
+    elseif ($resumed -and $v.verdict -eq 'INCONCLUSIVE') { $v.findings = 'the reviewer was refused a command, resumed once, and still gave no verdict' }
     Write-Host ("  Review verdict: {0}" -f $v.verdict) -ForegroundColor $(switch ($v.verdict) { 'PASS' { 'Green' } 'FAIL' { 'Yellow' } default { 'DarkYellow' } })
     return [pscustomobject]@{ verdict = $v.verdict; findings = $v.findings; log = $log }
 }
@@ -778,7 +833,8 @@ function Invoke-Arbiter {
     <#
         Asks the arbiter about a target that stopped with a question. Read-only, the way
         the reviewer is: the tools it is given read files and run read-only git commands,
-        and a repository that changed while it ran voids its decision.
+        and a repository that changed while it ran voids its decision. Refused a command, an
+        Antigravity arbiter is resumed once, as the reviewer is.
 
         Returns decision ANSWER (with the text for the agent), ESCALATE (with a summary for
         the owner) or NONE (no usable decision: the stop goes to a person, as without it).
@@ -820,9 +876,18 @@ function Invoke-Arbiter {
     $rc.maxContextRestarts = 0
     $savedSession = $script:SessionId
     $script:SessionId = $null
+    $readDecision = {
+        $w = if (Test-Path -LiteralPath $log) { Get-AgentLastWords -LogTail ((Get-Content -LiteralPath $log -Tail 400) -join "`n") -MaxChars 12000 } else { '' }
+        ConvertFrom-ArbiterDecision -Text $w
+    }
     try {
         $exit = Invoke-AgentWithLimitRetry -Config $rc -Phase $Target -FirstArgs (@('-p', $prompt) + $common) `
             -LogPath $log -SessionFile $sessionFile -Common $common
+        if ((& $readDecision).decision -eq 'NONE') {
+            $null = Resume-RefusedReadOnlyRun -Config $rc -Target $Target -Role 'arbiter' -LogPath $log `
+                -SessionFile $sessionFile -Common $common `
+                -Finish 'Finish and give your decision, ending your message with DECISION: ANSWER or DECISION: ESCALATE in the form you were given.'
+        }
     }
     finally { $script:SessionId = $savedSession }
 
@@ -832,8 +897,7 @@ function Invoke-Arbiter {
         Write-Host '  The repository changed while the read-only arbiter ran - its decision is void.' -ForegroundColor Red
         return [pscustomobject]@{ decision = 'NONE'; text = 'the repository changed while the arbiter ran'; log = $log }
     }
-    $words = if (Test-Path -LiteralPath $log) { Get-AgentLastWords -LogTail ((Get-Content -LiteralPath $log -Tail 400) -join "`n") -MaxChars 12000 } else { '' }
-    $d = ConvertFrom-ArbiterDecision -Text $words
+    $d = & $readDecision
     Write-Host ("  The arbiter: {0}" -f $d.decision) -ForegroundColor $(switch ($d.decision) { 'ANSWER' { 'Green' } 'ESCALATE' { 'Yellow' } default { 'DarkYellow' } })
     return [pscustomobject]@{ decision = $d.decision; text = $d.text; log = $log }
 }
