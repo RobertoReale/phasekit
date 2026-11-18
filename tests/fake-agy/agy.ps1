@@ -38,6 +38,14 @@ if ($a.Count -ge 1 -and $a[0] -eq 'models') {
 }
 $dir = $env:PK_FAKE_DIR
 $prompt = Get-Arg '-p'
+# A prompt too long for the command line comes as a short one naming a file ("Prompt file:
+# <path>"): read it, as the real agent is told to. The file and the length of what came on
+# the command line go to promptfiles.txt.
+if ($prompt -match '(?m)^Prompt file: (.+?)\s*$' -and (Test-Path -LiteralPath $Matches[1])) {
+    $promptFile = $Matches[1]
+    Add-Content -LiteralPath (Join-Path $dir 'promptfiles.txt') -Value ("{0} {1}" -f $prompt.Length, $promptFile)
+    $prompt = [System.IO.File]::ReadAllText($promptFile, [System.Text.UTF8Encoding]::new($false))
+}
 $conv = Get-Arg '--conversation'
 $mode = Get-Arg '--mode'
 $kind = if ($mode -eq 'plan') { if ($prompt -match 'You are the ARBITER|DECISION: ANSWER') { 'arbiter' } else { 'review' } } elseif ($conv) { 'resume' } elseif ($prompt -match 'Why you are taking over') { 'fresh' } else { 'run' }

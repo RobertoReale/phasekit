@@ -27,7 +27,7 @@ import uuid
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fake import (add_content, arguments, count_calls, env, get_arg, git, has_arg,  # noqa: E402
-                   list_env, set_content, setup_output, tick_a1)
+                   list_env, read_prompt, set_content, setup_output, tick_a1)
 
 
 def main():
@@ -48,15 +48,16 @@ def main():
 
     fake = env("PK_FAKE_DIR")
     calls = os.path.join(fake, "calls.txt")
+    prompt = read_prompt(a, fake)
 
     if has_arg(a, "--allowedTools"):
-        kind = "arbiter" if re.search(r"You are the ARBITER", get_arg(a, "-p"), re.IGNORECASE) else "review"
+        kind = "arbiter" if re.search(r"You are the ARBITER", prompt, re.IGNORECASE) else "review"
     elif has_arg(a, "--resume"):
         kind = "resume"
     else:
         kind = "run"
     add_content(calls, "%s %s %s" % (kind, get_arg(a, "--model"), get_arg(a, "--effort")))
-    add_content(os.path.join(fake, "prompts.txt"), "=== %s\n%s" % (kind, get_arg(a, "-p")))
+    add_content(os.path.join(fake, "prompts.txt"), "=== %s\n%s" % (kind, prompt))
     count = count_calls(calls, kind)
 
     sid = get_arg(a, "--resume") if kind == "resume" else str(uuid.uuid4())

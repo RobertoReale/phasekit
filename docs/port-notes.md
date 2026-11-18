@@ -144,3 +144,38 @@ newest comes last.
   each other. On this repository's plan (about 200 names) the check takes under 2 s.
 - **Outside a git repository** the names are not checked, and one warning says so instead of
   one per name. The paths are still checked.
+
+## 1.11 Long prompts, and one failed reviewer does not erase the others
+
+- **The limit.** Measured on this machine (2026-11-18, Windows 11): the native `claude.exe`
+  2.1.325 started with a longest single argument of 32,717 characters, `agy.exe` 1.5.11 with
+  32,709 - a whole command line of 32,766 both times, one short of CreateProcessW's 32,767.
+  phasekit passes at most 8,000 characters of prompt (`$script:MaxCommandLinePrompt`): the
+  flags come on top (an agy read-only run's settings JSON alone is over 400), quotes and
+  backslashes are escaped and so can count twice, and 8,000 also keeps most runs under
+  cmd.exe's 8,191 for an npm-installed `claude.cmd`. The measurement is in the comment.
+- **Where.** `ConvertTo-PromptFileArgs` runs in `Invoke-AgentWithLimitRetry`, which every
+  kind of run goes through (target, fix round, reviewer, arbiter, hand-over); the old body is
+  now `Invoke-AgentRetries`. The file is `<logDir>/prompt-<target>-<stamp>.md` (a `-2`, `-3`
+  suffix when two runs start in the same second) and lives as long as the whole retry run,
+  waits and resumes included, because a conversation resumed after a usage limit may not have
+  read it yet; a `finally` removes it. Resumes send the usual short continue prompt.
+- **The short prompt** says to read the file first, all of it, and follow it as if it were the
+  message; its last line is `Prompt file: <absolute path>`, which is what the fakes look for.
+  They record `<length> <path>` in `promptfiles.txt`, so a test can tell that a prompt came
+  through a file and that the command line stayed short.
+- **The agy reviewer's diff** is cut at 20,000 characters (was 80,000), at a line end, and
+  followed by its length, `git diff Base..Branch --stat`, and the read-only commands that read
+  the rest (`git diff Base..Branch -- <path>`, `git show Branch:<path>`). The prompt-file path
+  would carry a 40,000-character diff too; the cap is there because a reviewer reads a shorter
+  prompt better, as the task asks.
+- **The catch** is in two places. `Invoke-OneReview` catches its own run's failure after the
+  tamper check has run, returns INCONCLUSIVE with `the reviewer failed: <error>` as the
+  finding (prefixed with the model when several reviewers' findings are joined), and writes
+  that to the reviewer's log; `Invoke-Review` also catches around each
+  reviewer, for anything that throws before the run (a prompt that cannot be built, a log
+  that cannot be opened). Either way the other reviewers' PASS or FAIL stands.
+- **Not verified, because it would spend quota:** that the real agy, in `--mode plan`, reads a
+  prompt file under a gitignored `logDir`; and a later `phasekit reply` to a conversation whose
+  prompt file is gone cannot read it again (the conversation already holds its text, so this
+  only matters if it never read it).

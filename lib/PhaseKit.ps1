@@ -2500,6 +2500,69 @@ function Get-BackendNote {
     return $out
 }
 
+# The longest prompt phasekit passes on a command line; a longer one goes through a file
+# (ConvertTo-PromptFileArgs). Measured 2026-11-18 on Windows 11 with claude 2.1.325 and agy
+# 1.5.11, both native .exe files: the longest single argument that still started was 32,717
+# characters for C:\Users\...\.local\bin\claude.exe --version <arg> and 32,709 for
+# C:\Users\...\agy\bin\agy.exe --version <arg> - a whole command line of 32,766 characters
+# both times. One more and the start failed with "The filename or extension is too long"
+# (CreateProcessW: 32,767 including the terminating null). Every run also carries its flags
+# (an agy read-only run's settings JSON is over 400 characters), and the quotes and
+# backslashes in a prompt are escaped and so can count twice: hence a limit far below that.
+# Through a .cmd shim, which an npm-installed claude is, cmd.exe allows only 8,191 for the
+# whole line, which a prompt just under this limit plus its flags can still exceed.
+$script:MaxCommandLinePrompt = 8000
+
+function Get-PromptFilePrompt {
+    <#
+        What goes on the command line instead of a prompt that is too long for it. The
+        "Prompt file:" line is how the fake CLIs find the file (tests/fake-*), so keep it.
+    #>
+    param([Parameter(Mandatory)] [string] $Path, [int] $Length)
+    return ("Your instructions are longer than a command line can carry ($Length characters), so phasekit " +
+            "wrote them to a file. Read that file first, all of it (in parts if your file tool limits one " +
+            "read), and then follow it exactly, as if its text were this message. It is your whole task.`n" +
+            "Prompt file: $Path")
+}
+
+function ConvertTo-PromptFileArgs {
+    <#
+        The same arguments, with a prompt (-p) longer than -MaxChars written to
+        <Dir>/prompt-<target>-<stamp>.md and replaced by a short prompt that says to read it.
+        Returns args, and file (the prompt file, or $null when the prompt stayed as it was);
+        the caller removes the file when its run ends.
+
+        Measured on task 2.1: a 40,000-character diff in an agy reviewer's prompt made a
+        command line Windows refuses to start, and the whole review was lost with it. Every
+        kind of run goes through here - target, fix round, reviewer, arbiter, hand-over -
+        because a task section, the lessons, a handoff or a fix round's findings can be long
+        too.
+    #>
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ClaudeArgs,
+        [Parameter(Mandatory)] [string] $Dir,
+        [Parameter(Mandatory)] [string] $Target,
+        [int] $MaxChars = $script:MaxCommandLinePrompt
+    )
+    $a = @($ClaudeArgs)
+    $i = [array]::IndexOf($a, '-p')
+    if ($i -lt 0 -or $i + 1 -ge $a.Count -or ([string] $a[$i + 1]).Length -le $MaxChars) {
+        return [pscustomobject]@{ args = $a; file = $null }
+    }
+    $prompt = [string] $a[$i + 1]
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $safe = $Target -replace '[^\w.-]', '_'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $file = Join-Path $Dir ("prompt-{0}-{1}.md" -f $safe, $stamp)
+    # A reviewer and its resume, or two reviewers, can start within the same second.
+    for ($n = 2; Test-Path -LiteralPath $file; $n++) { $file = Join-Path $Dir ("prompt-{0}-{1}-{2}.md" -f $safe, $stamp, $n) }
+    [System.IO.File]::WriteAllText($file, $prompt, [System.Text.UTF8Encoding]::new($false))
+    $full = (Resolve-Path -LiteralPath $file).ProviderPath
+    $copy = [string[]] $a.Clone()
+    $copy[$i + 1] = Get-PromptFilePrompt -Path $full -Length $prompt.Length
+    return [pscustomobject]@{ args = $copy; file = $full }
+}
+
 function Invoke-Agent {
     <#
         Runs claude and renders its stream-json output as one readable line per event.
@@ -2659,6 +2722,32 @@ function Stop-StallGuard {
 }
 
 function Invoke-AgentWithLimitRetry {
+    <#
+        Invoke-AgentRetries, with a prompt too long for a command line passed through a
+        file (ConvertTo-PromptFileArgs). The file lives as long as the run, every wait,
+        resume and restart included: a conversation resumed after a usage limit may not
+        have read it yet. It is removed when the run ends, however it ends.
+    #>
+    param(
+        [Parameter(Mandatory)] $Config,
+        [Parameter(Mandatory)] [string] $Phase,
+        [Parameter(Mandatory)] [string[]] $FirstArgs,
+        [Parameter(Mandatory)] [string] $LogPath,
+        [Parameter(Mandatory)] [string] $SessionFile,
+        [Parameter(Mandatory)] [string[]] $Common
+    )
+    $dir = if ($Config.logDir) { [string] $Config.logDir } else { Split-Path -Parent $LogPath }
+    $prompted = ConvertTo-PromptFileArgs -ClaudeArgs $FirstArgs -Dir $dir -Target $Phase
+    try {
+        return (Invoke-AgentRetries -Config $Config -Phase $Phase -FirstArgs $prompted.args `
+                -LogPath $LogPath -SessionFile $SessionFile -Common $Common)
+    }
+    finally {
+        if ($prompted.file) { Remove-Item -LiteralPath $prompted.file -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Invoke-AgentRetries {
     <#
         Runs the agent, and when it stops because the subscription allowance ran out,
         waits and resumes the SAME conversation so it carries on from the task it was on
@@ -3391,6 +3480,11 @@ function Get-FixRounds {
         })
 }
 
+# How much of the diff an Antigravity reviewer's prompt carries. The rest is summarised by
+# git diff --stat, with the read-only git commands that read it. Measured on task 2.1: the
+# whole 40,000-character diff, with the task, made a prompt too long to start agy at all.
+$script:ReviewDiffMaxChars = 20000
+
 function Get-ReviewPrompt {
     param(
         [Parameter(Mandatory)] $Config,
@@ -3400,7 +3494,10 @@ function Get-ReviewPrompt {
         $Previous,
         # The diff itself, for an Antigravity reviewer: its read-only run allows only a few
         # git commands, and every command it does not need to run is one it cannot get wrong.
-        [string] $Diff
+        [string] $Diff,
+        # git diff --stat of the same range: what the reviewer is told about the part of a
+        # long diff that is cut off.
+        [string] $DiffStat
     )
     $section = ''
     try { $section = Get-PlanSectionText -Config $Config -Phase $Target } catch { }
@@ -3416,7 +3513,19 @@ function Get-ReviewPrompt {
     }
     $start = "Start with:`n  git diff $Base..$Branch --stat`n  git diff $Base..$Branch`n  git log --format=%B $Base..$Branch"
     if ($Diff) {
-        $d = if ($Diff.Length -gt 80000) { $Diff.Substring(0, 80000) + "`n[... the diff goes on; read the files themselves for the rest]" } else { $Diff }
+        $d = $Diff
+        $max = $script:ReviewDiffMaxChars
+        if ($Diff.Length -gt $max) {
+            # Cut at a line end, so no line of the diff reaches the reviewer half-read.
+            $cut = $Diff.LastIndexOf("`n", $max)
+            if ($cut -le 0) { $cut = $max }
+            $stat = if ($DiffStat) { $DiffStat.TrimEnd() } else { "(run git diff $Base..$Branch --stat for it)" }
+            $d = ($Diff.Substring(0, $cut) +
+                  "`n[... the diff is $($Diff.Length) characters and stops here, after $cut. Every file it changes " +
+                  "(git diff $Base..$Branch --stat):`n$stat`n" +
+                  "Read the rest of it one file at a time with git diff $Base..$Branch -- <path>, or git show " +
+                  "$($Branch):<path> for a whole file, or with your file-viewing tools.]")
+        }
         $start = ("Here it is (git diff $Base..$Branch); read any file in full where you need more." +
                   "`n--- diff ---`n$d`n--- end of diff ---")
     }

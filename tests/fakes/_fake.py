@@ -115,6 +115,20 @@ def get_arg(args, name):
     return args[i + 1] if i + 1 < len(args) else ""
 
 
+def read_prompt(args, fake):
+    """The prompt (-p). One too long for the command line comes as a short one naming a file
+    ("Prompt file: <path>"): read it, as the real agent is told to. The file and the length of
+    what came on the command line go to promptfiles.txt."""
+    prompt = get_arg(args, "-p")
+    m = re.search(r"(?m)^Prompt file: (.+?)\s*$", prompt)
+    if m and os.path.isfile(m.group(1)):
+        path = m.group(1)
+        add_content(os.path.join(fake, "promptfiles.txt"), "%d %s" % (len(prompt), path))
+        with open(path, encoding="utf-8", newline="") as f:
+            prompt = f.read()
+    return prompt
+
+
 def has_arg(args, name):
     """`$a -contains name`: case-insensitive."""
     return any(a.lower() == name.lower() for a in args)
