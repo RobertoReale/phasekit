@@ -146,12 +146,38 @@ is not mistaken for a task.
 stop note that lists them (`"lintBeforeAuto": false` turns that off). Warnings never stop
 anything.
 
+### Before a sequence starts: `phasekit doctor`
+
+A sequence that will run all night should not find out at two in the morning that an
+account is logged out or that an Antigravity model was renamed. `phasekit doctor` checks,
+without spending any quota, everything a sequence needs:
+
+- every model the configuration names (`model`, `tiers`, `reviewModel` and `arbiterModel`
+  when those are on, `fixRounds`, `limitFallback`, the `autoSequence` entries) is a model
+  name, and its CLI is installed;
+- `claude auth status` succeeds for the account runs use, or for every account when
+  `"switchAccounts"` is on (one logged out of several is a warning; all of them, an error);
+- every `agy:<model>` is in the list `agy models` prints for this account;
+- every gate's `cwd` exists, the plan lints, and the git tree is clean (a dirty tree is a
+  warning: `auto` resumes uncommitted work, and refuses a dirty tree where it has to).
+
+Each problem is one line, with how to fix it. The exit code is 1 when there is an error.
+`phasekit doctor -Live` adds one tiny read-only Antigravity run with the reviewer's settings,
+which must be allowed one `git` command: it is the only check that spends anything, a
+little, and nothing else runs it.
+
+`phasekit auto` runs the same checks (all but the plan, which it lints already) before the
+first target, whenever there is something left to run. An error stops it before any agent
+starts, with a stop note that lists each problem and its fix; warnings are printed and the
+sequence starts. `"preflight": false` turns the check off.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `phasekit draft [-Text "…"]` | An interactive session that interviews you and writes the plan in phasekit's format ([details](#writing-the-plan-draft-and-lint)) |
 | `phasekit lint` | Check the plan mechanically: ledger, task sections, sequence, gates |
+| `phasekit doctor [-Live]` | Check what a sequence needs before it starts: CLIs, logins, models, gates, plan, clean tree ([details](#before-a-sequence-starts-phasekit-doctor)) |
 | `phasekit init [-Force]` | Scaffold the four files into the current directory |
 | `phasekit run <phase>` | Create `plan/phase-<n>`, send the phase block, stream the run |
 | `phasekit reply <phase> -Text "…"` | Answer a question **in the same conversation** |

@@ -137,6 +137,10 @@ function Get-PhaseKitConfig {
         # `phasekit auto` checks the plan before it starts, and refuses a plan with errors:
         # a broken plan found at the first target is cheaper than one found at the tenth.
         lintBeforeAuto   = $true
+        # And the checks of `phasekit doctor`: every model it may use has its CLI, every
+        # Claude account it may use is logged in, every agy model exists. An error refuses
+        # the start; a warning is printed and the sequence starts. See Get-DoctorFindings.
+        preflight        = $true
         # Antigravity ("agy:<slug>" models): whether a run may fall back on paid AI credits
         # once the plan's quota is spent. Off: it waits for the quota to refresh instead.
         agyCredits       = $false
@@ -256,7 +260,7 @@ function Get-PhaseKitConfig {
     if ($raw.PSObject.Properties.Name -contains 'planSections' -and $null -ne $raw.planSections) {
         $cfg.planSections = @($raw.planSections | ForEach-Object { ([string] $_).Trim() } | Where-Object { $_ })
     }
-    foreach ($k in @('skipVerifiedGates', 'handoff', 'lessons', 'review', 'lintBeforeAuto', 'agyCredits', 'autoTier', 'switchAccounts', 'arbiter')) {
+    foreach ($k in @('skipVerifiedGates', 'handoff', 'lessons', 'review', 'lintBeforeAuto', 'preflight', 'agyCredits', 'autoTier', 'switchAccounts', 'arbiter')) {
         if ($raw.PSObject.Properties.Name -contains $k) { $cfg[$k] = [bool] $raw.$k }
     }
     if ($raw.usageLimit) {
@@ -5770,6 +5774,193 @@ function Test-PlanLint {
             # A warning, not an error: in a new project the first task is often the one
             # that creates that directory.
             if (-not (Test-Path -LiteralPath $dir)) { & $add 'warning' 'phasekit.json' "gate '$($g.name)' runs in $($g.cwd), which does not exist yet" }
+        }
+    }
+    return @($out)
+}
+
+function Test-ClaudeLogin {
+    <#
+        Whether claude is logged in under one account: `claude auth status` "exits with code
+        0 if logged in, 1 if not" (https://code.claude.com/docs/en/cli-reference). Free: it
+        asks no model anything. -ConfigDir empty: the account claude would use anyway.
+    #>
+    param([string] $ConfigDir)
+    $saved = $env:CLAUDE_CONFIG_DIR
+    try {
+        if ($ConfigDir) { $env:CLAUDE_CONFIG_DIR = $ConfigDir }
+        $null = & claude auth status 2>&1
+        return ($LASTEXITCODE -eq 0)
+    }
+    catch { return $false }
+    finally { $env:CLAUDE_CONFIG_DIR = $saved }
+}
+
+function Get-DoctorFindings {
+    <#
+        What `phasekit doctor` checks, and `phasekit auto` before it starts ("preflight"):
+        everything a sequence needs that would otherwise be found only at the target that
+        first uses it, hours into an unattended run. Every check is free of quota - no model
+        is asked anything:
+
+          - every model the run may use parses, and its CLI is installed;
+          - every Claude account it may use is logged in (`claude auth status`);
+          - every agy:<slug> is one `agy models` lists;
+          - every gate's cwd exists, the plan lints, the git tree is clean.
+
+        Findings are {level; where; message; fix}: 'error' refuses a start, 'warning' is
+        printed and the sequence starts, 'info' only reports a check that passed (-Live).
+        -SkipLint leaves the plan out, for auto, which has linted it already (lintBeforeAuto).
+        -Live adds one tiny read-only Antigravity run with the reviewer's settings, which
+        must be allowed one git command. It spends a little quota: never in auto, never in a
+        test.
+    #>
+    param([Parameter(Mandatory)] $Config, [switch] $SkipLint, [switch] $Live)
+
+    $out = [System.Collections.Generic.List[object]]::new()
+    $add = { param($level, $where, $message, $fix) $out.Add([pscustomobject]@{ level = $level; where = $where; message = $message; fix = $fix }) }
+    $specPattern = '^(agy:)?[\w.-]+(/[\w-]+)?$'
+
+    $seq = @()
+    try { $seq = @(Get-AutoSequence -Config $Config) }
+    catch { & $add 'error' 'autoSequence' $_.Exception.Message 'phasekit lint   says what is wrong with the sequence' }
+
+    # The models this run may use, and the setting that names each. A reviewer or an
+    # arbiter that is switched off uses nothing, so its model is not asked for a login.
+    $reviewOn = [bool] $Config.review -or [bool] @($seq | Where-Object { $_.review -eq $true }).Count
+    $named = [System.Collections.Generic.List[object]]::new()
+    $note = { param($key, $spec) if ($spec -and $spec -ne 'same') { $named.Add([pscustomobject]@{ key = $key; spec = [string] $spec }) } }
+    & $note 'model' $Config.model
+    if ($Config.tiers) { foreach ($k in @($Config.tiers.Keys)) { & $note "tiers.$k" $Config.tiers[$k] } }
+    if ($reviewOn) { foreach ($m in @($Config.reviewModels)) { & $note 'reviewModel' $m } }
+    if ($Config.arbiter) { & $note 'arbiterModel' $Config.arbiterModel }
+    foreach ($m in @($Config.fixRounds)) { & $note 'fixRounds' $m }
+    foreach ($m in @($Config.limitFallback)) { & $note 'limitFallback' $m }
+    foreach ($s in $seq) { & $note "autoSequence $($s.target)" $s.model }
+
+    $claudeModels = [System.Collections.Generic.List[object]]::new()
+    $agyModels = [System.Collections.Generic.List[object]]::new()
+    foreach ($m in $named) {
+        if ($m.spec -notmatch $specPattern) {
+            & $add 'error' $m.key "'$($m.spec)' is not a model name" 'write a model ("sonnet"), a model and effort ("opus/xhigh") or "agy:<id>" (agy models lists the ids)'
+            continue
+        }
+        if ((Get-AgentBackend $m.spec) -eq 'agy') { $agyModels.Add($m) } else { $claudeModels.Add($m) }
+    }
+    $list = { param($ms) (@($ms | ForEach-Object { $_.spec } | Select-Object -Unique) -join ', ') }
+
+    # Claude: the CLI, then a login for every account the run may switch to.
+    if ($claudeModels.Count) {
+        if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+            & $add 'error' 'claude' "$(& $list $claudeModels) need the Claude Code CLI (claude), which is not on PATH" 'install it: https://code.claude.com/docs/en/setup'
+        }
+        else {
+            $accounts = if ($Config.switchAccounts) { @(Get-ClaudeAccounts) } else { @() }
+            if ($accounts.Count) {
+                $bad = @($accounts | Where-Object { -not (Test-ClaudeLogin -ConfigDir $_.dir) })
+                foreach ($a in $bad) {
+                    $level = if ($bad.Count -eq $accounts.Count) { 'error' } else { 'warning' }
+                    $then = if ($level -eq 'error') { 'and no other account is' } else { 'so the sequence will not switch to it' }
+                    & $add $level "account $($a.name)" "is not logged in ($($a.dir)), $then" "`$env:CLAUDE_CONFIG_DIR = '$($a.dir)'; claude auth login"
+                }
+            }
+            else {
+                $a = Get-ActiveAccount
+                $dir = if ($a.chosen) { $a.dir } else { '' }
+                if (-not (Test-ClaudeLogin -ConfigDir $dir)) {
+                    $fix = if ($a.chosen) { "`$env:CLAUDE_CONFIG_DIR = '$($a.dir)'; claude auth login" } else { 'claude auth login' }
+                    & $add 'error' "account $($a.name)" "is not logged in, and $(& $list $claudeModels) run under it" $fix
+                }
+            }
+        }
+    }
+
+    # Antigravity: the CLI, then every slug against the models this account has.
+    $agyExe = $null
+    if ($agyModels.Count) {
+        $agyExe = Get-AgyExecutable
+        if (-not $agyExe) {
+            & $add 'error' 'agy' "$(& $list $agyModels) need the Antigravity CLI (agy), which is not installed" 'install it: https://antigravity.google/docs/getting-started?tab=cli'
+        }
+        else {
+            $lines = @(); $code = 0
+            try { $lines = @(& $agyExe models 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
+            catch { $lines = @($_.Exception.Message); $code = 1 }
+            if ($code -ne 0) {
+                & $add 'error' 'agy' "agy models failed (exit $code): $(@($lines | Where-Object { $_.Trim() }) | Select-Object -Last 1)" 'run  agy models  in a terminal: agy may need a login'
+            }
+            else {
+                # One model per line, "<id><tab><label>", after a "Fetching..." line.
+                $known = @{}
+                foreach ($l in $lines) { $id = @($l.Trim() -split '\s+')[0]; if ($id) { $known[$id.ToLowerInvariant()] = $true } }
+                foreach ($m in $agyModels) {
+                    $slug = ($m.spec -replace '^(?i)agy:', '') -replace '/.*$', ''
+                    if (-not $known.ContainsKey($slug.ToLowerInvariant())) {
+                        & $add 'error' $m.key "'$($m.spec)': agy has no model '$slug'" 'agy models   lists the ids this account has; name one of those'
+                    }
+                }
+            }
+        }
+    }
+
+    # The gates, the plan, the tree.
+    foreach ($g in @($Config.gates | Where-Object { $_ -and $_.cwd })) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Config.configDir $g.cwd))) {
+            # A warning, as in lint: in a new project the first task often creates it.
+            & $add 'warning' "gate '$($g.name)'" "runs in $($g.cwd), which does not exist" "create it, or correct the gate's cwd in phasekit.json"
+        }
+    }
+    if (-not $SkipLint) {
+        $lint = @(Test-PlanLint -Config $Config)
+        foreach ($f in @($lint | Where-Object level -eq 'error')) { & $add 'error' $f.where $f.message 'phasekit lint   shows every finding; fix the plan' }
+        $warnings = @($lint | Where-Object level -eq 'warning').Count
+        if ($warnings) { & $add 'warning' 'the plan' "$warnings lint warning(s)" 'phasekit lint   shows them' }
+    }
+    $status = @(git -C $Config.codeDir status --porcelain 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        & $add 'error' 'git' "$($Config.codeDir) is not a git repository" 'git init, or point codeDir in phasekit.json at the repository'
+    }
+    elseif (@($status | Where-Object { $_ }).Count) {
+        # A warning: auto resumes a target's own unfinished work, which is uncommitted by
+        # nature, and a fresh target already refuses a dirty tree (requireCleanTree).
+        & $add 'warning' 'git' "the tree has $(@($status | Where-Object { $_ }).Count) uncommitted change(s)" 'commit or stash them, unless they are the unfinished work of the target auto will resume'
+    }
+
+    if ($Live) {
+        # One read-only Antigravity run, as the reviewer runs: plan mode, and one git
+        # command, which the allow rule must let through. What no free check can see.
+        $pick = @(@($agyModels | Where-Object key -eq 'reviewModel') + @($agyModels)) | Select-Object -First 1
+        if (-not $pick -or -not $agyExe) {
+            & $add 'info' '-Live' 'no agy: model in use, so there is no Antigravity run to try' ''
+        }
+        else {
+            $prompt = (Get-AgyReadOnlyNote) + "`n`nThis is a check that you can run one git command. " +
+                      'Run exactly  git log --oneline -1  and reply with its output and nothing else.'
+            $claudeArgs = @('-p', $prompt, '--model', $pick.spec, '--effort', $Config.reviewEffort, '--output-format', 'stream-json', '--verbose',
+                '--allowedTools', 'Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git status:*)', 'Bash(git blame:*)',
+                '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch')
+            $cmd = ConvertTo-AgentCommand -ClaudeArgs $claudeArgs -AllowCredits ([bool] $Config.agyCredits)
+            $lines = @(); $code = 0
+            Push-Location -LiteralPath $Config.codeDir
+            try { $lines = @(& $cmd.exe @($cmd.args) 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
+            catch { $lines = @($_.Exception.Message); $code = 1 }
+            finally { Pop-Location }
+            $tail = $lines -join "`n"
+            $response = ''
+            foreach ($l in $lines) {
+                $t = $l.Trim()
+                if (-not $t.StartsWith('{')) { continue }
+                try { $d = $t | ConvertFrom-Json } catch { continue }
+                if ($d.PSObject.Properties['event'] -and $d.event -eq 'result' -and $d.result) { $response = [string] $d.result.response }
+            }
+            $denial = Get-AgyDenial -LogTail $tail
+            $last = @($lines | Where-Object { $_.Trim() }) | Select-Object -Last 1
+            if ($denial.denied) {
+                & $add 'error' "-Live $($pick.spec)" "the read-only run was refused a command: $($denial.command)" 'agy --version: a new agy may read the allow rule differently (AgyReadOnlyRegex in lib/PhaseKit.ps1)'
+            }
+            elseif ($code -ne 0) { & $add 'error' "-Live $($pick.spec)" "the read-only run failed (exit $code): $last" 'run agy yourself with that model: it may need a login or quota' }
+            elseif (-not $response.Trim()) { & $add 'error' "-Live $($pick.spec)" 'the read-only run ended with no answer' 'run agy yourself with that model and see what it says' }
+            else { & $add 'info' "-Live $($pick.spec)" "a read-only run answered: $(@($response.Trim() -split "`r?`n")[0])" '' }
         }
     }
     return @($out)

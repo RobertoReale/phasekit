@@ -33,6 +33,19 @@ from _fake import (add_content, arguments, count_calls, env, get_arg, git, has_a
 def main():
     setup_output()
     a = arguments()
+
+    # `claude auth status` (phasekit doctor): exit 0 if logged in, 1 if not, as the CLI does.
+    # PK_CLAUDE_LOGGED_OUT=.claude-b: those accounts (CLAUDE_CONFIG_DIR's last segment) are
+    # logged out. Not a call: nothing is recorded.
+    if a[:2] == ["auth", "status"]:
+        config = env("CLAUDE_CONFIG_DIR")
+        who = os.path.basename(config.rstrip("\\/")) if config else ".claude"
+        if who.lower() in [x.lower() for x in list_env("PK_CLAUDE_LOGGED_OUT")]:
+            print('{"loggedIn": false}')
+            return 1
+        print('{"loggedIn": true, "authMethod": "claude.ai"}')
+        return 0
+
     fake = env("PK_FAKE_DIR")
     calls = os.path.join(fake, "calls.txt")
 

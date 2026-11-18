@@ -25,6 +25,17 @@
 #>
 $a = @($args)
 function Get-Arg([string] $Name) { $i = [array]::IndexOf($a, $Name); if ($i -ge 0 -and $i + 1 -lt $a.Count) { return [string] $a[$i + 1] } return '' }
+
+# `agy models` (phasekit doctor), in agy 1.5.11's shape: a "Fetching" line, then
+# "<id><tab><label>". PK_AGY_MODELS=a,b replaces the list. Not a call: nothing is recorded.
+if ($a.Count -ge 1 -and $a[0] -eq 'models') {
+    $ids = if ($env:PK_AGY_MODELS) { @($env:PK_AGY_MODELS -split ',') }
+           else { @('gemini-fake', 'gemini-flash-fake', 'claude-opus-fake', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',
+                    'gemini-4-argon-high', 'gemini-3.8-flash-medium', 'claude-opus-5-5-high') }
+    'Fetching available models...'
+    foreach ($id in $ids) { "$id`t$id" }
+    exit 0
+}
 $dir = $env:PK_FAKE_DIR
 $prompt = Get-Arg '-p'
 $conv = Get-Arg '--conversation'
