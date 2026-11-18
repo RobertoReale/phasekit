@@ -34,7 +34,7 @@ import uuid
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fake import (add_content, arguments, count_calls, env, get_arg, git, list_env,  # noqa: E402
-                   set_content, setup_output, tick_a1)
+                   read_prompt, set_content, setup_output, tick_a1)
 
 
 def out_event(event):
@@ -58,7 +58,7 @@ def main():
 
     fake = env("PK_FAKE_DIR")
     calls = os.path.join(fake, "calls.txt")
-    prompt = get_arg(a, "-p")
+    prompt = read_prompt(a, fake)
     conv = get_arg(a, "--conversation")
     mode = get_arg(a, "--mode")
     model = get_arg(a, "--model")

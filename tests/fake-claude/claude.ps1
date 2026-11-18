@@ -26,10 +26,19 @@ if ($a.Count -ge 2 -and $a[0] -eq 'auth' -and $a[1] -eq 'status') {
 }
 
 $dir = $env:PK_FAKE_DIR
-$kind = if ($a -contains '--allowedTools') { if ((Get-Arg '-p') -match 'You are the ARBITER') { 'arbiter' } else { 'review' } }
+# A prompt too long for the command line comes as a short one naming a file ("Prompt file:
+# <path>"): read it, as the real agent is told to, and go on with what it says. The file and
+# the length of what came on the command line go to promptfiles.txt.
+$prompt = Get-Arg '-p'
+if ($prompt -match '(?m)^Prompt file: (.+?)\s*$' -and (Test-Path -LiteralPath $Matches[1])) {
+    $promptFile = $Matches[1]
+    Add-Content -LiteralPath (Join-Path $dir 'promptfiles.txt') -Value ("{0} {1}" -f $prompt.Length, $promptFile)
+    $prompt = [System.IO.File]::ReadAllText($promptFile, [System.Text.UTF8Encoding]::new($false))
+}
+$kind = if ($a -contains '--allowedTools') { if ($prompt -match 'You are the ARBITER') { 'arbiter' } else { 'review' } }
         elseif ($a -contains '--resume') { 'resume' } else { 'run' }
 Add-Content -LiteralPath (Join-Path $dir 'calls.txt') -Value ("{0} {1} {2}" -f $kind, (Get-Arg '--model'), (Get-Arg '--effort'))
-Add-Content -LiteralPath (Join-Path $dir 'prompts.txt') -Value ("=== $kind`n" + (Get-Arg '-p'))
+Add-Content -LiteralPath (Join-Path $dir 'prompts.txt') -Value ("=== $kind`n" + $prompt)
 $count = @(Get-Content -LiteralPath (Join-Path $dir 'calls.txt') | Where-Object { $_ -like "$kind *" }).Count
 
 $sid = if ($kind -eq 'resume') { Get-Arg '--resume' } else { [guid]::NewGuid().ToString() }

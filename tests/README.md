@@ -137,6 +137,11 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `prompts.txt` | both | `=== <kind>` (or `=== agy-<kind>`), then the prompt |
 | `accounts.txt` | claude | the account: the last segment of `CLAUDE_CONFIG_DIR`, else `.claude` |
 | `settings.txt` | agy | the `--settings` JSON |
+| `promptfiles.txt` | both | `<length> <path>`: a prompt that came through a file, the length of the short prompt on the command line and the file it named |
+
+A prompt longer than phasekit puts on a command line (8,000 characters) comes as a short one
+whose last line is `Prompt file: <path>`. Both fakes read that file, as the real agent is told
+to, and treat its text as the prompt: `prompts.txt` and the choice of kind see the whole of it.
 
 ## The launch shims
 

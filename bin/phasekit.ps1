@@ -678,22 +678,34 @@ function Invoke-Review {
         rejected it, INCONCLUSIVE if none could say. Reviewers of different families make
         fewer errors in common than two of the same (arXiv 2604.21282), though not none
         (arXiv 2609.03422), so a second one is worth its cost where a miss is expensive.
+
+        A reviewer that fails (it could not start, say) is INCONCLUSIVE on its own, with the
+        error as its finding; the others' verdicts still count.
     #>
     param([Parameter(Mandatory)] $Config, [Parameter(Mandatory)] [string] $Target, $Previous)
 
+    $reviewOne = {
+        param($ReviewConfig)
+        try { Invoke-OneReview -Config $ReviewConfig -Target $Target -Previous $Previous }
+        catch {
+            $why = "the reviewer failed: $($_.Exception.Message)"
+            Write-Host "  $why" -ForegroundColor DarkYellow
+            [pscustomobject]@{ verdict = 'INCONCLUSIVE'; findings = $why; log = '' }
+        }
+    }
     $models = @($Config.reviewModels | Where-Object { $_ })
-    if ($models.Count -le 1) { return (Invoke-OneReview -Config $Config -Target $Target -Previous $Previous) }
+    if ($models.Count -le 1) { return (& $reviewOne $Config) }
 
     $results = foreach ($m in $models) {
         $one = [pscustomobject] @{}
         foreach ($p in $Config.PSObject.Properties) { $one | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value }
         $one.reviewModel = $m
-        $r = Invoke-OneReview -Config $one -Target $Target -Previous $Previous
+        $r = & $reviewOne $one
         [pscustomobject]@{ model = $m; verdict = $r.verdict; findings = $r.findings; log = $r.log }
         if ($r.verdict -eq 'TAMPERED') { break }
     }
     $results = @($results)
-    $logs = ($results | ForEach-Object { $_.log }) -join ', '
+    $logs = ($results | Where-Object { $_.log } | ForEach-Object { $_.log }) -join ', '
     $tampered = @($results | Where-Object verdict -eq 'TAMPERED')
     if ($tampered.Count) { return [pscustomobject]@{ verdict = 'TAMPERED'; findings = $tampered[0].findings; log = $logs } }
     $failed = @($results | Where-Object verdict -eq 'FAIL')
@@ -779,10 +791,13 @@ function Invoke-OneReview {
     Remove-Item -LiteralPath $sessionFile -Force -ErrorAction SilentlyContinue
 
     $diff = ''
+    $diffStat = ''
     if ((Get-AgentBackend $Config.reviewModel) -eq 'agy') {
         $diff = (@(git -C $Config.codeDir diff "$base..$branch" 2>$null) -join "`n")
+        $diffStat = (@(git -C $Config.codeDir diff --stat "$base..$branch" 2>$null) -join "`n")
     }
-    $prompt = Get-ReviewPrompt -Config $Config -Target $Target -Base $base -Branch $branch -Previous $Previous -Diff $diff
+    $prompt = Get-ReviewPrompt -Config $Config -Target $Target -Base $base -Branch $branch -Previous $Previous `
+        -Diff $diff -DiffStat $diffStat
     $common = @(
         '--model', $Config.reviewModel
         '--effort', $Config.reviewEffort
@@ -810,6 +825,7 @@ function Invoke-OneReview {
         ConvertFrom-ReviewVerdict -Text $w
     }
     $resumed = $false
+    $failure = $null
     try {
         $exit = Invoke-AgentWithLimitRetry -Config $rc -Phase $Target -FirstArgs (@('-p', $prompt) + $common) `
             -LogPath $log -SessionFile $sessionFile -Common $common
@@ -820,12 +836,24 @@ function Invoke-OneReview {
             if ($null -ne $again) { $exit = $again; $resumed = $true }
         }
     }
+    catch {
+        # Measured on task 2.1: agy could not even start (a command line too long), and the
+        # exception took the other reviewer's PASS down with it. Caught here, below the
+        # tamper check, so a reviewer that ran before it failed is still checked for that.
+        $failure = $_.Exception.Message
+    }
     finally { $script:SessionId = $savedSession }
 
     $headAfter = ([string] (git -C $Config.codeDir rev-parse HEAD 2>$null)).Trim()
     $treeAfter = (@(git -C $Config.codeDir status --porcelain 2>$null) -join "`n")
     if ($headAfter -ne $headBefore -or $treeAfter -ne $treeBefore) {
         return [pscustomobject]@{ verdict = 'TAMPERED'; findings = 'the repository changed while the read-only reviewer ran'; log = $log }
+    }
+    if ($null -ne $failure) {
+        $note = "$script:NoteMarker The reviewer failed: $failure"
+        Write-Host "  $note" -ForegroundColor DarkYellow
+        try { Add-Content -LiteralPath $log -Value $note } catch { }
+        return [pscustomobject]@{ verdict = 'INCONCLUSIVE'; findings = "the reviewer failed: $failure"; log = $log }
     }
     $v = & $readVerdict
     if ($exit -ne 0 -and $v.verdict -eq 'INCONCLUSIVE') { $v.findings = "the review session ended with exit $exit" }
