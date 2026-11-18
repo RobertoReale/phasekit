@@ -78,6 +78,32 @@ and it costs disproportionately, because a session's context grows as it goes an
 request pays for what came before. Treat the number as a note for the next plan: that
 task should have been two.
 
+## Cite what the task builds on
+
+When a task works from existing code, name it after the label `Reference:`, in backticks,
+in the same paragraph:
+
+```markdown
+**Change.** Port the plan readers. Reference: `Read-PhasePrompt`, `Get-PlanOutline`,
+`tools/run-tests.ps1`.
+```
+
+`phasekit lint` warns about each one the code does not have: a path (anything with a `/`)
+that does not exist under `codeDir`, and any other name that `git grep -F -w` finds nowhere
+in `codeDir`'s tracked files, the plan and the prompts excluded. A function renamed or a
+file moved since the plan was written then shows up before the run, not as an agent
+searching for something that is not there. The label may carry a qualifier ("Reference, in
+the CLI:"). A plan in another language names its own label in `"planReferenceLabel"`
+(`"Riferimento"`, say); `""` turns the check off. A reference that an earlier task of the
+sequence creates warns until that task lands, which is fine: say so in the task.
+
+## One heading per task
+
+phasekit finds a task by its `### <id>` heading and reads the first one only. A numbered
+chapter that shares a task's number ("### 1.1 Where it runs" above "### 1.1 The terms")
+would hand the task the chapter's text, so `phasekit lint` reports any `### <id>` used
+twice as an error. Number chapters differently from tasks, or leave them unnumbered.
+
 ## Order the phases by dependency
 
 Ask of each phase: *if I do this after that one instead, does it get more expensive?*

@@ -134,6 +134,10 @@ function Get-PhaseKitConfig {
         # by default: it is what makes a task checkable unattended. A plan written in
         # another language names its own label here.
         planSections     = @('Done when')
+        # The label after which a task lists the functions and files it builds on
+        # ("Reference: `Get-Foo`, `tools/x.ps1`"). The lint warns about each one the code
+        # does not have. Empty: nothing is checked. See Get-PlanReferenceFindings.
+        planReferenceLabel = 'Reference'
         # `phasekit auto` checks the plan before it starts, and refuses a plan with errors:
         # a broken plan found at the first target is cheaper than one found at the tenth.
         lintBeforeAuto   = $true
@@ -259,6 +263,10 @@ function Get-PhaseKitConfig {
     }
     if ($raw.PSObject.Properties.Name -contains 'planSections' -and $null -ne $raw.planSections) {
         $cfg.planSections = @($raw.planSections | ForEach-Object { ([string] $_).Trim() } | Where-Object { $_ })
+    }
+    if ($raw.PSObject.Properties.Name -contains 'planReferenceLabel') {
+        # Written with or without its colon; "" or null turns the check off.
+        $cfg.planReferenceLabel = ([string] $raw.planReferenceLabel).Trim().TrimEnd(':').Trim()
     }
     foreach ($k in @('skipVerifiedGates', 'handoff', 'lessons', 'review', 'lintBeforeAuto', 'preflight', 'agyCredits', 'autoTier', 'switchAccounts', 'arbiter')) {
         if ($raw.PSObject.Properties.Name -contains $k) { $cfg[$k] = [bool] $raw.$k }
@@ -5644,18 +5652,136 @@ function Get-PlanOutline {
     return [pscustomobject]@{ phases = $phases; targets = $targets }
 }
 
+function Get-PlanReferenceFindings {
+    <#
+        The references of Test-PlanLint: every backticked name that follows the label
+        planReferenceLabel ("Reference:") in a task section, up to the end of that
+        paragraph. A relative path ("tools/watchdog.ps1") must exist under codeDir; any
+        other name ("Get-PlanOutline") must be one `git grep -F -w` finds in codeDir.
+
+        The label may carry a qualifier before its colon ("Reference, in the CLI:"), the
+        way the port tasks write it. The plan and the prompts file are left out of the
+        search: they quote every reference, so searching them would find all of them.
+
+        One git grep finds most names at once; each name it did not report is asked
+        again on its own, so two names that overlap on a line cannot hide each other.
+        Returns lint findings, all warnings.
+    #>
+    param(
+        [Parameter(Mandatory)] $Config,
+        [Parameter(Mandatory)] $Outline,
+        [string[]] $TaskIds,
+        [string] $PlanName
+    )
+
+    $out = [System.Collections.Generic.List[object]]::new()
+    $label = ([string] $Config.planReferenceLabel).Trim().TrimEnd(':').Trim()
+    if (-not $label) { return @() }
+    $labelPattern = '(?i)(?<![\w-])' + [regex]::Escape($label) + '(?:,[^:`]*)?:'
+
+    # Every cited name, with the plan line it is on.
+    $refs = [System.Collections.Generic.List[object]]::new()
+    foreach ($id in @($TaskIds)) {
+        if (-not $Outline.targets.ContainsKey($id)) { continue }
+        $t = $Outline.targets[$id]
+        $body = @($t.body) + @('')
+        $para = [System.Collections.Generic.List[string]]::new()
+        $paraStart = 0
+        for ($k = 0; $k -lt $body.Count; $k++) {
+            $text = [string] $body[$k]
+            if ($text.Trim()) {
+                if ($para.Count -eq 0) { $paraStart = $k }
+                $para.Add($text)
+                continue
+            }
+            if ($para.Count -eq 0) { continue }
+            $joined = $para -join "`n"
+            $para.Clear()
+            # The label counts only in prose: a plan that writes about the label (as this
+            # one does, "the label `Reference:`") is not citing anything. Code spans are
+            # blanked to the same length, so a match keeps its position in the text.
+            $prose = [regex]::Replace($joined, '`[^`]*`', { param($s) ' ' * $s.Value.Length })
+            $m = [regex]::Match($prose, $labelPattern)
+            if (-not $m.Success) { continue }
+            $from = $m.Index + $m.Length
+            foreach ($b in [regex]::Matches($joined.Substring($from), '`([^`]+)`')) {
+                $name = $b.Groups[1].Value.Trim()
+                if (-not $name) { continue }
+                $offset = ([regex]::Matches($joined.Substring(0, $from + $b.Index), "`n")).Count
+                # body[k] is plan line (heading line, 0-based) + 2 + k, counted from 1.
+                $refs.Add([pscustomobject]@{ id = $id; name = $name; line = $t.line + 2 + $paraStart + $offset })
+            }
+        }
+    }
+    if ($refs.Count -eq 0) { return @() }
+
+    $codeDir = $Config.codeDir
+    $isPath = { param($n) ($n -match '[\\/]') -and ($n -notmatch '^\w+://') -and -not [IO.Path]::IsPathRooted($n) }
+
+    # Paths: they exist or they do not. A glob ("tests/*.tests.ps1") exists if it matches.
+    $missing = @{}
+    foreach ($r in @($refs | Where-Object { & $isPath $_.name })) {
+        $full = Join-Path $codeDir $r.name
+        $there = if ($r.name -match '[*?]') { Test-Path -Path $full } else { Test-Path -LiteralPath $full }
+        if (-not $there) { $missing[$r.name] = 'path' }
+    }
+
+    # Names: one search for all of them, then one each for those it did not report.
+    $names = @($refs | Where-Object { -not (& $isPath $_.name) } | ForEach-Object { $_.name } | Select-Object -Unique)
+    $exclude = @()
+    foreach ($f in @($Config.plan, $Config.prompts)) {
+        if (-not $f) { continue }
+        $rel = [IO.Path]::GetRelativePath($codeDir, $f)
+        if (-not [IO.Path]::IsPathRooted($rel) -and -not $rel.StartsWith('..')) { $exclude += ":(exclude)$($rel -replace '\\', '/')" }
+    }
+    $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $failed = $null
+    for ($c = 0; $c -lt $names.Count -and -not $failed; $c += 50) {
+        $chunk = @($names[$c..([Math]::Min($c + 49, $names.Count - 1))])
+        $gitArgs = @('-C', $codeDir, 'grep', '-F', '-w', '-I', '-o', '-h') + @($chunk | ForEach-Object { '-e'; $_ }) + @('--') + $exclude
+        try { $lines = @(& git @gitArgs 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
+        catch { $lines = @($_.Exception.Message); $code = 2 }
+        if ($code -gt 1) { $failed = (@($lines | Where-Object { $_.Trim() }) | Select-Object -Last 1) ; break }
+        foreach ($l in $lines) { [void] $found.Add($l.Trim()) }
+    }
+    if ($failed) {
+        $out.Add([pscustomobject]@{ level = 'warning'; where = $PlanName
+            message = "the names the tasks cite as references were not checked: git grep failed in ${codeDir}: $failed" })
+    }
+    else {
+        foreach ($n in $names) {
+            if ($found.Contains($n)) { continue }
+            $null = & git -C $codeDir grep -q -F -w -I -e $n -- @exclude 2>&1
+            if ($LASTEXITCODE -ne 0) { $missing[$n] = 'name' }
+        }
+    }
+
+    # In the order the plan cites them.
+    foreach ($r in $refs) {
+        if (-not $missing.ContainsKey($r.name)) { continue }
+        $what = if ($missing[$r.name] -eq 'path') { "$($r.name), which does not exist in $codeDir" }
+                else { "``$($r.name)``, which git grep -F -w finds nowhere in $codeDir" }
+        $out.Add([pscustomobject]@{ level = 'warning'; where = "$PlanName line $($r.line)"
+            message = "task $($r.id) cites $what (fine only if an earlier task creates it)" })
+    }
+    return @($out)
+}
+
 function Test-PlanLint {
     <#
         Checks a plan mechanically, with no model involved, for the mistakes that otherwise
         surface hours into an unattended run: a ledger row with no task section, a section
-        with no ledger row, a task with no "Done when", a sequence naming a target the plan
-        does not have, an unticked task the sequence never reaches, a gate whose directory
-        does not exist.
+        with no ledger row, a task with no "Done when", two sections under the same
+        `### <id>` heading, a sequence naming a target the plan does not have, an unticked
+        task the sequence never reaches, a gate whose directory does not exist, and (as
+        warnings) the functions and files a task cites as its reference that the code does
+        not have.
 
         It reads only the markers phasekit itself reads - `### <id>` headings, `- [ ] <id>`
         ledger rows, the PROMPTS blocks, phasekit.json - so it works the same for a plan
         written in any language. The labels a section must contain are configurable
-        (planSections).
+        (planSections), and so is the one that introduces its references
+        (planReferenceLabel).
 
         Returns findings: level (error or warning), where, message. Errors are what would
         break or mislead a run; warnings are worth a look.
@@ -5671,6 +5797,24 @@ function Test-PlanLint {
 
     $lines = @(Get-Content -LiteralPath $Config.plan)
     $outline = Get-PlanOutline -PlanLines $lines
+
+    # The same "### <id>" twice. Every reader keeps the first heading and never sees the
+    # second, so a numbered chapter written before a task of the same number hands the task
+    # the chapter's text - silently, until someone reads the prompt.
+    $headings = [ordered]@{}
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^###\s+(?<target>[A-Za-z0-9]+\.\d+)\s*[—–-]*\s*(?<title>.*?)\s*$') {
+            $h = $Matches['target']
+            if (-not $headings.Contains($h)) { $headings[$h] = [System.Collections.Generic.List[int]]::new() }
+            $headings[$h].Add($i + 1)
+        }
+    }
+    foreach ($h in $headings.Keys) {
+        $at = $headings[$h]
+        if ($at.Count -lt 2) { continue }
+        & $add 'error' "$planName line $($at[1])" ("### $h is the heading of $($at.Count) sections (lines $($at -join ', ')): " +
+            "only the first is read, so task $h would get the text of line $($at[0]). Renumber the others")
+    }
 
     # The ledger: every "- [ ] <id> ..." / "- [x] <id> ..." row.
     $ledger = [ordered]@{}
@@ -5716,6 +5860,13 @@ function Test-PlanLint {
                 & $add 'error' "$planName line $($outline.targets[$id].line + 1)" "task $id has no '$label' section"
             }
         }
+    }
+
+    # What a task cites as its reference ("Reference: `Get-Foo`, `tools/x.ps1`") must exist:
+    # a function renamed or a file moved since the plan was written sends the agent looking
+    # for something that is not there. Warnings: a later task may be the one that creates it.
+    foreach ($m in @(Get-PlanReferenceFindings -Config $Config -Outline $outline -TaskIds @($ledger.Keys) -PlanName $planName)) {
+        $out.Add($m)
     }
 
     # The sequence.

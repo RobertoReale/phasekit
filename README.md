@@ -135,8 +135,11 @@ see stay in their language, quoted verbatim.
 
 **`phasekit lint`** checks the plan with no model involved, for the mistakes that otherwise
 surface hours into an unattended night: a ledger row with no task section, a task with no
-ledger row or no "Done when", a target listed twice or unknown to the plan, an unticked
-task the sequence never reaches, the template's placeholder gate. It reads only the markers
+ledger row or no "Done when", two sections under the same `### <id>` heading (only the
+first is ever read), a target listed twice or unknown to the plan, an unticked task the
+sequence never reaches, the template's placeholder gate. It warns about every name or path
+a task cites after `Reference:` that the code does not have
+([how](docs/writing-a-plan.md#cite-what-the-task-builds-on)). It reads only the markers
 phasekit itself reads (`### <id>` headings, `- [ ] <id>` ledger rows, the prompt blocks,
 `phasekit.json`), so a plan written in another language checks out too: name its own label
 for "Done when" in `"planSections"`. A numbered chapter of the plan ("### 1.1 The gates")

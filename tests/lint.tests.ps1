@@ -117,6 +117,53 @@ try {
     Remove-Item -LiteralPath $c.plan
     Test-Case 'a missing plan is an error' (@(Get-Messages $c) -match 'does not exist').Count 1
 
+    Write-Host 'the same heading twice'
+
+    # The chapter "### A.1" before the task "### A.1": every reader keeps the first.
+    $c = New-Plan 'dup-heading' ($goodPlan -replace '### 1\.1 The gates', '### A.1 The gates') @{}
+    $dup = @(Test-PlanLint -Config $c | Where-Object { $_.level -eq 'error' -and $_.message -match '### A\.1 is the heading of 2 sections' })
+    Test-Case 'a duplicate ### heading is an error' $dup.Count 1
+    Test-Case 'which names both lines' "$($dup[0].message -match 'lines 5, 11')/$($dup[0].where)" 'True/PLAN.md line 11'
+    Test-Case 'a numbered chapter of its own number is not one' (@(Get-Messages (New-Plan 'dup-none' $goodPlan @{})) -match 'heading of').Count 0
+
+    Write-Host 'references that do not exist'
+
+    # A plan inside a git repository whose code has Get-Thing and src/lib.ps1, and not
+    # Get-Missing or src/gone.ps1. The plan names all four, so the search must leave it out.
+    $refPlan = $goodPlan -replace '\*\*Problem\.\*\* y', ("**Problem.** y, and ``Get-Prose`` before the label is not a reference.`n`n" +
+        "**Change.** Reuse what is there. Reference: ``Get-Thing``, ``Get-Missing``,`n``src/lib.ps1``, ``src/gone.ps1``, ``src/*.ps1``.`n`n" +
+        "Not in that paragraph: ``Get-Later``.`n`nWe talk about the label ``Reference:`` here: ``Get-Quoted``.`n`n" +
+        "Reference, in the`nCLI: ``Get-Cli``.")
+    function New-RefPlan([string] $Name, [string] $Plan, [hashtable] $Settings) {
+        $cfg = New-Plan $Name $Plan $Settings
+        $dir = $cfg.configDir
+        New-Item -ItemType Directory -Path (Join-Path $dir 'src') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'src' 'lib.ps1') -Value "function Get-Thing { 'Get-ThingElse' }`n"
+        git -C $dir init -q -b main 2>$null
+        git -C $dir config user.email 'test@example.invalid'; git -C $dir config user.name 'test'
+        git -C $dir add -A 2>$null; git -C $dir commit -q -m start 2>$null
+        return $cfg
+    }
+    $c = New-RefPlan 'refs' $refPlan @{}
+    $warn = @(Test-PlanLint -Config $c | Where-Object level -eq 'warning')
+    $cited = @($warn | Where-Object { $_.message -match 'cites' } | ForEach-Object { $_.message -replace '^task \S+ cites (\S+),.*$', '$1' })
+    Test-Case 'a name the code lacks warns' (@($cited) -contains '`Get-Missing`') 'True'
+    Test-Case 'a path that does not exist warns' (@($cited) -contains 'src/gone.ps1') 'True'
+    Test-Case 'a label with a qualifier across lines counts' (@($cited) -contains '`Get-Cli`') 'True'
+    Test-Case 'nothing else: names, paths and globs that exist, prose, quoted labels' (@($cited) -join ' ') '`Get-Missing` src/gone.ps1 `Get-Cli`'
+    Test-Case 'they are warnings, not errors' @(Get-Messages $c).Count 0
+    $at = @($warn | Where-Object { $_.message -match 'Get-Missing' })[0].where -replace '^PLAN\.md line ', ''
+    Test-Case 'on the line that cites it' ((Get-Content -LiteralPath $c.plan)[[int] $at - 1] -match 'Get-Missing') 'True'
+
+    $c = New-RefPlan 'refs-label' ($refPlan -replace 'Reference: ', 'Riferimento: ') @{ planReferenceLabel = 'Riferimento:' }
+    $cited = @(Get-Messages $c 'warning' | Where-Object { $_ -match 'cites' })
+    Test-Case 'planReferenceLabel names the plan''s own label' "$((@($cited) -match 'Get-Missing').Count)/$((@($cited) -match 'Get-Cli').Count)" '1/0'
+    $c = New-Plan 'refs-nogit' $refPlan @{}
+    $w = @(Get-Messages $c 'warning')
+    Test-Case 'outside a git repository: one warning, not a name per reference' "$((@($w) -match 'were not checked').Count)/$((@($w) -match 'Get-Missing').Count)" '1/0'
+    $c = New-RefPlan 'refs-off' $refPlan @{ planReferenceLabel = '' }
+    Test-Case 'and "" turns the check off' (@(Get-Messages $c 'warning') -match 'cites').Count 0
+
     Write-Host 'a plan in another language'
 
     $italian = $goodPlan -replace '\*\*Done when\.\*\*', '**Fatto quando.**'

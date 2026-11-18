@@ -1160,7 +1160,7 @@ Ticked only when the commit exists.
 - [x] 1.7 Run the test files in parallel
 - [x] 1.8 Read-only Antigravity runs that a refused command cannot break
 - [x] 1.9 Check everything a sequence needs before it starts: phasekit doctor
-- [ ] 1.10 Lint: duplicate task headings and references that do not exist
+- [x] 1.10 Lint: duplicate task headings and references that do not exist
 - [ ] 1.11 Long prompts, and one failed reviewer does not erase the others
 - [ ] 1.12 Read both allowance windows from every reading
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
