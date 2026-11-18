@@ -7,6 +7,7 @@
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
 
 $fails = 0
 function Test-Case($name, $got, $expected) {
@@ -22,7 +23,7 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
 $sep = [IO.Path]::PathSeparator
 $savedPath = $env:PATH
-$env:PATH = (Join-Path $PSScriptRoot 'fake-agy') + $sep + (Join-Path $PSScriptRoot 'fake-claude') + $sep + $env:PATH
+$env:PATH = $fakeAgy + $sep + $fakeClaude + $sep + $env:PATH
 
 $hardSection = "### A.1 - Reconcile the tracker`n`n**Problem.** A race condition between restore and discard breaks an invariant and loses data.`n`n**Done when.** the test passes."
 $mechSection = "### A.1 - Refresh the README`n`n**Problem.** The README documentation and the screenshots are out of date.`n`n**Done when.** the README shows the new commands."

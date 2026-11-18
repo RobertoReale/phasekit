@@ -834,7 +834,7 @@ Ticked only when the commit exists.
 - [x] 0.2 A version number, a changelog, phasekit version
 - [x] 0.3 Refuse to run a sequence on the installation itself
 - [x] 1.1 What the providers' terms actually say
-- [ ] 2.1 Fake CLIs in Python
+- [x] 2.1 Fake CLIs in Python
 - [ ] 2.2 The contract harness
 - [ ] 2.3 Contract: plan and inspection commands
 - [ ] 2.4 Contract: runs and sequences

@@ -1,13 +1,14 @@
 <#
     Antigravity models ("agy:<slug>"): the argument translation, reading agy's stream,
     its last words and its quota errors, and `phasekit auto` end to end against a fake
-    agy (tests/fake-agy) beside the fake claude: a target on Antigravity, an Antigravity
-    reviewer in plan mode, and a fix round that changes CLI.
+    agy (tests/fake-agy, or tests/fakes with PK_FAKES=python) beside the fake claude: a target
+    on Antigravity, an Antigravity reviewer in plan mode, and a fix round that changes CLI.
 
         pwsh -NoProfile -File tests/antigravity.tests.ps1
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
 
 $fails = 0
 function Test-Case($name, $got, $expected) {
@@ -23,7 +24,7 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
 $sep = [IO.Path]::PathSeparator
 $savedPath = $env:PATH
-$env:PATH = (Join-Path $PSScriptRoot 'fake-agy') + $sep + (Join-Path $PSScriptRoot 'fake-claude') + $sep + $env:PATH
+$env:PATH = $fakeAgy + $sep + $fakeClaude + $sep + $env:PATH
 
 try {
     Write-Host 'which CLI, and what it is told'
@@ -151,7 +152,15 @@ try {
 
     # 4. An agy model with no agy installed is caught by the plan check, before anything.
     $p = New-Project 'agy-missing' @{ model = 'agy:gemini-fake' } -Good
-    $env:PATH = (Join-Path $PSScriptRoot 'fake-claude') + $sep + $savedPath
+    # The Python fakes keep agy beside claude, so stage a folder with claude alone.
+    $claudeOnly = $fakeClaude
+    if ($fakeAgy -eq $fakeClaude) {
+        $claudeOnly = Join-Path $root 'claude-only'
+        New-Item -ItemType Directory -Path $claudeOnly -Force | Out-Null
+        Get-ChildItem -LiteralPath $fakeClaude -File | Where-Object { $_.Name -like 'claude*' -or $_.Name -eq '_fake.py' } |
+            Copy-Item -Destination $claudeOnly
+    }
+    $env:PATH = $claudeOnly + $sep + $savedPath
     $hasReal = [bool] (Get-AgyExecutable)
     if (-not $hasReal) {
         $r = Invoke-Sequence $p @{}

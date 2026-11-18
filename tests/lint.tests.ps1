@@ -8,6 +8,7 @@
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
 
 $fails = 0
 function Test-Case($name, $got, $expected) {
@@ -150,7 +151,7 @@ try {
     git -C $repo add -A 2>$null; git -C $repo commit -q -m start 2>$null
     $fake = Join-Path $repo 'fake'; New-Item -ItemType Directory -Path $fake -Force | Out-Null
     $saved = @{ PATH = $env:PATH; PK_FAKE_DIR = $env:PK_FAKE_DIR; PHASEKIT_HOME = $env:PHASEKIT_HOME }
-    $env:PATH = (Join-Path $PSScriptRoot 'fake-claude') + [IO.Path]::PathSeparator + $env:PATH
+    $env:PATH = $fakeClaude + [IO.Path]::PathSeparator + $env:PATH
     $env:PK_FAKE_DIR = $fake; $env:PHASEKIT_HOME = Join-Path $repo 'home'
     try { $null = & pwsh -NoProfile -File $phasekit auto -Config (Join-Path $repo 'phasekit.json') 2>&1; $code = $LASTEXITCODE }
     finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
