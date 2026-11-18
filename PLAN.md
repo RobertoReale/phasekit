@@ -1090,7 +1090,7 @@ Ticked only when the commit exists.
 - [x] 0.1 One test runner for CI and the gates
 - [x] 0.2 A version number, a changelog, phasekit version
 - [x] 0.3 Refuse to run a sequence on the installation itself
-- [ ] 1.1 What the providers' terms actually say
+- [x] 1.1 What the providers' terms actually say
 - [ ] 1.2 Apply the owner's answer to D1
 - [ ] 1.3 A safety page, and a safety section in the README
 - [ ] 1.4 The first thirty seconds of the README
