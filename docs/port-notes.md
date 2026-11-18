@@ -122,3 +122,25 @@ newest comes last.
 - **`-Live`** picks the agy `reviewModel` first (else the first agy model named), runs it
   with the reviewer's `--mode plan` and allow rule, asks for `git log --oneline -1`, and reads
   a refusal with `Get-AgyDenial`. It is never part of `auto` and no test runs it.
+
+## 1.10 Lint: duplicate task headings and references that do not exist
+
+- **Every duplicate `### <id>` is an error**, chapter or task: whichever of them is a task, the
+  reader keeps the first and the second is invisible. The finding points at the second heading
+  and lists every line that carries the id.
+- **The label.** `planReferenceLabel` (default `Reference`) is written with or without its
+  colon; `""` turns the check off. It matches case-insensitively, only in prose (code spans are
+  blanked before the match, so a plan that writes about "the label `Reference:`" cites
+  nothing), and may carry a qualifier before the colon, even across a line break, because the
+  port tasks write "Reference, in the CLI:". Only the paragraphs of sections that have a ledger
+  row are read, from the label to the paragraph's end.
+- **Path or name.** A backticked token with `/` or `\` (and no `scheme://`, not absolute) is a
+  path, checked under `codeDir`; one with `*` or `?` exists when it matches something. Anything
+  else is a name for `git grep -F -w -I`, case-sensitive, over the tracked files of `codeDir`,
+  with the plan and the prompts file excluded: they quote every reference, so searching them
+  would find all of them.
+- **Cost.** One `git grep -o -h` with every name (in chunks of 50) reports most of them; each
+  name it did not report is asked again alone, so two names that overlap on a line cannot hide
+  each other. On this repository's plan (about 200 names) the check takes under 2 s.
+- **Outside a git repository** the names are not checked, and one warning says so instead of
+  one per name. The paths are still checked.
