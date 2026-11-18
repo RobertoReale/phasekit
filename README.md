@@ -463,8 +463,8 @@ phasekit dashboard -Watch   # the same, redrawn every 20 seconds
   left      38 targets   ~16h 4m of work   ~9d 6h at the observed pace
   forecast  ends ~Fri 05/09 10:05 if it keeps running   (between Thu 04/09 and Tue 09/09)
   allowance 5h 73% used, resets 01:40   week 78% used, resets Wed 03/09 12:00   (estimated, all accounts together)
-  accounts * main   no warning from Claude (it reports a share only near the limit)
-             b      5h 100% (resets 19:42)   week 91% (resets Fri 03:00)
+  accounts * main   5h 41% (resets 15:10)   week 62% (resets Wed 12:00)   read 13:52
+             b      5h 100% (resets 19:42)   week 91% (resets Fri 03:00)   read Mon 14:42
   since     29/08 21:59   (3d 15h elapsed)
 
   0 ████ 4/4   A ██████ 6/6   G █████░░░░░ 5/10   H ░░░░ 0/4   B ░░░░░ 0/5
@@ -493,11 +493,12 @@ the same tokens would cost on the API. A subscription is not billed by them; it 
 because it is the one number that prices every kind of token and every model alike.
 
 What is left of a subscription is not exact, and cannot be: no published figure turns
-tokens into a share of a five-hour or weekly allowance, and Claude states a share only near
-the limit (a warning) or at it (a refusal). **accounts** shows those statements as they
-are, per account, with when each window resets; "no warning" means below the warning, not
-0%. **allowance** is phasekit's estimate in between, from those statements and the tokens
-spent, for every account together.
+tokens into a share of a five-hour or weekly allowance. What Claude states is exact: Claude
+Code reports both windows' shares with every request, the same numbers `/usage` shows (logs
+from older versions carry a share only near the limit, as a warning, or at it, as a
+refusal). **accounts** shows the latest of those statements as they are, per account: each
+window's share, when it resets, and when it was read. **allowance** is phasekit's estimate
+from those statements and the tokens spent since, for every account together.
 
 ### When it ends, usage limits included
 
@@ -511,9 +512,10 @@ and the weekly one, the way the run will meet them:
   it can be placed in time. The forecast uses the last twelve finished targets, because
   the model, the effort and the size of the work drift over a sequence. A target
   configured for another model is scaled by the price ratio: Sonnet 0.6, Haiku 0.2.
-- **How much a window holds.** Every `rate_limit_event` names its window, the reset, and a
-  utilization (a warning) or a rejection (100%). The spend inside the window up to that
-  moment, divided by the utilization, is the window's size. The weekly size is taken from
+- **How much a window holds.** Every `rate_limit_event` names each window's share and reset
+  (an older log names one window, with a share only in a warning, or a rejection: 100%).
+  The spend inside the window up to that moment, divided by the share, is the window's
+  size. A share under 5% is not scaled up: Claude rounds it to two decimals. The weekly size is taken from
   the most recent week, because allowances change. The five-hour size is the median of the
   last ten windows. Your own use of the account outside the sequence is not in the logs, so
   the size comes out small, and the date errs late rather than early.

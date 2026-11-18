@@ -4795,14 +4795,17 @@ function Get-TargetSpend {
 function Get-AccountReadings {
     <#
         What Claude itself said about each account's allowance, read from the logs: for each
-        account and each window (five-hour, weekly), the latest reading - a percentage, or
-        100% when a request was refused - and when that window resets.
+        account and each window (five-hour, weekly, and any other Claude names), the latest
+        reading - a share, or 100% when a request was refused - when that window resets, and
+        when the reading was made.
 
-        These are the only exact numbers there are. Claude reports a percentage only once a
-        window is nearly used up (a warning, from about 90%) or spent; below that it says
-        nothing, and no published figure turns tokens into a share of a subscription. So an
-        account with no reading is not at 0% - it is below the warning. A reading whose
-        window has since reset is dropped: it describes a window that no longer exists.
+        These are the only exact numbers there are: no published figure turns tokens into a
+        share of a subscription. Claude Code sends both windows with every request (see
+        Get-RateLimitReadings), the same numbers `/usage` shows. Logs from before it did
+        carry a share only once a window was nearly used up (a warning, from about 90%) or
+        spent; an account with no reading at all has simply not run in the logs read. A
+        reading whose window has since reset is dropped: it describes a window that no
+        longer exists.
 
         Readings belong to the account named by the last "[phasekit] account" line above
         them in the same log. Logs written before that line existed say nothing about which
@@ -4826,8 +4829,10 @@ function Get-AccountReadings {
             if (-not $out.ContainsKey($r.account)) { $out[$r.account] = @{} }
             $prev = $out[$r.account][$r.window]
             # Within one window the share only grows; a later window replaces an earlier one.
-            if (-not $prev -or $r.resetsAt -gt $prev.resetsAt -or ($r.resetsAt -eq $prev.resetsAt -and $r.pct -gt $prev.pct)) {
-                $out[$r.account][$r.window] = [pscustomobject]@{ pct = $r.pct; resetsAt = $r.resetsAt }
+            # Of two equal shares the later reading is kept, so its time is the freshest.
+            if (-not $prev -or $r.resetsAt -gt $prev.resetsAt -or
+                ($r.resetsAt -eq $prev.resetsAt -and ($r.pct -gt $prev.pct -or ($r.pct -eq $prev.pct -and $r.t -gt $prev.t)))) {
+                $out[$r.account][$r.window] = [pscustomobject]@{ pct = $r.pct; resetsAt = $r.resetsAt; t = $r.t }
             }
         }
     }
@@ -4836,12 +4841,85 @@ function Get-AccountReadings {
 
 $script:ReadingsCache = @{}
 
+function Get-RateLimitReadings {
+    <#
+        The allowance readings in one `rate_limit_event` line, one per window:
+        (window, status, util, resetsAt). util is $null when the line gives no share; a
+        "rejected" status means 100% whatever it says.
+
+        Claude Code sends, with every request, a `rate_limit_info.unifiedWindows` object that
+        holds every window - measured on this repository's logs 2026-11-18, at shares as low
+        as 6%:
+            "unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1795040400,
+                              "status":"allowed"},"seven_day":{"utilization":0.07,...}}
+        These are the numbers `/usage` shows, with the same resets, and the status line gets
+        the same two windows as rate_limits.five_hour and rate_limits.seven_day
+        (https://code.claude.com/docs/en/statusline). Every window it names is read. The
+        top-level fields describe one window, rateLimitType, and carry a utilization only in
+        a warning; they are read too when that window is not among the unified ones, and
+        they are all an older log has.
+    #>
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Line)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $info = $null
+    try { $info = (ConvertFrom-Json -InputObject $Line -ErrorAction Stop).rate_limit_info } catch { $info = $null }
+    if ($info -is [pscustomobject]) {
+        $named = @{}
+        $unified = $info.unifiedWindows
+        if ($unified -is [pscustomobject]) {
+            foreach ($p in $unified.PSObject.Properties) {
+                $w = $p.Value
+                if ($w -isnot [pscustomobject] -or $null -eq $w.resetsAt) { continue }
+                $named[$p.Name] = $true
+                $out.Add([pscustomobject]@{
+                    window   = $p.Name
+                    status   = "$($w.status)"
+                    util     = $(if ($null -ne $w.utilization) { [double] $w.utilization } else { $null })
+                    resetsAt = [double] $w.resetsAt
+                })
+            }
+        }
+        $type = "$($info.rateLimitType)"
+        if ($type -and -not $named.ContainsKey($type) -and $null -ne $info.resetsAt -and "$($info.status)") {
+            $out.Add([pscustomobject]@{
+                window   = $type
+                status   = "$($info.status)"
+                util     = $(if ($null -ne $info.utilization) { [double] $info.utilization } else { $null })
+                resetsAt = [double] $info.resetsAt
+            })
+        }
+        return $out.ToArray()
+    }
+    # Not JSON - a line cut short while it was being written: read it as the patterns always
+    # did, the first of each field.
+    $type = [regex]::Match($Line, '"rateLimitType":"([a-z_]+)"')
+    $status = [regex]::Match($Line, '"status":"([a-z_]+)"')
+    $resets = [regex]::Match($Line, '"resetsAt":(\d+)')
+    if ($type.Success -and $status.Success -and $resets.Success) {
+        $util = [regex]::Match($Line, '"utilization":([\d.]+)')
+        $out.Add([pscustomobject]@{
+            window   = $type.Groups[1].Value
+            status   = $status.Groups[1].Value
+            util     = $(if ($util.Success) { [double]::Parse($util.Groups[1].Value, [cultureinfo]::InvariantCulture) } else { $null })
+            resetsAt = [double] $resets.Groups[1].Value
+        })
+    }
+    return $out.ToArray()
+}
+
 function Read-LogReadings {
-    <# Every allowance reading in one log, with the account it was made under. #>
+    <#
+        Every allowance reading in one log, with the account it was made under and when
+        (unix seconds): a rate_limit_event carries no time of its own, so it takes the
+        latest timestamp above it, or the log's last write when there is none.
+    #>
     param([Parameter(Mandatory)] [string] $LogPath)
     $marker = [regex]::Escape($script:NoteMarker) + ' account (\S+)'
     $inv = [cultureinfo]::InvariantCulture
+    $utc = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
     $account = $null
+    $last = $null
+    $written = $null
     $list = [System.Collections.Generic.List[object]]::new()
     $stream = [IO.FileStream]::new($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($stream)
@@ -4852,17 +4930,23 @@ function Read-LogReadings {
                 if ($m.Success) { $account = $m.Groups[1].Value }
                 continue
             }
+            if ($line.Contains('"timestamp":"')) {
+                $ts = [regex]::Match($line, '^\{.*?"timestamp":"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
+                if ($ts.Success) {
+                    $t = [datetime]::Parse($ts.Groups[1].Value, $inv, $utc)
+                    if ($null -eq $last -or $t -gt $last) { $last = $t }
+                }
+            }
             if (-not $account -or -not $line.StartsWith('{"type":"rate_limit_event"')) { continue }
-            $type = [regex]::Match($line, '"rateLimitType":"([a-z_]+)"')
-            $status = [regex]::Match($line, '"status":"([a-z_]+)"')
-            $resets = [regex]::Match($line, '"resetsAt":(\d+)')
-            if (-not ($type.Success -and $status.Success -and $resets.Success)) { continue }
-            $util = [regex]::Match($line, '"utilization":([\d.]+)')
-            $pct = if ($status.Groups[1].Value -eq 'rejected') { 1.0 }
-                   elseif ($util.Success) { [double]::Parse($util.Groups[1].Value, $inv) }
-                   else { continue }
-            $list.Add([pscustomobject]@{ account = $account; window = $type.Groups[1].Value; pct = $pct
-                                          resetsAt = [double] $resets.Groups[1].Value })
+            $when = if ($null -ne $last) { ConvertTo-UnixSeconds $last } else {
+                if ($null -eq $written) { $written = ConvertTo-UnixSeconds (Get-Item -LiteralPath $LogPath).LastWriteTimeUtc }
+                $written
+            }
+            foreach ($r in @(Get-RateLimitReadings -Line $line)) {
+                $pct = if ($r.status -eq 'rejected') { 1.0 } elseif ($null -ne $r.util) { [double] $r.util } else { continue }
+                $list.Add([pscustomobject]@{ account = $account; window = $r.window; pct = $pct
+                                              resetsAt = $r.resetsAt; t = $when })
+            }
         }
     }
     finally { $reader.Dispose(); $stream.Dispose() }
@@ -4871,8 +4955,9 @@ function Read-LogReadings {
 
 function Format-AccountLines {
     <#
-        The dashboard's lines for the accounts: Claude's own readings per account, the
-        record of spent and expired accounts, and which one runs use.
+        The dashboard's lines for the accounts: Claude's own readings per account - each
+        window's share and reset, and when the latest of them was made - the record of
+        spent and expired accounts, and which one runs use.
     #>
     param(
         [Parameter(Mandatory)] $Readings,
@@ -4888,15 +4973,30 @@ function Format-AccountLines {
     $first = $true
     foreach ($n in $names) {
         $parts = @()
-        foreach ($pair in @(@('five_hour', '5h', 'HH:mm'), @('seven_day', 'week', 'ddd HH:mm'))) {
-            $r = if ($Readings.ContainsKey($n)) { $Readings[$n][$pair[0]] } else { $null }
+        $mine = if ($Readings.ContainsKey($n)) { $Readings[$n] } else { @{} }
+        # The two windows Claude has always named first, then any other it names, by name.
+        $windows = [System.Collections.Generic.List[object]]::new()
+        $windows.Add(@('five_hour', '5h', 'HH:mm'))
+        $windows.Add(@('seven_day', 'week', 'ddd HH:mm'))
+        foreach ($k in @(@($mine.Keys) | Sort-Object)) {
+            if ($k -notin @('five_hour', 'seven_day')) { $windows.Add(@($k, $k, 'ddd HH:mm')) }
+        }
+        $latest = $null
+        foreach ($pair in $windows) {
+            $r = $mine[$pair[0]]
             if ($r) {
                 $reset = (ConvertFrom-UnixSeconds $r.resetsAt).ToLocalTime().ToString($pair[2], $inv)
                 # Not {0:p0}: some cultures write "100 %", and this is read, not localised.
                 $parts += ('{0} {1}% (resets {2})' -f $pair[1], [int] [math]::Round(100 * $r.pct), $reset)
+                if ($null -ne $r.t -and ($null -eq $latest -or $r.t -gt $latest)) { $latest = [double] $r.t }
             }
         }
-        $text = if ($parts.Count) { $parts -join '   ' } else { 'no warning from Claude (it reports a share only near the limit)' }
+        if ($null -ne $latest) {
+            $at = (ConvertFrom-UnixSeconds $latest).ToLocalTime()
+            $fmt = if ($at.Date -eq $Now.Date) { 'HH:mm' } else { 'ddd HH:mm' }
+            $parts += ('read {0}' -f $at.ToString($fmt, $inv))
+        }
+        $text = if ($parts.Count) { $parts -join '   ' } else { 'no reading from Claude in the last days'' logs' }
         if ($Limits -and $Limits.ContainsKey($n) -and $Limits[$n] -gt $Now) {
             $text += ('   set aside until {0}' -f $Limits[$n].ToString('ddd HH:mm', $inv))
         }
@@ -4992,14 +5092,19 @@ function Get-RunPace {
 #   allowance counts, and it already prices each model correctly.
 # - when that cost was spent. A session's cost is spread over its requests in proportion
 #   to their input-side tokens, so it can be placed inside the allowance windows.
-# - how much a window holds. Every `rate_limit_event` names its window, the window's reset,
-#   and either a utilization (as a warning) or a rejection (100%). The cost spent inside that
-#   window up to that moment, divided by the utilization, measures the window's size. The
+# - how much a window holds. Every `rate_limit_event` names each window's share and reset:
+#   Claude Code sends both windows with every request (Get-RateLimitReadings), and older
+#   logs carry a share only in a warning or a rejection (100%). The cost spent inside that
+#   window up to that moment, divided by the share, measures the window's size. The
 #   owner's own use outside the sequence is not in these logs, so the size comes out on the
 #   small side. That errs towards a later date, never an earlier one.
 # ---------------------------------------------------------------------------------------
 
 $script:AllowanceWindowHours = [ordered]@{ five_hour = 5; seven_day = 168 }
+
+# The smallest share a window's size is measured from (see Get-AllowanceModel). It was a
+# half while shares came only in warnings; Claude rounds them to two decimals.
+$script:AllowanceReadingFloor = 0.05
 
 # Price ratio against Opus, for a target that will run on another model. Used only to
 # project targets not yet run: measured costs are already priced per model.
@@ -5094,19 +5199,19 @@ function Read-LogUsage {
         }
 
         if ($line.StartsWith('{"type":"rate_limit_event"')) {
-            $type = [regex]::Match($line, '"rateLimitType":"([a-z_]+)"')
-            $status = [regex]::Match($line, '"status":"([a-z_]+)"')
-            $resets = [regex]::Match($line, '"resetsAt":(\d+)')
-            if (-not ($type.Success -and $status.Success -and $resets.Success)) { continue }
-            $util = [regex]::Match($line, '"utilization":([\d.]+)')
+            # One reading per window the event names: both, in a log of today's Claude Code.
+            $found = @(Get-RateLimitReadings -Line $line)
+            if ($found.Count -eq 0) { continue }
             $when = if ($null -ne $last) { ConvertTo-UnixSeconds $last } else { ConvertTo-UnixSeconds (Get-Item -LiteralPath $LogPath).LastWriteTimeUtc }
-            $limits.Add([pscustomobject]@{
-                t        = $when
-                type     = $type.Groups[1].Value
-                status   = $status.Groups[1].Value
-                resetsAt = [double] $resets.Groups[1].Value
-                util     = $(if ($util.Success) { [double]::Parse($util.Groups[1].Value, $inv) } else { $null })
-            })
+            foreach ($r in $found) {
+                $limits.Add([pscustomobject]@{
+                    t        = $when
+                    type     = $r.window
+                    status   = $r.status
+                    resetsAt = $r.resetsAt
+                    util     = $r.util
+                })
+            }
             continue
         }
 
@@ -5178,7 +5283,9 @@ function Get-UsageHistory {
         if ($file.Name -notmatch '^phase-(?<target>.+)-(?<stamp>\d{8}-\d{6})\.log$') { continue }
         # v2: a result's cost became the growth of its process's running total. Entries
         # written before that counted it twice and are read again.
-        $key = 'v2|{0}|{1}|{2}' -f $file.Name, $file.Length, $file.LastWriteTimeUtc.Ticks
+        # v3: every window of a rate_limit_event's unifiedWindows is read, not only the one
+        # it names at the top. Entries written before that miss the weekly readings.
+        $key = 'v3|{0}|{1}|{2}' -f $file.Name, $file.Length, $file.LastWriteTimeUtc.Ticks
         $entry = $cache[$file.Name]
         if ($entry -and $entry.key -eq $key) {
             $usage = $entry.usage
@@ -5287,18 +5394,21 @@ function Get-AllowanceModel {
     <#
         How large each allowance window is, and how full each one is now.
 
-        A window's size is measured once per window, from its last reading: a warning that
-        names a utilization, or a rejection, which means 100%. The last reading has the
-        most spend behind it. Readings under half are too noisy to scale up, and they are
-        skipped. Allowances change between weeks, so the weekly size is the most recent
-        week's. The five-hour size is the median of the last ten windows, which vary with
-        whatever else the account did in them.
+        A window's size is measured once per window, from its last reading: the share
+        Claude reports with every request (a warning, in an older log), or a rejection,
+        which means 100%. The last reading has the most spend behind it. Claude rounds a
+        share to two decimals, so a reading under $script:AllowanceReadingFloor would scale
+        a rounding error of more than a tenth into the size, and it is not used for one.
+        Allowances change between weeks, so the weekly size is the most recent week's. The
+        five-hour size is the median of the last ten windows, which vary with whatever else
+        the account did in them.
 
         Now: the weekly window keeps a fixed weekly cadence, so a reset that has passed
         is carried forward by whole weeks. A five-hour window opens with the first request
         after the previous one closed, so once its reset has passed it counts as empty.
-        How full the current window is starts from its latest reading, when there is one,
-        plus what was spent after it.
+        How full the current window is starts from its latest reading, whatever its share,
+        plus what was spent after it. `reading` is that latest share as Claude gave it, so
+        a window whose size cannot be measured yet still shows how full it is.
     #>
     param(
         [Parameter(Mandatory)] $History,
@@ -5318,7 +5428,7 @@ function Get-AllowanceModel {
 
         $sizes = @()
         foreach ($g in @($events | Group-Object resetsAt | Sort-Object { [double] $_.Name })) {
-            $last = @($g.Group | Where-Object { $u = & $readingOf $_; $null -ne $u -and $u -ge 0.5 } | Sort-Object t | Select-Object -Last 1)
+            $last = @($g.Group | Where-Object { $u = & $readingOf $_; $null -ne $u -and $u -ge $script:AllowanceReadingFloor } | Sort-Object t | Select-Object -Last 1)
             if ($last.Count -eq 0) { continue }
             $u = & $readingOf $last[0]
             $spent = Get-SpendBetween -History $History -From ([double] $g.Name - $len) -To $last[0].t
@@ -5341,12 +5451,19 @@ function Get-AllowanceModel {
         }
 
         $used = 0.0
-        if ($null -ne $end -and $null -ne $size -and $size -gt 0) {
-            $from = $end - $len
-            $base = 0.0
+        $measured = $null
+        if ($null -ne $end) {
             $reading = @($events | Where-Object { $_.resetsAt -eq $end -and $null -ne (& $readingOf $_) } | Select-Object -Last 1)
-            if ($reading.Count -gt 0) { $base = & $readingOf $reading[0]; $from = $reading[0].t }
-            $used = $base + (Get-SpendBetween -History $History -From $from -To $Now) / $size
+            if ($reading.Count -gt 0) { $measured = [double] (& $readingOf $reading[0]) }
+            if ($null -ne $size -and $size -gt 0) {
+                $from = $end - $len
+                $base = 0.0
+                # The reading already holds the request it came with, made at its time: only
+                # what was spent after it is added (the size counted spend up to and at it).
+                if ($reading.Count -gt 0) { $base = $measured; $from = $reading[0].t + 0.001 }
+                $used = $base + (Get-SpendBetween -History $History -From $from -To $Now) / $size
+            }
+            elseif ($null -ne $measured) { $used = $measured }
         }
 
         $model[$type] = [pscustomobject]@{
@@ -5355,6 +5472,7 @@ function Get-AllowanceModel {
             size     = $size
             readings = $sizes.Count
             used     = [Math]::Min(1.0, $used)
+            reading  = $measured
             resetsAt = $end
         }
     }
@@ -5575,7 +5693,7 @@ function ConvertTo-ForecastSummary {
         param($a)
         if ($null -eq $a) { return $null }
         [ordered]@{
-            used     = $(if ($null -ne $a.size) { [Math]::Round([double] $a.used, 3) } else { $null })
+            used     = $(if ($null -ne $a.size -or $null -ne $a.reading) { [Math]::Round([double] $a.used, 3) } else { $null })
             resetsAt = $(if ($null -ne $a.resetsAt) { & $iso (ConvertFrom-UnixSeconds $a.resetsAt) } else { $null })
             sizeUsd  = $(if ($null -ne $a.size) { [Math]::Round([double] $a.size, 1) } else { $null })
             readings = $a.readings
@@ -5615,7 +5733,8 @@ function Format-ForecastLines {
     $parts = @()
     foreach ($pair in @(@('five_hour', '5h'), @('seven_day', 'week'))) {
         $a = $Forecast.allowance.($pair[0])
-        if ($null -eq $a -or $null -eq $a.size) { $parts += ('{0} not measured yet' -f $pair[1]); continue }
+        # A window whose size is not known yet still has Claude's own share, when it gave one.
+        if ($null -eq $a -or ($null -eq $a.size -and $null -eq $a.reading)) { $parts += ('{0} not measured yet' -f $pair[1]); continue }
         $reset = if ($null -ne $a.resetsAt) {
             $r = ConvertFrom-UnixSeconds $a.resetsAt
             $fmt = if ($pair[0] -eq 'five_hour') { 'HH:mm' } else { 'ddd dd/MM HH:mm' }
