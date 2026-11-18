@@ -85,7 +85,10 @@ param(
     [switch] $Push,
 
     # init: overwrite files that already exist.
-    [switch] $Force
+    [switch] $Force,
+
+    # doctor: add one tiny read-only Antigravity run. It spends a little quota.
+    [switch] $Live
 )
 
 $ErrorActionPreference = 'Stop'
@@ -122,6 +125,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit init [-Force]           scaffold PLAN.md, PROMPTS.md, phasekit.json here
   phasekit draft [-Text "..."]     an interactive session that interviews you and writes the plan
   phasekit lint                    check the plan mechanically: ledger, sections, sequence, gates
+  phasekit doctor [-Live]          check what a sequence needs before it starts: CLIs, logins, models
   phasekit models                  which model and effort each target runs on, and why
   phasekit run <phase>             execute one phase on its own branch
   phasekit reply <phase> -Text .   answer a question, in the same conversation
@@ -151,6 +155,7 @@ Options
   -Detach          run in a process that survives this terminal closing, then follow it
   -Watch           dashboard: redraw every 20s instead of printing once
   -Json            forecast: print the estimate as JSON, for another tool to read
+  -Live            doctor: also one tiny read-only agy run (spends a little quota)
   -NoFollow        with -Detach, return to the prompt instead of following
   -DryRun          print the prompt and the claude command, run nothing
   -NoBranch        stay on the current branch
@@ -971,10 +976,12 @@ function Invoke-Auto {
     # One reading for the whole listing. Asking per target was three git processes each,
     # which a fifty-target sequence spends half a minute on before it starts working.
     $listing = New-RepoSnapshot -Config $cfg
+    $toRun = 0
     foreach ($s in $sequence) {
         $m = if ($s.model) { $s.model } else { $cfg.model }
         $e = if ($s.effort) { $s.effort } else { $cfg.effort }
         $done = Test-TargetDone -Config $cfg -Target $s.target -Snapshot $listing -AllowNoCommits:$s.allowNoCommits
+        if (-not $done) { $toRun++ }
         $mark = if ($done) { 'done' } else { '    ' }
         Write-Host ("    [{0}] {1,-6} {2}/{3}{4}" -f $mark, $s.target, $m, $e, $(if ($s.note) { "   ($($s.note))" } else { '' }))
     }
@@ -1034,6 +1041,22 @@ What to do: $Next
             Stop-Auto -Target '(the plan)' -Why "the plan has $($lintErrors.Count) error(s), found before any target ran" `
                 -Detail ([pscustomobject]@{ name = 'phasekit lint'; code = $null; tail = (@($lintErrors | ForEach-Object { "$($_.where): $($_.message)" }) -join "`n") }) `
                 -Next 'phasekit lint   to see them; fix the plan, then rerun phasekit auto ("lintBeforeAuto": false skips this check)'
+            return 1
+        }
+    }
+
+    # The same for what the plan cannot say: a model whose CLI is missing, an account that
+    # is logged out, an agy model that does not exist (Get-DoctorFindings, `phasekit
+    # doctor`). Free of quota; the plan itself was linted just above. A sequence with
+    # nothing left to run starts no agent, so it needs none of this.
+    if ($cfg.preflight -and -not $DryRun -and $toRun) {
+        $doctor = @(Get-DoctorFindings -Config $cfg -SkipLint | Where-Object level -in @('error', 'warning'))
+        $doctorErrors = @($doctor | Where-Object level -eq 'error')
+        if ($doctor.Count) { Write-Host ''; Write-DoctorFindings $doctor }
+        if ($doctorErrors.Count) {
+            Stop-Auto -Target '(pre-flight)' -Why "phasekit doctor found $($doctorErrors.Count) error(s), before any target ran" `
+                -Detail ([pscustomobject]@{ name = 'phasekit doctor'; code = $null; tail = (@($doctorErrors | ForEach-Object { "$($_.where): $($_.message)   fix: $($_.fix)" }) -join "`n") }) `
+                -Next 'phasekit doctor   to see them; fix them, then rerun phasekit auto ("preflight": false skips this check)'
             return 1
         }
     }
@@ -2592,6 +2615,46 @@ function Invoke-Lint {
     return 0
 }
 
+function Write-DoctorFindings {
+    # One line per problem, and under it how to fix it.
+    param($Findings)
+    foreach ($f in @($Findings)) {
+        $colour = switch ($f.level) { 'error' { 'Red' } 'warning' { 'Yellow' } default { 'Green' } }
+        $level = if ($f.level -eq 'info') { 'OK' } else { $f.level.ToUpperInvariant() }
+        Write-Host ("  {0,-7}  {1,-24} {2}" -f $level, $f.where, $f.message) -ForegroundColor $colour
+        if ($f.fix) { Write-Host ("  {0,-7}  {1,-24} fix: {2}" -f '', '', $f.fix) -ForegroundColor DarkGray }
+    }
+}
+
+function Invoke-Doctor {
+    <#
+        `phasekit doctor`: what a sequence needs, checked before it starts and without
+        spending quota (Get-DoctorFindings). Exit 1 on an error, 0 otherwise. -Live adds one
+        tiny read-only Antigravity run, which does spend a little.
+    #>
+    try { $cfg = Get-PhaseKitConfig -Path $Config }
+    catch {
+        Write-Host ''
+        Write-Host "  ERROR    phasekit.json            $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host ''
+        return 1
+    }
+    $findings = @(Get-DoctorFindings -Config $cfg -Live:$Live)
+    $errors = @($findings | Where-Object level -eq 'error')
+    $warnings = @($findings | Where-Object level -eq 'warning')
+    Write-Host ''
+    Write-DoctorFindings $findings
+    if ($findings.Count) { Write-Host '' }
+    if ($errors.Count) {
+        Write-Host "  $($errors.Count) error(s), $($warnings.Count) warning(s). phasekit auto would refuse to start." -ForegroundColor Red
+        Write-Host ''
+        return 1
+    }
+    Write-Host "  Ready: $($warnings.Count) warning(s)." -ForegroundColor Green
+    Write-Host ''
+    return 0
+}
+
 function Invoke-Draft {
     <#
         `phasekit draft`: an interactive Claude session that interviews you and writes the
@@ -2786,6 +2849,7 @@ switch ($Command.ToLowerInvariant()) {
     'logs' { exit (Invoke-Logs) }
     'lessons' { exit (Invoke-Lessons) }
     'lint' { exit (Invoke-Lint) }
+    'doctor' { exit (Invoke-Doctor) }
     'draft' { exit (Invoke-Draft) }
     # Output, not host text: `phasekit version > version.txt` and a test can both capture it.
     'version' { Get-PhaseKitVersionLine; exit 0 }

@@ -64,7 +64,7 @@ function New-Project([string] $Name, [hashtable] $Settings, [string] $Section = 
 function Invoke-Sequence($P, [hashtable] $Env) {
     # The accounts are the test's own (none, unless it makes some), never the machine's.
     $vars = @{ PK_FAKE_DIR = $P.fake; PK_REVIEWS = ''; PK_AGY_REVIEWS = ''; PK_FIX_AT = ''; PK_AGY_LIMIT = ''; PK_CLAUDE_LIMIT = ''
-               PK_CLAUDE_LIMIT_ACCOUNTS = ''; PK_CLAUDE_AUTH_ACCOUNTS = ''; PK_CLAUDE_LIMIT_KINDS = ''; PHASEKIT_HOME = (Join-Path $P.repo 'home')
+               PK_CLAUDE_LIMIT_ACCOUNTS = ''; PK_CLAUDE_AUTH_ACCOUNTS = ''; PK_CLAUDE_LIMIT_KINDS = ''; PK_CLAUDE_LOGGED_OUT = ''; PK_AGY_MODELS = ''; PHASEKIT_HOME = (Join-Path $P.repo 'home')
                PHASEKIT_CLAUDE_HOME = (Join-Path $P.repo 'home' 'accounts'); CLAUDE_CONFIG_DIR = '' }
     foreach ($k in $Env.Keys) { $vars[$k] = $Env[$k] }
     $saved = @{}

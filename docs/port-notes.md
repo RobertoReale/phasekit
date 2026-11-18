@@ -89,3 +89,36 @@ newest comes last.
   That shows the resumed verdict counted, in three calls instead of five. Each call costs
   about 16 s against the fakes, and the file is already one of the longer ones (about 166 s
   alone).
+
+## 1.9 Check everything a sequence needs before it starts: `phasekit doctor`
+
+- **One function, two callers.** `Get-DoctorFindings` in `lib/PhaseKit.ps1` returns findings
+  (`level`, `where`, `message`, `fix`). `phasekit doctor` prints them all; `Invoke-Auto` calls
+  it with `-SkipLint` (it lints already under `lintBeforeAuto`) and keeps errors and warnings.
+  An `info` level exists only for the `-Live` success line.
+- **Only the models the run may use.** `reviewModel` entries count only when review is on,
+  globally or for any entry, and `arbiterModel` only when the arbiter is on; `fixRounds`
+  entries other than `same`, `limitFallback`, `tiers` and every `autoSequence` model always
+  count. A model that does not parse is an error, and so is a missing CLI.
+- **Which accounts.** With `switchAccounts` on, every account `Get-ClaudeAccounts` finds is
+  checked: one logged out among others is a warning (the switch skips it), all of them an
+  error. Otherwise only the account in use is checked, with its `CLAUDE_CONFIG_DIR` only when
+  one was chosen, and logged out is an error. `claude auth status` is free and its exit code is
+  the answer.
+- **agy models.** The first token of each line of `agy models`, lowercased, is an id; the
+  `Fetching available models...` line is harmless. A nonzero exit is an error.
+- **Levels.** A missing gate `cwd` is a warning, as in lint. A dirty tree is a warning, not an
+  error: `auto` resumes uncommitted work on a target branch, and a fresh target already refuses
+  a dirty tree through `requireCleanTree`. Not a git repository is an error.
+- **When `auto` checks.** Only when something in the sequence is left to run and it is not a
+  `-DryRun`: a finished sequence starts no agent, and the installation test's stubs (which fail
+  everything) keep passing. An error goes through `Stop-Auto` as target `(pre-flight)`, so the
+  stop note, the journal and the notification carry the problems and their fixes.
+- **New fake variables, not reused ones.** `PK_CLAUDE_LOGGED_OUT` drives `claude auth status`
+  only. `PK_CLAUDE_AUTH_ACCOUNTS` still models a token that fails mid-run while `auth status`
+  says logged in, so the login tests are unchanged. `PK_AGY_MODELS` replaces the fake's list,
+  whose default holds every fake model the tests name. Neither subcommand is recorded as a
+  call.
+- **`-Live`** picks the agy `reviewModel` first (else the first agy model named), runs it
+  with the reviewer's `--mode plan` and allow rule, asks for `git log --oneline -1`, and reads
+  a refusal with `Get-AgyDenial`. It is never part of `auto` and no test runs it.

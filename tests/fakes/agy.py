@@ -44,6 +44,18 @@ def out_event(event):
 def main():
     setup_output()
     a = arguments()
+
+    # `agy models` (phasekit doctor), in agy 1.5.11's shape: a "Fetching" line, then
+    # "<id><tab><label>". PK_AGY_MODELS=a,b replaces the list. Not a call: nothing is recorded.
+    if a[:1] == ["models"]:
+        ids = list_env("PK_AGY_MODELS") or [
+            "gemini-fake", "gemini-flash-fake", "claude-opus-fake", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+            "gemini-4-argon-high", "gemini-3.8-flash-medium", "claude-opus-5-5-high"]
+        print("Fetching available models...")
+        for model_id in ids:
+            print("%s\t%s" % (model_id, model_id))
+        return 0
+
     fake = env("PK_FAKE_DIR")
     calls = os.path.join(fake, "calls.txt")
     prompt = get_arg(a, "-p")

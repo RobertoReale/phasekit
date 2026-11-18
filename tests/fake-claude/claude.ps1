@@ -15,6 +15,16 @@
 $a = @($args)
 function Get-Arg([string] $Name) { $i = [array]::IndexOf($a, $Name); if ($i -ge 0 -and $i + 1 -lt $a.Count) { return [string] $a[$i + 1] } return '' }
 
+# `claude auth status` (phasekit doctor): exit 0 if logged in, 1 if not, as the CLI does.
+# PK_CLAUDE_LOGGED_OUT=.claude-b: those accounts (CLAUDE_CONFIG_DIR's last segment) are
+# logged out. Not a call: nothing is recorded.
+if ($a.Count -ge 2 -and $a[0] -eq 'auth' -and $a[1] -eq 'status') {
+    $who = if ($env:CLAUDE_CONFIG_DIR) { Split-Path -Leaf $env:CLAUDE_CONFIG_DIR } else { '.claude' }
+    if ($env:PK_CLAUDE_LOGGED_OUT -and (@($env:PK_CLAUDE_LOGGED_OUT -split ',') -contains $who)) { '{"loggedIn": false}'; exit 1 }
+    '{"loggedIn": true, "authMethod": "claude.ai"}'
+    exit 0
+}
+
 $dir = $env:PK_FAKE_DIR
 $kind = if ($a -contains '--allowedTools') { if ((Get-Arg '-p') -match 'You are the ARBITER') { 'arbiter' } else { 'review' } }
         elseif ($a -contains '--resume') { 'resume' } else { 'run' }

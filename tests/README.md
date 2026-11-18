@@ -99,6 +99,12 @@ and writes the stream-json the runner reads.
 | `arbiter` | `--mode plan`, and the prompt says "You are the ARBITER" or asks for a `DECISION: ANSWER` | answers as `PK_ARBITER` says (`ANSWER`, `ESCALATE`, `NONE`) |
 | `fresh` | the prompt says "Why you are taking over" | like `resume`, on a new conversation |
 
+Two more answer `phasekit doctor` and are not calls: nothing is recorded for them.
+`claude auth status` exits 0, or 1 for an account `PK_CLAUDE_LOGGED_OUT` names, and
+`agy models` prints agy 1.5.11's list shape (a `Fetching available models...` line, then
+`<id><tab><label>`) for the models `PK_AGY_MODELS` names. `doctor.tests.ps1` drives both; it
+never runs `doctor -Live`.
+
 ### Environment variables
 
 | Variable | Fake | Effect |
@@ -114,6 +120,8 @@ and writes the stream-json the runner reads.
 | `PK_CLAUDE_LIMIT_ACCOUNTS` | claude | those accounts (the last segment of `CLAUDE_CONFIG_DIR`) meet the limit |
 | `PK_CLAUDE_LIMIT_KINDS` | claude | those kinds of call meet the limit (`resume`, say) |
 | `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
+| `PK_CLAUDE_LOGGED_OUT` | claude | `claude auth status` reports those accounts (the last segment of `CLAUDE_CONFIG_DIR`, `.claude` when unset) logged out and exits 1 |
+| `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
 | `PK_AGY_DENY` | agy | `n`: the first `n` `review` calls, and the first `n` `arbiter` calls, are refused a command the way agy 1.5.11 refuses one (a failed `run_command` step, a stderr line, a `SUCCESS` result with an empty response and `denied_actions`). A refused call uses up no verdict |
