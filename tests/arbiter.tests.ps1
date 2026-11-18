@@ -7,6 +7,7 @@
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
 
 $fails = 0
 function Test-Case($name, $got, $expected) {
@@ -20,7 +21,7 @@ function Test-Case($name, $got, $expected) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-arbiter-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
-$fakeBin = Join-Path $PSScriptRoot 'fake-claude'
+$fakeBin = $fakeClaude
 
 try {
     Write-Host 'reading a decision'

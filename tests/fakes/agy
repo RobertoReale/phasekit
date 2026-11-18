@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs the Python fake agy (agy.py) on Linux and macOS. PK_PYTHON picks the interpreter.
+exec "${PK_PYTHON:-python3}" "$(dirname "$0")/agy.py" "$@"

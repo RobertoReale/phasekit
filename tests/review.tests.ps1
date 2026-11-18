@@ -1,13 +1,15 @@
 <#
     The independent reviewer and the fix rounds. The pure parts first (settings, verdicts,
     prompts), then `phasekit auto` driven end to end against a fake claude
-    (tests/fake-claude/claude.ps1), so the loop that decides between merging, another
-    round and a stop is tested as it runs, without spending anything.
+    (tests/fake-claude/claude.ps1, or tests/fakes/claude.py with PK_FAKES=python), so the
+    loop that decides between merging, another round and a stop is tested as it runs, without
+    spending anything.
 
         pwsh -NoProfile -File tests/review.tests.ps1
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
 
 $fails = 0
 function Test-Case($name, $got, $expected) {
@@ -21,7 +23,7 @@ function Test-Case($name, $got, $expected) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-review-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
-$fakeBin = Join-Path $PSScriptRoot 'fake-claude'
+$fakeBin = $fakeClaude
 
 try {
     Write-Host 'the settings'

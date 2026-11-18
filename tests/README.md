@@ -1,0 +1,127 @@
+# Tests
+
+Each `tests/*.tests.ps1` is a standalone pwsh script that prints `ok`/`FAIL` lines and exits 1
+when something failed. `tools/run-tests.ps1` runs every one in its own pwsh and ends with
+`N of M test files passed.`
+
+```powershell
+pwsh -NoProfile -File tools/run-tests.ps1           # the whole suite (about 20 minutes)
+pwsh -NoProfile -File tests/review.tests.ps1        # one file
+```
+
+No test spends real quota. Everything that would call `claude` or `agy` calls a fake CLI
+found first on `PATH`.
+
+## The fake CLIs
+
+There are two sets of fakes. They behave the same way, and the suite passes with either.
+
+| Set | Folder | Language |
+|---|---|---|
+| pwsh (the default) | `tests/fake-claude/claude.ps1`, `tests/fake-agy/agy.ps1` | PowerShell |
+| Python | `tests/fakes/claude.py`, `tests/fakes/agy.py` (shared code in `_fake.py`) | Python 3, standard library only |
+
+The Python set exists for the Python port (PLAN.md, Phase 2 onwards): its tests will drive
+the same fakes without needing pwsh.
+
+### Picking a set: `PK_FAKES`
+
+`tests/use-fakes.ps1` reads `PK_FAKES` and sets `$fakeClaude` and `$fakeAgy`, the folders the
+tests put on `PATH`. The tests that run the fakes (antigravity, arbiter, lint, models,
+review) dot-source it.
+
+| `PK_FAKES` | Fakes on `PATH` |
+|---|---|
+| unset, or `pwsh` | `tests/fake-claude` and `tests/fake-agy` |
+| `python` | `tests/fakes` (both CLIs in one folder) |
+
+To run the suite with the Python fakes:
+
+```powershell
+$env:PK_FAKES = 'python'; pwsh -NoProfile -File tools/run-tests.ps1
+```
+
+```sh
+PK_FAKES=python pwsh -NoProfile -File tools/run-tests.ps1
+```
+
+`PK_PYTHON` picks the interpreter the shims start. The default is `python` on Windows and
+`python3` elsewhere.
+
+`stall.tests.ps1` and `version.tests.ps1` build their own throwaway `claude` stubs. They do not
+use either set, so `PK_FAKES` does not change them.
+
+### What the fakes do
+
+Each call does, in the current directory, what that kind of call would do with a real CLI,
+and writes the stream-json the runner reads.
+
+**claude**
+
+| Kind | Recognised by | What it does |
+|---|---|---|
+| `run` | no `--resume` | writes `work.txt`, ticks `A.1` in `PLAN.md`, commits |
+| `resume` | `--resume <id>` | a fix round: on the call `PK_FIX_AT` names, writes `good.txt` and commits |
+| `review` | `--allowedTools` | answers the next verdict from `PK_REVIEWS` |
+| `arbiter` | `--allowedTools`, and the prompt says "You are the ARBITER" | answers as `PK_ARBITER` says |
+
+**agy**
+
+| Kind | Recognised by | What it does |
+|---|---|---|
+| `run` | none of the below | writes `work.txt`, ticks `A.1`, commits |
+| `resume` | `--conversation <id>` | writes `work.txt` and `good.txt`, ticks `A.1`, commits |
+| `review` | `--mode plan` | answers the next verdict from `PK_AGY_REVIEWS`, else `PK_REVIEWS` |
+| `fresh` | the prompt says "Why you are taking over" | like `resume`, on a new conversation |
+
+### Environment variables
+
+| Variable | Fake | Effect |
+|---|---|---|
+| `PK_FAKE_DIR` | both | the folder where the recorded files go (required) |
+| `PK_REVIEWS` | both | the reviewers' verdicts in order, comma-separated: `PASS`, `FAIL`, `NONE` (claude: an answer with no verdict). Past the end: `PASS` |
+| `PK_FIX_AT` | claude | the resume call that fixes the work (1 = the first; default 1) |
+| `PK_TAMPER` | claude | `1`: the reviewer writes `tampered.txt` |
+| `PK_ASK` | claude | `1`: the first run stops to ask a question, with nothing done |
+| `PK_ASK_ON_FIX` | claude | `1`: the first fix round undoes its commit and asks; the next one commits |
+| `PK_ARBITER` | claude | `ANSWER` (default), `ESCALATE`, `NONE` (no decision), `TAMPER` (writes a file) |
+| `PK_CLAUDE_LIMIT` | claude | `1`: every run and resume meets the usage limit |
+| `PK_CLAUDE_LIMIT_ACCOUNTS` | claude | those accounts (the last segment of `CLAUDE_CONFIG_DIR`) meet the limit |
+| `PK_CLAUDE_LIMIT_KINDS` | claude | those kinds of call meet the limit (`resume`, say) |
+| `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
+| `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
+| `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
+
+### Recorded files
+
+All are in `$PK_FAKE_DIR`, one entry appended per call.
+
+| File | Fake | One entry |
+|---|---|---|
+| `calls.txt` | claude | `<kind> <model> <effort>` |
+| `calls.txt` | agy | `agy-<kind> <model> <mode>` |
+| `prompts.txt` | both | `=== <kind>` (or `=== agy-<kind>`), then the prompt |
+| `accounts.txt` | claude | the account: the last segment of `CLAUDE_CONFIG_DIR`, else `.claude` |
+| `settings.txt` | agy | the `--settings` JSON |
+
+## The launch shims
+
+`tests/fakes` holds a shim for each way a caller looks a command up:
+
+| Shim | Used by | How it passes the arguments |
+|---|---|---|
+| `claude`, `agy` (sh) | Linux and macOS | `exec python3 claude.py "$@"`: exact |
+| `claude.ps1`, `agy.ps1` | pwsh on any OS (pwsh prefers a `.ps1` to a `.cmd` in the same folder) | `& python claude.py @args`: exact |
+| `claude.cmd`, `agy.cmd` | Windows callers that go through `PATHEXT`: Python's `shutil.which`, `subprocess`, cmd.exe | see below |
+
+The `.ps1` launchers are there because a `.cmd` cannot pass phasekit's arguments on. Every
+prompt has more than one line, and cmd.exe cuts `%*` at the first newline. pwsh also passes
+arguments to a `.cmd` without escaping their embedded quotes. So the `.cmd` shims pass
+nothing: they set `PK_FAKE_VIA_CMD=1`, and the fake reads its arguments back from the command
+line of the cmd.exe that ran the shim, split the way the C runtime splits it.
+
+This round-trips what Python's `subprocess` sends: multi-line prompts, quotes, `%`, `^`, `&`,
+`|`, `<`, `>`, a trailing backslash, an empty argument. What cmd.exe acts on before the shim
+runs still happens. On the first line of the command, an unquoted `&`, `|`, `<` or `>` is a
+cmd.exe operator. Callers that quote their arguments, as `subprocess` does, do not run into
+this. A pwsh caller never reaches the `.cmd`.
