@@ -29,7 +29,9 @@ other scenarios moved, unchanged, to `models-fallback`, `models-accounts`, `mode
 `review-verdict`, `review-trust` and `arbiter-edge`. What each group shares (the temporary
 root, `Test-Case`, `New-Project`, `Invoke-Sequence`) lives in `models.setup.ps1`,
 `review.setup.ps1` and `arbiter.setup.ps1`. These are dot-sourced and are not test files
-themselves: the runner only picks up `*.tests.ps1`.
+themselves: the runner only picks up `*.tests.ps1`. `antigravity-readonly` (a read-only agy run
+refused a command) uses `arbiter.setup.ps1` too, with the fake agy put on `PATH` before the fake
+claude.
 
 No test spends real quota. Everything that would call `claude` or `agy` calls a fake CLI
 found first on `PATH`.
@@ -94,6 +96,7 @@ and writes the stream-json the runner reads.
 | `run` | none of the below | writes `work.txt`, ticks `A.1`, commits |
 | `resume` | `--conversation <id>` | writes `work.txt` and `good.txt`, ticks `A.1`, commits |
 | `review` | `--mode plan` | answers the next verdict from `PK_AGY_REVIEWS`, else `PK_REVIEWS` |
+| `arbiter` | `--mode plan`, and the prompt says "You are the ARBITER" or asks for a `DECISION: ANSWER` | answers as `PK_ARBITER` says (`ANSWER`, `ESCALATE`, `NONE`) |
 | `fresh` | the prompt says "Why you are taking over" | like `resume`, on a new conversation |
 
 ### Environment variables
@@ -113,6 +116,7 @@ and writes the stream-json the runner reads.
 | `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
+| `PK_AGY_DENY` | agy | `n`: the first `n` `review` calls, and the first `n` `arbiter` calls, are refused a command the way agy 1.5.11 refuses one (a failed `run_command` step, a stderr line, a `SUCCESS` result with an empty response and `denied_actions`). A refused call uses up no verdict |
 
 ### Recorded files
 

@@ -53,3 +53,39 @@ newest comes last.
   parallel run's ordering.
 - **`.gitignore` was not changed.** It already ignores `.phasekit/`, which holds
   `test-times.json`.
+
+## 1.8 Read-only Antigravity runs that a refused command cannot break
+
+- **The rule is defined once.** `$script:AgyReadOnlyRegex` in `lib/PhaseKit.ps1` is what
+  `--settings` carries and what the test checks with .NET regex. It is the plan's regex,
+  unchanged. The test checks the six measured commands and seven more that the rule exists to
+  refuse: a write, a redirection, `$(...)`, a backtick, `; git push`, a leading other command,
+  and a newline.
+- **The prompt note depends on the backend, not on the diff.** Every agy reviewer and agy
+  arbiter is told the rule (`Get-AgyReadOnlyNote`), whether or not its prompt carries the diff.
+  A Claude reviewer or arbiter is not told, because its tool lists already say what it may do.
+  The note also names the file tools as the way to read, since the measured refusal was a
+  `Select-String` pipe.
+- **A refusal is read from the log, not from the exit code.** A refused agy run exits 0 with
+  `status: SUCCESS`, so `Get-AgyDenial` reads the last `result` event in the log tail: a
+  non-empty `denied_actions` there is a refusal. The command comes from the `ERROR` tool step
+  before it. Only the last run in the log counts, because the logs are appended across runs.
+- **The resume happens only when there is no answer.** A review whose verdict is not
+  INCONCLUSIVE is not resumed, even if a command was refused along the way. The same goes for
+  an arbiter with a decision. The resume goes through `Invoke-AgentWithLimitRetry`, with the
+  same log, session and read-only arguments, so it is still plan mode with the same rule.
+  - It is logged with the `[phasekit]` marker and journalled as `<target> : the review was
+    refused a command - resumed once` (or `the arbiter ...`).
+- **A second refusal** leaves the review INCONCLUSIVE, with the findings `the reviewer was
+  refused a command, resumed once, and still gave no verdict`. An arbiter with no decision
+  hands the question to a person, as before. There is no third try.
+- **The fake agy gained an `arbiter` kind.** It is a `--mode plan` call whose prompt says "You
+  are the ARBITER" or asks for a `DECISION: ANSWER`, so a resumed arbiter is still an arbiter.
+  It answers as `PK_ARBITER` says, with the fake claude's texts, but has no `TAMPER`.
+  `PK_AGY_DENY=<n>` refuses the first `n` calls of each kind (review, arbiter), and a refused
+  call uses up no verdict, so `PK_REVIEWS` reads the same with or without refusals.
+- **The end-to-end refusal review stops on a FAIL rather than running a fix round.** A FAIL
+  with no fix round stops the target, while scenario 2's INCONCLUSIVE lets the gates merge it.
+  That shows the resumed verdict counted, in three calls instead of five. Each call costs
+  about 16 s against the fakes, and the file is already one of the longer ones (about 166 s
+  alone).

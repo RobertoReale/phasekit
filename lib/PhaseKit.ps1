@@ -2128,6 +2128,57 @@ function Add-LogLine {
 # against what agy itself reports (its result error and stderr), never the agent's prose.
 $script:AgyLimitPattern = 'quota|RESOURCE_EXHAUSTED|rate.?limit|usage limit|\b429\b|exhausted'
 
+# The commands an Antigravity read-only run (the reviewer, the arbiter) may run: the git
+# commands that only read, alone or chained with ; or &&, and nothing else. Measured on agy
+# 1.5.11: agy matches a command() rule against the whole command line, so the old
+# `git (diff|log|...)( .*)?` refused `git status; git log -1` and let
+# `git log -1; Get-Date` run. Anchored at both ends, and with no character in the arguments
+# that could start another command, a pipe, a redirection or a substitution. The
+# characters are literal in a single-quoted string; agy and .NET read the same regex.
+$script:AgyReadOnlySegment = 'git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)( [^;&|<>$()`{}\r\n]*)?'
+$script:AgyReadOnlyRegex = '^' + $script:AgyReadOnlySegment + '( *(;|&&) *' + $script:AgyReadOnlySegment + ')*$'
+
+function Get-AgyReadOnlyNote {
+    <#
+        The rule above in words, for the prompt of every Antigravity read-only run. A run
+        that tries any other command is refused and ends at once with no answer (measured);
+        told the rule, a run read files with its own tools and nothing was refused.
+    #>
+    return ("The only commands you may run are git diff, log, show, status, blame, ls-files, rev-parse, " +
+            "merge-base and cat-file, alone or chained with ; or && - no pipe, no redirection, no `$(...), " +
+            "no other command. Read and search files with your file-viewing and search tools, never with " +
+            "Select-String, Get-Content, grep or cat. Any other command is refused, and a refused command " +
+            "ends your run before you can answer.")
+}
+
+function Get-AgyDenial {
+    <#
+        Whether an Antigravity run ended refused: its last result carries a denied_actions
+        entry. Measured on agy 1.5.11: the result then says SUCCESS with an empty response,
+        so neither the exit code nor the status tells. Also the command line that was
+        refused, from the last tool step that failed, for the note and the resume message.
+    #>
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $LogTail)
+    $out = [pscustomobject]@{ denied = $false; command = '' }
+    $command = ''
+    foreach ($line in ($LogTail -split "`n")) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed.StartsWith('{')) { continue }
+        try { $d = $trimmed | ConvertFrom-Json } catch { continue }
+        if (-not $d.PSObject.Properties['event']) { continue }
+        if ($d.event -eq 'step_update' -and $d.step_update.state -eq 'ERROR' -and $d.step_update.tool_info) {
+            $p = $d.step_update.tool_info.parameters
+            if ($p -and $p.PSObject.Properties['CommandLine']) { $command = [string] $p.CommandLine }
+        }
+        elseif ($d.event -eq 'result' -and $d.result) {
+            $out.denied = [bool] ($d.result.PSObject.Properties['denied_actions'] -and @($d.result.denied_actions).Count)
+            $out.command = if ($out.denied) { $command } else { '' }
+            $command = ''
+        }
+    }
+    return $out
+}
+
 function Get-AgentBackend {
     param([string] $Model)
     if ($Model -match '^(?i)agy:') { return 'agy' }
@@ -2157,8 +2208,9 @@ function ConvertTo-AgentCommand {
         translated: --resume becomes --conversation, claude-only flags are dropped (effort
         is part of an agy model's slug), and two are added. --dangerously-skip-permissions,
         because a headless run has nobody to approve a tool - except for a read-only run
-        (the reviewer, recognised by its --allowedTools), which runs in plan mode instead,
-        where nothing in the project can be changed. And --settings with
+        (the reviewer or the arbiter, recognised by its --allowedTools), which runs in plan
+        mode instead, where nothing in the project can be changed, and is allowed only the
+        read-only git commands (AgyReadOnlyRegex). And --settings with
         useG1Credits, so a spent plan quota never quietly turns into spending paid AI
         credits unless the person allowed it ("agyCredits": true).
     #>
@@ -2208,9 +2260,10 @@ function ConvertTo-AgentCommand {
     if ($readOnly) { $out.Add('--mode'); $out.Add('plan') }
     else { $out.Add('--dangerously-skip-permissions') }
     $settings = [ordered]@{ useG1Credits = [bool] $AllowCredits }
-    # A plan-mode reviewer that tries a command is refused, and then ends with no answer at
-    # all (measured). The git commands that only read are allowed, and nothing else.
-    if ($readOnly) { $settings.permissions = @{ allow = @('command(regex:git (diff|log|show|status|blame)( .*)?)') } }
+    # A plan-mode run that tries a command is refused, and then ends with no answer at all
+    # (measured). The git commands that only read are allowed, and nothing else: see
+    # AgyReadOnlyRegex, and https://antigravity.google/docs/permissions?tab=cli for the syntax.
+    if ($readOnly) { $settings.permissions = @{ allow = @("command(regex:$script:AgyReadOnlyRegex)") } }
     $out.Add('--settings'); $out.Add(($settings | ConvertTo-Json -Compress -Depth 4))
     return [pscustomobject]@{ exe = $exe; args = @($out); backend = 'agy' }
 }
@@ -3333,8 +3386,8 @@ function Get-ReviewPrompt {
         [Parameter(Mandatory)] [string] $Base,
         [Parameter(Mandatory)] [string] $Branch,
         $Previous,
-        # The diff itself, for a reviewer that cannot run git (an Antigravity reviewer: its
-        # read-only run approves no command).
+        # The diff itself, for an Antigravity reviewer: its read-only run allows only a few
+        # git commands, and every command it does not need to run is one it cannot get wrong.
         [string] $Diff
     )
     $section = ''
@@ -3352,10 +3405,12 @@ function Get-ReviewPrompt {
     $start = "Start with:`n  git diff $Base..$Branch --stat`n  git diff $Base..$Branch`n  git log --format=%B $Base..$Branch"
     if ($Diff) {
         $d = if ($Diff.Length -gt 80000) { $Diff.Substring(0, 80000) + "`n[... the diff goes on; read the files themselves for the rest]" } else { $Diff }
-        $start = ("Here it is (git diff $Base..$Branch); read any file in full where you need more. " +
-                  "You need no command: the only ones you may run are git diff, log, show, status and blame, " +
-                  "and any other is refused.`n--- diff ---`n$d`n--- end of diff ---")
+        $start = ("Here it is (git diff $Base..$Branch); read any file in full where you need more." +
+                  "`n--- diff ---`n$d`n--- end of diff ---")
     }
+    # An Antigravity reviewer is refused any command outside its allow rule, and a refusal
+    # ends its run with no verdict: it is told the rule up front.
+    if ((Get-AgentBackend $Config.reviewModel) -eq 'agy') { $start += "`n`n$(Get-AgyReadOnlyNote)" }
     return @"
 You are an independent reviewer of $Target, unattended, in a headless session. Another agent
 did this work. You did not, and you cannot change anything: your tools read files and run
@@ -3404,13 +3459,16 @@ function Get-ArbiterPrompt {
             else { "The task is $Target in $($Config.plan); read it there." }
     $q = if ($Question) { $Question } else { '(the agent wrote nothing; read its branch and its log to see where it stopped)' }
     if ($q.Length -gt 12000) { $q = '[...] ' + $q.Substring($q.Length - 12000) }
+    # An Antigravity arbiter is refused any command outside its allow rule, and a refusal
+    # ends its run with no decision: it is told the rule up front.
+    $agyNote = if ((Get-AgentBackend $Config.arbiterModel) -eq 'agy') { "`n$(Get-AgyReadOnlyNote)" } else { '' }
     return @"
 You are the ARBITER for an unattended build that phasekit runs one task at a time. The agent
 working on $Target stopped and is waiting for an answer. The owner of the project has handed
 you the questions whose answer is technical; product choices stay with the owner. You cannot
 change anything: your tools read files and run read-only git commands. Read whatever you need -
 the plan ($($Config.plan)), the project's rules, the code in $($Config.codeDir), the branch -
-and decide.
+and decide.$agyNote
 
 What phasekit saw: $Problems
 

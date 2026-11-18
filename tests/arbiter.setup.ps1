@@ -1,6 +1,7 @@
 <#
     What arbiter*.tests.ps1 share: the helpers, a temporary root, and the fake claude.
-    Dot-sourced by each of them; not a test file itself.
+    Dot-sourced by each of them, and by antigravity-readonly.tests.ps1, which puts the fake
+    agy first on $fakeBin; not a test file itself.
 #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')

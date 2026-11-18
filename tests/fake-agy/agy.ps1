@@ -6,10 +6,18 @@
       run      (no --conversation, no --mode plan)  commits the target's work, ticks the box
       resume   (--conversation <id>)                creates good.txt and commits it
       review   (--mode plan)                        answers PK_REVIEWS' next verdict
+      arbiter  (--mode plan, and the prompt says    answers PK_ARBITER: ANSWER (the default),
+                "You are the ARBITER" or asks for   ESCALATE or NONE
+                a DECISION)
       fresh    (no --conversation, and the prompt   a hand-over (a fix round on another CLI, a
                 says "Why you are taking over")     spent allowance): does the task, commits
 
     PK_AGY_REVIEWS, when set, gives the agy reviewer its own verdicts (else PK_REVIEWS).
+
+    PK_AGY_DENY=<n> refuses the first n review (or arbiter) calls the way agy 1.5.11 refuses
+    a command outside the allow rule: a failed run_command step, a stderr line, and a result
+    that says SUCCESS with an empty response and a denied_actions entry. A refused call uses
+    up no verdict.
 
     PK_AGY_LIMIT=1 makes every call fail with a quota error, the way a spent plan would.
     Calls go to $env:PK_FAKE_DIR/calls.txt as "agy-<kind> <model> <mode>", prompts to
@@ -21,7 +29,7 @@ $dir = $env:PK_FAKE_DIR
 $prompt = Get-Arg '-p'
 $conv = Get-Arg '--conversation'
 $mode = Get-Arg '--mode'
-$kind = if ($mode -eq 'plan') { 'review' } elseif ($conv) { 'resume' } elseif ($prompt -match 'Why you are taking over') { 'fresh' } else { 'run' }
+$kind = if ($mode -eq 'plan') { if ($prompt -match 'You are the ARBITER|DECISION: ANSWER') { 'arbiter' } else { 'review' } } elseif ($conv) { 'resume' } elseif ($prompt -match 'Why you are taking over') { 'fresh' } else { 'run' }
 Add-Content -LiteralPath (Join-Path $dir 'calls.txt') -Value ("agy-{0} {1} {2}" -f $kind, (Get-Arg '--model'), $mode)
 Add-Content -LiteralPath (Join-Path $dir 'prompts.txt') -Value ("=== agy-$kind`n$prompt")
 Add-Content -LiteralPath (Join-Path $dir 'settings.txt') -Value (Get-Arg '--settings')
@@ -38,6 +46,18 @@ if ($env:PK_AGY_LIMIT -eq '1') {
 
 Out-Event @{ event = 'init'; conversation_id = $cid; init = @{ model = (Get-Arg '--model'); cwd = (Get-Location).Path } }
 Out-Event @{ event = 'step_update'; step_update = @{ conversation_id = $cid; step_index = 0; state = 'DONE'; step_type = 'user_input' } }
+
+$deny = 0
+[void] [int]::TryParse([string] $env:PK_AGY_DENY, [ref] $deny)
+if ($kind -in @('review', 'arbiter') -and $count -le $deny) {
+    $line = 'Select-String -Path PLAN.md -Pattern "A.1" | Select-Object -First 5'
+    $why = "permission check failed for unsandboxed `"$line`": user denied permission to run command:`n$line"
+    Out-Event @{ event = 'step_update'; step_update = @{ conversation_id = $cid; step_index = 1; state = 'ERROR'; step_type = 'tool'; tool_name = 'run_command'; tool_info = @{ name = 'run_command'; parameters = @{ CommandLine = $line }; error = @{ type = 'TOOL_ERROR'; message = $why } } } }
+    [Console]::Error.WriteLine('jetski: no output produced - a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.')
+    Out-Event @{ event = 'result'; result = @{ conversation_id = $cid; status = 'SUCCESS'; response = ''; num_turns = 1; denied_actions = @(@{ action = 'command'; display_name = 'Bash' }) } }
+    exit 0
+}
+$count -= $deny
 
 $text = ''
 switch ($kind) {
@@ -66,6 +86,13 @@ switch ($kind) {
         $verdicts = @(($list -split ',') | Where-Object { $_ })
         $v = if ($count -le $verdicts.Count) { $verdicts[$count - 1] } else { 'PASS' }
         $text = "Read the diff.`n`nVERDICT: $v`n1. work.txt:1 - wrong - the task says so"
+    }
+    'arbiter' {
+        switch ($env:PK_ARBITER) {
+            'ESCALATE' { $text = "Read the plan.`n`nDECISION: ESCALATE`nThis removes a feature users see; the owner must choose. Recommend (b)." }
+            'NONE'     { $text = 'I have thoughts but no decision.' }
+            default    { $text = "Read the plan and the code.`n`nDECISION: ANSWER`nTake option (a): the plan supports it and nothing visible changes. Finish the task, run the gates, commit." }
+        }
     }
 }
 Out-Event @{ event = 'step_update'; step_update = @{ conversation_id = $cid; step_index = 2; state = 'DONE'; step_type = 'agent_response'; text_delta = $text } }
