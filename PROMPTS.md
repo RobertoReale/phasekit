@@ -22,24 +22,26 @@ The task itself is quoted at the end of this prompt. Do not read all of PLAN.md:
 grep it for the one line you need (the ledger row, a gate in §1 "The gates", an
 answer in §3) instead.
 
+NOBODY WILL ANSWER A QUESTION. This sequence must never stop to wait for a person:
+decide technical questions yourself, record the decision, and finish the task
+(AGENT-RULES, "Never stop to ask"). Every owner decision is already in PLAN.md §3.
+
 CHECK FIRST:
-  1. The working tree is clean and you are in ../phasekit-dev, a clone that is NOT
-     the phasekit installation other projects load (AGENT-RULES, invariant 1).
+  1. You are in ../phasekit-dev, a clone that is NOT the phasekit installation
+     other projects load (AGENT-RULES, invariant 1). If you are not, STOP.
   2. The gates listed in phasekit.json are green (unless phasekit's prompt notes
-     already say they passed on exactly this tree).
+     already say they passed on exactly this tree). If one is red, find why and
+     fix it first, in this task's commit, and say so in the report.
   3. The target immediately before {{TASK}} in the autoSequence of phasekit.json is
-     both ticked in the ledger (PLAN.md §12) and backed by a commit in git log. If
-     {{TASK}} is the first entry, there is nothing to verify.
-  4. If the task says "Waits on: Dn", grep PLAN.md §3 "Answers" for that decision.
-     If its line still says "not answered yet", change nothing and STOP: end with
-     the question, its recommendation and the reason, in plain words for the owner.
-     No agent and no arbiter answers a decision gate.
-Report each check as pass or fail. If 1, 2 or 3 fails, STOP and tell me.
+     ticked in the ledger (PLAN.md §12) and backed by a commit in git log. If not,
+     say so in the report and carry on.
+Report each check as pass or fail.
 
 THEN: execute task {{TASK}} and nothing else. Respect every constraint listed under
 it and every invariant in AGENT-RULES.md — those are what this task is most likely
 to break. If the task's premise is false in the code (a file moved, a function was
-renamed, a claim about the repo is wrong), stop and report instead of improvising.
+renamed, a claim about the repo is wrong), do what the task is for in the way the
+code allows, write down the deviation, and finish.
 
 NEVER end your turn waiting on something. This runs unattended: there is no next
 turn. No notification will reach you, no monitor will fire, nothing will wake you

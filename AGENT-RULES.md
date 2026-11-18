@@ -10,7 +10,6 @@ sequence is driven by the stable installation in `../phasekit`, which other proj
 load on every call.
 
 - **Never edit `../phasekit`** (the stable installation) and **never edit `../TabDeclutter`**.
-  Task 1.6 reads TabDeclutter's records; it writes nothing there.
 - Work only in this clone.
 
 ## The gates
@@ -25,9 +24,9 @@ pwsh -NoProfile -File bin/phasekit.ps1 lint      # 0 errors
 pwsh -NoProfile -File tools/run-tests.ps1        # exit 0, every tests/*.tests.ps1 passes
 ```
 
-Later tasks add, in this order: the link checker (1.4), the pwsh contract (2.2), and the
-Python contract and static checks (3.1). A task that
-creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the same commit.
+Later tasks add, in this order: the pwsh contract (2.2), and the Python contract and static
+checks (3.1). A task that creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the
+same commit.
 
 Gate commands run inside PowerShell, so write them in PowerShell syntax. Python gates run
 through `uv run`, so the dev tools stay in the project's `.venv`, never in the machine's
@@ -50,8 +49,7 @@ From PLAN.md §2. Each one has a reason; read it there before working around any
    PROMPTS.md blocks, lessons.json, the journal, the runner, pause and session files,
    decisions.md, and the log names and shapes.
 5. **Tests never spend real quota.** Every test drives the fake CLIs. A test that could reach
-   a real `claude` or `agy` is a bug. The real CLIs are touched only by the opt-in smoke script
-   (4.2), which you never run.
+   a real `claude` or `agy` is a bug.
 7. **The reviewer stays read-only**, and so does the arbiter: Claude reviewers without write
    tools, Antigravity reviewers with `--mode plan`, read-only git only, the diff in the prompt.
 
@@ -63,9 +61,8 @@ From PLAN.md §2. Each one has a reason; read it there before working around any
 - **No push, no tag, no release, no PyPI upload, no post (rule 8).** Tasks prepare these; the
   owner presses the button. This includes `git push`, `gh release`, `twine`, `uv publish`, and
   opening issues, pull requests or discussions.
-- **Decision gates are the owner's (rule 9).** A task that says "Waits on: Dn" and finds no
-  answer for Dn in PLAN.md §3 changes nothing and stops with the question. Do not answer it
-  yourself, and do not treat a recommendation as an answer.
+- **Every decision is already answered (rule 9).** PLAN.md §3 records the owner's answers.
+  Follow them; nothing waits on the owner.
 
 ## Language
 
@@ -75,10 +72,9 @@ Code, identifiers, comments, commit messages, documentation and your reports are
 ## Looking things up
 
 The session has `WebSearch` and `WebFetch`. Use them when the repository cannot answer and
-guessing would cost more than a search. Claims about AI tools, models or providers' terms need
-an official source you have read, cited with its URL and the date read (task 1.1 depends on
-this entirely: quote, never paraphrase from memory). Do not search for what the plan, the code
-or the tests already say.
+guessing would cost more than a search. Claims about AI tools or models need an official
+source you have read, cited with its URL. Do not search for what the plan, the code or the
+tests already say.
 
 ## Committing
 
@@ -88,21 +84,27 @@ or the tests already say.
 - Documentation that the change invalidated is updated in the same commit, PLAN.md included.
 - Never commit `.phasekit/`, `.venv/`, credentials or local scratch files.
 
-## Stopping
+## Never stop to ask
 
-Stop and report — do not improvise — when:
+This sequence runs unattended and must not wait for a person. Nobody will answer a question.
 
-- a task's premise turns out to be false (the file it describes has moved, a function it names
-  does not exist, the claim it makes about the repo is wrong);
-- a task waits on a decision that has no answer in PLAN.md §3;
-- a gate that was green before your change is red after it and you cannot see why;
-- the change the task asks for would break an invariant in PLAN.md §2;
-- you would have to add a runtime dependency, or any dependency the task did not name;
-- an area of Phase 3 is too big for one session: propose the split instead of committing half
-  an area.
+- **Decide technical questions yourself.** Pick the option that best keeps the behaviour of the
+  pwsh version and the invariants, and write the decision and its reason in
+  `docs/port-notes.md` (or in PLAN.md, in the same commit).
+- **A task whose premise is wrong in the code** (a file moved, a function was renamed, a
+  detail of the plan does not fit): do what the task is for in the way the code allows, record
+  the deviation, and finish.
+- **A gate that turns red after your change:** find the cause and fix it. Run the failing test
+  file alone, read it, and keep going until the gates are green.
+- **A large Phase 3 area:** finish it in one commit; do not stop to propose a split.
+- **A dev tool you need** (pytest, ruff, mypy, a build backend): add it to the dev extra.
 
-Reporting a wrong plan is the most useful thing you can do. Quietly doing a different, easier
-task is the least useful.
+Stop only when the only way forward would break an invariant in PLAN.md §2, or would add a
+runtime dependency to the Python package. Then say exactly which invariant and why, so the
+arbiter can decide.
+
+Never quietly do a different, easier task than the one written: record what you changed and
+why.
 
 ## Reporting
 

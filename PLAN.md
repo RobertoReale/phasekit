@@ -13,40 +13,28 @@ phasekit runs.
 
 phasekit works. It built a browser extension, unattended, over two weeks of usage limits, with
 one reviewed commit per task, a dashboard, a forecast, and lessons carried from one agent to the
-next. It is tested on Windows, Linux and macOS in CI. What it does not have yet is users.
+next. It is tested on Windows, Linux and macOS in CI.
 
-Three things stand between it and users, in this order:
+This plan rebuilds it in Python, with the same behaviour, so it runs anywhere Python runs
+without PowerShell. The product already exists: the work is a faithful port, checked by a
+behaviour contract, not new features.
 
-1. **Trust.** It runs agents with every permission turned on, and it advertises switching
-   accounts when a usage limit hits. The first question a stranger asks is whether it is safe and
-   whether it is allowed. Both need an honest, written answer before anyone is invited to look.
-2. **First impression.** It is PowerShell, and the README is long. A developer on macOS or Linux
-   decides in thirty seconds, and "install PowerShell first" loses most of them. pwsh works,
-   and CI proves it, but that does not change the first impression.
-3. **The story.** "A tool that runs agents in a loop" is a crowded category: Ralph loops, the
-   official `ralph-loop` plugin, Claude Code's own longer autonomy. "My laptop built a browser
-   extension by itself, and then phasekit rewrote itself in Python by itself" is not crowded.
-
-The strategy follows from that. **Do not compete on "it loops".** Claude Code keeps getting
-better at working long on its own, so that part of phasekit's value shrinks every release.
-Compete on what a loop does not give you:
-
-- a plan of tasks with one branch and one commit each, so every change can be reviewed;
-- gates that decide "done", not the agent;
-- an independent reviewer and fix rounds on a stronger model;
-- surviving usage limits, with a forecast of when the work ends;
-- lessons that are scored, verified and carried forward;
-- several model families on one plan.
+**Scope (2026-11-18).** phasekit is used for personal and educational purposes, not
+commercially, and nothing is launched. Everything that only served a public launch (a terms
+note in the docs, a safety page, a README rewrite, a demo, case studies, a smoke script, a
+self-port example, the launch kit, the backlog) was removed from this plan. `docs/terms.md`,
+written by 1.1 before the change, stays as it is.
 
 The order of the phases:
 
-- **Phase 0** makes the ground safe to build on.
-- **Phase 1** fixes trust and first impression on the current version. This alone is enough to
-  launch.
+- **Phase 0** made the ground safe to build on (done).
+- **Phase 1** collected the providers' terms (done).
 - **Phases 2 to 4** are the Python port, done by phasekit on itself, with a behaviour contract
   as the definition of done.
-- **Phase 5** is the launch. It is deferred (D6): no launch for now.
-- **Phase 6** is a backlog to validate with real users, not to build blind.
+
+**The sequence must never stop to wait for a person.** Every decision is answered in §3. An
+agent that meets a technical question decides it itself, records the decision, and carries on
+(rules 6 and 9).
 
 ## 1. How this plan is executed
 
@@ -113,15 +101,16 @@ verified when the owner pushes (decision D7).
 5. **No behaviour change inside a port task.** A Python module reproduces what the pwsh code
    does, including its odd corners. A behaviour found to be a bug is not fixed silently. It is
    written down in `docs/port-notes.md`, and a separate task fixes it in both implementations.
-6. **If a task turns out to be wrong or impossible, stop and report.** Do not improvise a
-   different task.
+6. **Do not stop to ask; decide and carry on.** If a task's premise is wrong in the code (a
+   file moved, a function was renamed, a detail of the plan does not fit), do what the task is
+   for in the way the code allows, record the deviation and why in `docs/port-notes.md` (or in
+   this plan, in the same commit), and finish the task. Technical choices are yours to make.
+   Stop only when going on would break an invariant in §2, and say exactly why.
 7. **Tick the ledger only after the commit exists.**
 8. **No push, no tag, no release, no PyPI upload, no post** unless the owner asks for that
    specific action. The tasks prepare these. The owner presses the button.
-9. **A decision gate is the owner's.** A task whose section says "Waits on: Dn" reads §3
-   first. If Dn has no recorded answer there, the task changes nothing and stops with the
-   question, its recommendation and the reason. No agent and no arbiter answers a decision
-   gate.
+9. **Every decision is already answered.** §3 records the owner's answers; follow them. No task
+   waits on the owner.
 
 ### Session protocol
 
@@ -143,10 +132,7 @@ The plan was checked against commit `5de7034` of the repository before the first
   `finish`, `check`, `merge` and `gates` were missing from the contract and the port. They are
   now in 2.3, 2.4, 3.12 and 3.13.
 - `tests/README.md` does not exist yet; 2.1 creates it.
-- ruff is not installed on the owner's machine and the Docker daemon is not running; the
-  Python gates use `uv run`, and the sandbox image is built in CI only (1.3).
-- TabDeclutter finished (47/47, `status=finished`) on 2026-11-17 and is public, so 1.6 no
-  longer waits.
+- ruff is not installed on the owner's machine; the Python gates use `uv run`.
 
 ## 2. Invariants
 
@@ -165,9 +151,9 @@ The plan was checked against commit `5de7034` of the repository before the first
    decisions.md, and the log names and shapes. Why: a project mid-sequence must be able to
    switch from one implementation to the other without losing state, and old logs must still
    feed the forecast.
-5. **Tests never spend real quota.** Every test drives the fake CLIs. Checks against the real
-   `claude` and `agy` CLIs live in an opt-in smoke script that is never a gate. Why: CI has no
-   account, and a gate that costs money gets skipped.
+5. **Tests never spend real quota.** Every test drives the fake CLIs. Nothing in this plan runs
+   the real `claude` or `agy` CLIs from a test. Why: CI has no account, and a gate that costs
+   money gets skipped.
 6. **No paid credits by default.** Antigravity runs keep `useG1Credits: false` unless the
    project sets `agyCredits`. Why: a run left alone overnight must never turn into a bill.
 7. **The reviewer stays read-only.** Claude reviewers run without write tools. Antigravity
@@ -186,32 +172,19 @@ refuses to run when the project directory is the phasekit installation it was lo
 
 ## 3. Decision gates: the owner's answers
 
-These are product and policy choices. No task guesses them. A task that depends on one waits
-for it, and its section says so (rule 9). The recommendation comes first.
+These are the owner's product and policy choices, all answered. No task waits on one.
 
-| Id | Question | Recommendation | Blocks |
-|---|---|---|---|
-| D1 | After reading the terms collected in 1.1: keep account switching (`account`, `switchAccounts`) and `limitFallback` as they are, keep them with a clear note, or remove or narrow them? | Decide only on the quoted clauses. If the terms are clear against it or ambiguous, stop *advertising* "switch account to skip the wait": keep `account` for people who legitimately have more than one account (work and personal), with a note that the user is responsible for their provider's terms. | 1.2 |
-| D2 | Port to Python at all? | Yes, after Phase 1 and after TabDeclutter finishes (shared quota). Python ≥ 3.10, standard library only. | Phase 3 onward |
-| D3 | The package name on PyPI, and who publishes it. | `phasekit` if free (it was on 2026-11-17), else `phasekit-cli`. Trusted publishing from GitHub Actions, triggered only by a tag the owner pushes. | 4.3 |
-| D4 | What happens to the pwsh version after 2.0? | Frozen at 1.x: fixes for real bugs only, for six months, then archived in a `legacy/pwsh` folder. | 4.4 |
-| D5 | Publish this plan's own files (PLAN.md, phasekit.json, the logs summary) in the public repo? | Yes, under `examples/self-port/`, after the port. It is the best proof the tool works, and it shows the method. | 4.5 |
-| D6 | When and where to launch. | Reddit first (r/ClaudeAI, r/ClaudeCode: read each subreddit's self-promotion rules), then a Show HN a week later, Tuesday to Thursday around 15:00–16:00 Italian time. The owner posts and answers himself. | the launch kit (§9) |
-| D7 | Linux and macOS are only tested by CI, which runs on push. May the finished work be pushed so CI checks it? | The owner pushes main himself at the end of each phase (or asks Claude to), and the next phase waits for a green CI only if he says so. | — (informs 0.1, 2.2, 3.1, 4.3) |
-
-**Answers.** A decision is answered when its line below says something other than "not
-answered yet". Each answer is written in English with its date.
-
-- D1: not answered yet (asked after 1.1, on the quoted terms)
+- D1 (2026-11-18): Keep `phasekit account`, `switchAccounts`, `limitFallback` and
+  `agyCredits` exactly as they are, with no change to code or docs. phasekit is used for
+  personal and educational purposes, not commercially; the owner takes responsibility for his
+  providers' terms. The task that would have applied D1 was dropped.
 - D2 (2026-11-17): Yes. Port to Python after Phase 1, Python ≥ 3.10, standard library only.
 - D3 (2026-11-17): The PyPI name is `phasekit`. Trusted publishing from GitHub Actions,
   triggered only by a `v*` tag the owner pushes himself.
 - D4 (2026-11-17): The pwsh version is frozen at 1.x after 2.0: fixes for real bugs only,
   for six months, then archived in a `legacy/pwsh` folder. It keeps working meanwhile.
-- D5 (2026-11-17): Yes. Publish this plan's executed files and a summary under
-  `examples/self-port/` after the port.
-- D6 (2026-11-17): No launch for now. The launch kit (§9) is deferred and is not a task of
-  this sequence; it comes back only if the owner asks.
+- D5 (2026-11-18): Superseded by the scope change in §0: no self-port example.
+- D6 (2026-11-17): No launch. The launch kit was removed from the plan.
 - D7 (2026-11-17): No agent pushes. At the end of each phase the owner is reminded, and main
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
@@ -276,11 +249,10 @@ check, dashboard, lint, steps, models, forecast, spend, logs, version) still wor
 own `bin/phasekit.ps1`: it is refused. The same test from a separate clone proceeds. The suite
 is green.
 
-## 5. Phase 1 — Ready to be seen (still pwsh)
+## 5. Phase 1 — The providers' terms (done)
 
-**Why this phase exists:** to answer, before launch, the two questions every stranger asks: is
-it safe, and is it allowed. And to make the first thirty seconds on the README work. After this
-phase the project can be launched as it is, even if the port never happens.
+**Why this phase exists:** to know what the providers' terms say about the account and quota
+features. The rest of the original phase served a public launch and was removed (§0, Scope).
 
 ### 1.1 What the providers' terms actually say
 
@@ -309,138 +281,6 @@ will be the first objection.
 **Done when.** `docs/terms.md` exists with URLs, dates, verbatim quotes and the table. The
 final report asks D1.
 
-### 1.2 Apply the owner's answer to D1
-
-**Waits on:** D1 (rule 9). If §3 has no answer for D1, change nothing and stop with the table
-from `docs/terms.md` and the question D1.
-
-**Problem.** The docs and help describe account switching and `limitFallback` without saying
-what the providers' terms allow, and D1 may narrow them.
-
-**Change.** Do exactly what D1 says to the README, `docs/troubleshooting.md`, the command help
-and, if D1 says so, the code. Link `docs/terms.md` from the README section on accounts and
-quotas. Wherever these features are described, state that the user is responsible for their
-provider's terms.
-
-**Blast radius.** The docs. Code only if D1 narrows a feature, in which case the tests of that
-feature change in the same commit.
-
-**Done when.** No sentence in the repository contradicts D1 (check with
-`grep -ri "account" README.md docs`). The suite is green.
-
-### 1.3 A safety page, and a safety section in the README
-
-**Problem.** Agents run with `--dangerously-skip-permissions`, on both `claude` and `agy`. The
-README does not say plainly what an agent can do to the machine, and what a user should do about
-it.
-
-**Change.** Write `docs/safety.md`:
-- what permissions each backend gets and why unattended runs need them, and what `strictMcp`
-  removes;
-- what an agent can therefore do: read and write anything the user can, run any command, use
-  the network;
-- the recommended isolation, from simplest to strongest:
-  - a dedicated clone with no secrets in it;
-  - no credentials in the environment the runner starts from;
-  - a separate OS user;
-  - a container or devcontainer. Include a minimal `Dockerfile` and `devcontainer.json`
-    example in `examples/sandbox/` that starts and runs `phasekit version`;
-- what the gates and the reviewer catch, and what they do not catch: they check the result,
-  not side effects outside the repository;
-- the default that no paid credits are used (invariant 6).
-
-Add a short "Safety" section to the README (at most 12 lines) linking to it. Add a CI job, on
-ubuntu only and separate from the test job, that builds the image and runs `phasekit version`
-in it.
-
-**Blast radius.** Docs, an examples folder, one CI job. No behaviour change.
-
-**Done when.** The page exists. The README links it from the top section. The CI job is in the
-workflow. If a Docker daemon is reachable locally the image is built and run once; if not, the
-report says so (the daemon is not a gate).
-
-### 1.4 The first thirty seconds of the README
-
-**Problem.** The README is 1,049 lines. A visitor has to scroll a long way to learn what
-phasekit is, whether it fits them, and how to install it.
-
-**Change.** Restructure. **Move content, do not delete it.** The top of the README, at most 70
-lines, has:
-- the one-sentence pitch;
-- the dashboard image;
-- "Who it is for / who it is not for";
-- install, three lines per OS (pwsh install included);
-- a 5-line quickstart;
-- a "Compared with a Ralph loop" table: plan vs prompt, a branch and commit per task, gates
-  decide done, review and fix rounds, limits and forecast, lessons, several models;
-- honest limitations: PowerShell today, needs a Claude Code or Antigravity subscription, agents
-  run with full permissions, one target at a time;
-- links to Safety and Terms.
-
-Move the long sections into `docs/` pages (unattended sequences, forecast, configuration,
-models, review and arbiter, lessons), each linked from a short README summary. Keep Sources and
-Related projects in the README. Update the "Related projects" entry for Ralph: point to the
-official `ralph-loop` plugin and describe it fairly, with its official URL.
-
-Add `tools/check-links.ps1`, which verifies every relative link and anchor in README.md and
-docs/*.md, exits 1 naming each broken one, and runs in CI and as a gate in `phasekit.json`
-("links").
-
-**Blast radius.** README, docs, a new tool, CI, phasekit.json.
-
-**Done when.** The README is at most 350 lines and its top section at most 70. The link checker
-passes locally and is in CI and the gates. Every moved section is reachable in one click from
-the README.
-
-### 1.5 Try it without an account: `phasekit demo`
-
-**Problem.** Seeing phasekit work today needs a subscription, a plan and hours. Most visitors
-will not get that far.
-
-**Change.** Add `phasekit demo`. It:
-1. creates a throwaway git repository in a temporary folder, with a three-task plan (a tiny
-   CLI that adds and lists notes), real gates (a test script), and the fake claude from
-   `tests/fake-claude` on PATH, set to make the edits each task asks for;
-2. runs `auto` there with the dashboard and `logs -Follow` output interleaved;
-3. shows a branch per task, the merges, one review rejection followed by a fix round, and a
-   simulated usage-limit wait shortened to 10 seconds;
-4. finishes in under two minutes and prints where the repository is so the user can inspect
-   `git log`.
-
-The fake claude may need a "scripted edits" mode, which this task adds (env var
-`PK_CLAUDE_SCRIPT`, a JSON file of edits per prompt). It must not change the fake's current
-behaviour for the existing tests.
-
-**Blast radius.** A new command, the fake CLI, a new templates folder for the demo plan.
-
-**Done when.** A test runs `phasekit demo` with a 0-second wait and checks for 3 merged
-branches and one fix round; it is part of the suite, so it runs on the three operating systems
-in CI. It spends nothing.
-
-### 1.6 The TabDeclutter case study
-
-**Problem.** The claim "phasekit built a browser extension unattended" has no published
-evidence. TabDeclutter finished (47/47, `status=finished`, 2026-11-17) and is public at
-https://github.com/RobertoReale/TabDeclutter.
-
-**Change.** Write `docs/case-study-tabdeclutter.md` from that project's own records, read-only
-from `../TabDeclutter`: the ledger, `git log`, `.phasekit/logs`, `phasekit spend`,
-`phasekit forecast`, `auto-progress.log`, `lessons.json`, `decisions.md`, the review logs.
-Cover:
-- tasks, wall time, active agent time vs waiting time;
-- weighted spend per task, and the most expensive targets and why;
-- every stop, its cause, and how it was answered (by the owner or the arbiter);
-- fix rounds used, and what the reviewers caught (with links to commits);
-- lessons recorded and how often they were confirmed.
-
-**Every number comes from a command or a file named next to it.** Include what went wrong, not
-only what went right. Link the public repository. Never write into `../TabDeclutter`.
-
-**Blast radius.** One doc, plus a link from the README top.
-
-**Done when.** Every figure has its source next to it. The page states the phasekit version
-used. `git -C ../TabDeclutter status --porcelain` is unchanged by the task.
-
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
 **Why this phase exists:** to make the port checkable. Today's tests dot-source the pwsh library
@@ -459,8 +299,7 @@ do not depend on it.
 **Change.** Port them to `tests/fakes/claude.py` and `tests/fakes/agy.py`. Keep the same
 environment variables (`PK_FAKE_DIR`, `PK_REVIEWS`, `PK_FIX_AT`, `PK_TAMPER`, `PK_ASK`,
 `PK_ASK_ON_FIX`, `PK_ARBITER`, `PK_CLAUDE_LIMIT`, `PK_CLAUDE_LIMIT_ACCOUNTS`,
-`PK_CLAUDE_LIMIT_KINDS`, `PK_CLAUDE_AUTH_ACCOUNTS`, `PK_AGY_LIMIT`, `PK_AGY_REVIEWS`, and any
-added by 1.5), the same kinds (run, resume, review, arbiter, fresh), the same recorded files
+`PK_CLAUDE_LIMIT_KINDS`, `PK_CLAUDE_AUTH_ACCOUNTS`, `PK_AGY_LIMIT`, `PK_AGY_REVIEWS`), the same kinds (run, resume, review, arbiter, fresh), the same recorded files
 (`calls.txt`, `prompts.txt`, `accounts.txt`) and the same stdout. Add launch shims (`claude`,
 `claude.cmd`, `agy`, `agy.cmd`) so PATH resolution works on all three operating systems. Run the
 pwsh suite once with the Python fakes on PATH to prove they are drop-in. Create
@@ -619,7 +458,7 @@ locally against pwsh, and the CI job runs them on the three operating systems.
 
 ## 7. Phase 3 — The Python implementation
 
-**Waits on:** D2 (rule 9). Every task in this phase checks §3 first.
+D2 is answered (yes, §3).
 
 **Why this phase exists:** to produce `python -m phasekit` with the same behaviour, one area at
 a time. An area is done when it is added to `tests/contract/ported.txt` and its contract tests
@@ -627,8 +466,8 @@ pass against Python (invariant 2; the three operating systems through CI, D7). E
 names its pwsh source functions, which are the reference.
 
 **Rules specific to this phase.**
-- One area per task. If an area is too big for one session, the agent stops and proposes the
-  split rather than committing half an area.
+- One area per task. If an area is large, finish it anyway in one commit: do not stop to
+  propose a split. Context restarts let a long session carry on.
 - The pwsh behaviour is the reference, bugs included (rule 5). Every divergence a task finds
   goes into `docs/port-notes.md` with the contract test that pins it.
 - Shared helpers (subprocess wrapper, JSON I/O with the same encoding and newline style as
@@ -642,7 +481,7 @@ Tiers, for `autoSequence`: **M** = mechanical, **S** = standard, **H** = hard.
 
 ### 3.1 Package skeleton
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** There is no Python package for the contract to drive.
 
@@ -662,7 +501,7 @@ mypy --strict are clean.
 
 ### 3.2 Config
 
-**Waits on:** D2. Tier: M.
+Tier: M.
 
 **Problem.** Nothing in Python reads `phasekit.json`.
 
@@ -676,7 +515,7 @@ messages, and the `version` command. Reference: `Find-PhaseKitConfig`, `Get-Phas
 
 ### 3.3 Plan
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** The plan, ledger and prompt readers exist only in pwsh.
 
@@ -693,7 +532,7 @@ Reference: `Read-PhasePrompt`, `Get-PlanSectionText`, `Get-TextFingerprint`,
 
 ### 3.4 Git layer
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** Branches, snapshots and merges exist only in pwsh.
 
@@ -709,7 +548,7 @@ merge readiness, push retry, stale locks, `status` and `check`. Reference: `Get-
 
 ### 3.5 Gates
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** Gate running, failure extraction and verify modes exist only in pwsh.
 
@@ -729,7 +568,7 @@ port-notes entry on how gate commands are run exists.
 
 ### 3.6 Lessons store
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** The lessons store, its lock and its parser exist only in pwsh.
 
@@ -746,7 +585,7 @@ with a pwsh and a Python writer at the same time.
 
 ### 3.7 Prompt building
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** The prompt a target receives is assembled only in pwsh.
 
@@ -763,7 +602,7 @@ prompt is byte-identical to pwsh's.
 
 ### 3.8 Models
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** Backend choice, model specs and tiers exist only in pwsh.
 
@@ -780,7 +619,7 @@ recorded agy argv for a reviewer (invariant 7) and a run without credits (invari
 
 ### 3.9 Agent invocation and streams
 
-**Waits on:** D2. Tier: H.
+Tier: H.
 
 **Problem.** Launching the agent, reading its streams and rendering them exist only in pwsh.
 
@@ -799,7 +638,7 @@ golden files of 2.7.
 
 ### 3.10 Limits and accounts
 
-**Waits on:** D2. Tier: H.
+Tier: H.
 
 **Problem.** Usage-limit handling, accounts and notices exist only in pwsh.
 
@@ -821,7 +660,7 @@ features applies to the Python version too.
 
 ### 3.11 Usage and forecast
 
-**Waits on:** D2. Tier: H.
+Tier: H.
 
 **Problem.** Spend, the allowance model, the forecast and the dashboard exist only in pwsh.
 
@@ -844,7 +683,7 @@ features applies to the Python version too.
 
 ### 3.12 Review, fix rounds and the arbiter
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** The reviewer, the fix rounds and the arbiter exist only in pwsh.
 
@@ -862,7 +701,7 @@ TAMPERED.
 
 ### 3.13 Single runs
 
-**Waits on:** D2. Tier: S.
+Tier: S.
 
 **Problem.** `run`, `reply`, `continue`, `finish` and `merge` exist only in pwsh.
 
@@ -875,7 +714,7 @@ TAMPERED.
 
 ### 3.14 The sequence
 
-**Waits on:** D2. Tier: H.
+Tier: H.
 
 **Problem.** `auto` exists only in pwsh.
 
@@ -892,7 +731,7 @@ Reference: `Invoke-Auto` (in `bin/phasekit.ps1`), `Get-RunnerFile`, `Set-RunnerM
 
 ### 3.15 Pause, resume, watchdog, detach, resume-at-logon
 
-**Waits on:** D2. Tier: H.
+Tier: H.
 
 **Problem.** Keeping a sequence alive across terminals, crashes and reboots exists only in pwsh.
 
@@ -909,14 +748,14 @@ Reference: `Get-PauseFile`, `Get-PauseState`, `Set-PauseState`, `Get-WatchdogFil
 registration is tested through a dry-run that prints what would be registered, never by
 registering a real task.
 
-### 3.16 draft, init, demo
+### 3.16 draft, init
 
-**Waits on:** D2. Tier: M.
+Tier: M.
 
-**Problem.** `draft`, `init` and `demo` and the templates they ship exist only in pwsh.
+**Problem.** `draft` and `init` and the templates they ship exist only in pwsh.
 
-**Change.** Port `draft`, `init` and `demo`, and ship `templates/` as package data. Reference,
-in the CLI: `Invoke-Init`, `Invoke-Draft`, the demo of 1.5, and `templates/`.
+**Change.** Port `draft` and `init`, and ship `templates/` as package data. Reference, in the
+CLI: `Invoke-Init`, `Invoke-Draft`, and `templates/`.
 
 **Blast radius.** `src/phasekit/scaffold.py`, package data, the CLI, `ported.txt` (`draft`).
 
@@ -939,25 +778,9 @@ limit, paused, and stopped with a question. Repeat in both directions.
 
 **Done when.** Every combination is green (invariant 4).
 
-### 4.2 Opt-in smoke against the real CLIs
-
-**Problem.** Every test drives fakes (invariant 5), so a change in the real `claude` or `agy`
-output would go unnoticed.
-
-**Change.** Add `tools/smoke.py`. It is never a gate and never runs in CI. It runs one tiny task
-in a throwaway repository on `claude` (sonnet, low effort) and, if `agy` is present, on
-`agy:gemini-3.8-flash-low`, including one review. It prints the spend. It asks for confirmation
-before starting, and documents the expected cost in its help.
-
-**Blast radius.** One new tool, `tests/README.md`.
-
-**Done when.** The script exists and is documented in `tests/README.md`. `--help` runs without
-spending anything. The final report asks the owner to run it once (it costs real quota, so the
-agent does not run it).
-
 ### 4.3 Packaging and release automation
 
-**Waits on:** D3 (rule 9).
+Follows D3 (§3).
 
 **Problem.** The package cannot be installed with one command, and nothing builds it.
 
@@ -967,17 +790,17 @@ agent does not run it).
 - A GitHub Actions workflow that builds and uploads with trusted publishing **only on a tag**
   matching `v*`.
 - A CI job that installs the built wheel in a clean venv and runs `phasekit version` and
-  `phasekit demo`.
+  `phasekit lint` on a fresh `phasekit init`.
 - Do not tag (rule 8).
 
 **Blast radius.** pyproject.toml, docs, two workflows.
 
-**Done when.** Locally, the wheel builds, installs in a clean venv and runs `phasekit version`
-and `phasekit demo`. The publish workflow is ready but has never run.
+**Done when.** Locally, the wheel builds, installs in a clean venv and runs `phasekit version`,
+and `phasekit init` then `phasekit lint`. The publish workflow is ready but has never run.
 
 ### 4.4 pwsh becomes the legacy version
 
-**Waits on:** D4 (rule 9).
+Follows D4 (§3).
 
 **Problem.** Two implementations of equal standing confuse users and double the maintenance.
 
@@ -990,95 +813,15 @@ note pointing to the Python install. The README installs Python first. The pwsh 
 **Done when.** The README top shows only the Python install. Both implementations report their
 version. The suite and the contract are green.
 
-### 4.5 The self-port as an example
-
-**Waits on:** D5 (rule 9).
-
-**Problem.** The best evidence that phasekit works, this plan's own run, lives only on the
-owner's machine.
-
-**Change.** Copy this plan's executed files into `examples/self-port/`: PLAN.md, PROMPTS.md,
-phasekit.json, the ledger, and a summary of spend, time, stops, fix rounds and reviewer catches,
-built from the logs with sources as in 1.6. Write `docs/case-study-self-port.md` in the same
-style as 1.6.
-
-**Blast radius.** An examples folder and one doc.
-
-**Done when.** Every figure has its source.
-
-## 9. Phase 5 — Launch (deferred)
-
-**Deferred by D6 (2026-11-17): no launch for now.** Nothing in this chapter is a task of the
-current sequence, so its headings carry no task numbers and the ledger has no rows for it. If
-the owner asks for a launch later, the launch kit below becomes task 5.1 again, with a ledger
-row and an `autoSequence` entry, and D6 is asked again.
-
-### The launch kit
-
-**Problem.** A launch post written in a hurry overclaims, and the objections it meets are
-predictable.
-
-**Change.** Write `docs/launch/` (or the owner's Desktop, if D6 says it should stay out of the
-repository):
-- a Reddit post for r/ClaudeAI and r/ClaudeCode: the story first, the TabDeclutter and
-  self-port numbers, the demo, the limitations, and a link;
-- a Show HN title and first comment. Title shape: "Show HN: phasekit – run a long project as
-  unattended Claude Code sessions, one reviewed commit per task". The first comment covers why
-  it exists, what is different from a Ralph loop, what it cost, what went wrong, and that it was
-  built largely with Claude;
-- an FAQ with honest answers to the expected objections: why not a Ralph loop or Claude Code's
-  own autonomy, permissions and safety, the terms (link 1.1 and D1), why it was PowerShell, what
-  it costs, whether it works with other models, and how it compares with Spec Kit and other
-  spec-driven tools.
-
-Every claim links to the case studies or the docs. Nothing is posted (rule 8).
-
-**Blast radius.** New docs only.
-
-**Done when.** The kit exists, and every claim in it has a source.
-
-### Launch
-
-The owner posts, at the time D6 sets, and answers comments himself for the first hours. No
-agent posts anything, anywhere.
-
-### After launch: listen before building
-
-Write a short `docs/feedback.md` (or a pinned GitHub Discussion) collecting the requests heard.
-Rank Phase 6 by them. This is planned after the launch, not part of this sequence.
-
-## 10. Phase 6 — Backlog (validate with users before planning)
-
-These are not tasks yet. Each needs evidence of demand (issues, comments, the owner's own
-projects) before it becomes a planned phase. They are ordered by a guess of value over effort.
-
-1. **Parallel targets.** Independent tasks run at the same time in separate git worktrees, with
-   a `dependsOn` graph in `autoSequence` and a merge queue. This is the biggest speed gain, and
-   the riskiest: merge conflicts, and twice the quota burn.
-2. **More backends** behind the existing backend layer: OpenAI's Codex CLI, Gemini CLI,
-   opencode. Each needs a stream parser, a limit signal and a fake CLI for tests.
-3. **Budgets.** A per-task and per-sequence ceiling in weighted spend: stop or step down a tier
-   when it is crossed.
-4. **`phasekit report`.** A self-contained HTML summary of a finished sequence (what 1.6 and 4.5
-   do by hand), generated from the logs.
-5. **Global lessons.** Lessons about tools (not about a project) shared across projects, opt-in,
-   with the same scoring.
-6. **Plan import.** Turn a Spec Kit spec, a GitHub milestone's issues or a plain markdown list
-   into a phasekit plan, through `draft`.
-7. **A Claude Code plugin** that exposes `/phasekit status`, `/phasekit draft` and so on inside
-   an interactive session, calling the CLI.
-8. **CI mode.** Run one target per GitHub Actions job with an API key. Note: this means API
-   billing instead of a subscription, and that must be said loudly.
-
 ## 11. What this will cost, roughly
 
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 9 tasks, a few days. Most are documentation, at standard tier.
+- **Phases 0–1:** 4 tasks, done.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
-- **Phase 4:** 5 tasks, 2–3 days.
+- **Phase 4:** 3 tasks, 1–2 days.
 
 The real cost is quota, not money. TabDeclutter finished on 2026-11-17, so this plan no longer
 shares the quota with it.
@@ -1091,11 +834,6 @@ Ticked only when the commit exists.
 - [x] 0.2 A version number, a changelog, phasekit version
 - [x] 0.3 Refuse to run a sequence on the installation itself
 - [x] 1.1 What the providers' terms actually say
-- [ ] 1.2 Apply the owner's answer to D1
-- [ ] 1.3 A safety page, and a safety section in the README
-- [ ] 1.4 The first thirty seconds of the README
-- [ ] 1.5 Try it without an account: phasekit demo
-- [ ] 1.6 The TabDeclutter case study
 - [ ] 2.1 Fake CLIs in Python
 - [ ] 2.2 The contract harness
 - [ ] 2.3 Contract: plan and inspection commands
@@ -1119,9 +857,7 @@ Ticked only when the commit exists.
 - [ ] 3.13 Single runs
 - [ ] 3.14 The sequence
 - [ ] 3.15 Pause, resume, watchdog, detach, resume-at-logon
-- [ ] 3.16 draft, init, demo
+- [ ] 3.16 draft, init
 - [ ] 4.1 State hand-over between implementations
-- [ ] 4.2 Opt-in smoke against the real CLIs
 - [ ] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
-- [ ] 4.5 The self-port as an example
