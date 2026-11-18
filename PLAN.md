@@ -188,6 +188,13 @@ These are the owner's product and policy choices, all answered. No task waits on
 - D7 (2026-11-17): No agent pushes. At the end of each phase the owner is reminded, and main
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
+  Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
+  with every weakness of 1.7–1.10 fixed and verified. So the sequence ends with the acceptance
+  check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
+  moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
+  github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
+  fixes and pushes again if it is not, and updates `../phasekit` with `git pull`. No tag and no
+  PyPI upload without a separate request.
 
 ## 4. Phase 0 — Safe ground
 
@@ -473,6 +480,9 @@ implementation it drives.
   when all its areas are listed in `tests/contract/ported.txt`; the others are deselected, and
   an empty selection counts as green.
 - `tests/contract/ported.txt`, one area per line. It is empty for now.
+- Every contract test works in its own temporary repository, so the suite runs in parallel
+  with pytest-xdist (a dev tool, https://pytest-xdist.readthedocs.io; `-n auto`), for the same
+  reason as 1.7. The contract gates use it.
 - Contract tests call commands with the pwsh flag spelling (`-DryRun`, `-Json`), which the
   Python CLI will accept as well (3.1), so one test drives both.
 - Add the "contract (pwsh)" gate (slow) to phasekit.json and §1 "The gates", and a CI job on
@@ -981,6 +991,49 @@ odd corners included (rule 5). Code that nothing reaches still has to be read an
 before. ruff (C901 included) and mypy --strict are clean. The report gives line counts and
 coverage before and after.
 
+### 4.7 Acceptance: the final version works, and every weakness is fixed
+
+**Problem.** The owner's priority is that the final version works and that every weakness
+measured on 2026-11-17/18 is fixed in it, not only in the pwsh version where 1.7–1.10 fixed
+them. Each task checked its own part; nothing has checked the whole at the end.
+
+**Change.** Verify the final state of the repository end to end, as an independent check: do
+not trust the ledger, earlier reports or the commit messages. Run everything yourself and
+write `docs/acceptance-2.0.md` with, for every row, the exact command, its observed result and
+its date:
+1. **Every gate**, from a clean clone of this repository's main in a temporary directory: the
+   pwsh suite, the contract suite with `--impl pwsh` and `--impl python` (with
+   `tests/contract/ported.txt` listing every area), ruff (C901 included) and mypy --strict.
+2. **The package as a user gets it**: build the wheel, install it in a fresh venv, and run
+   `phasekit version`, `phasekit init`, `phasekit lint`, `phasekit doctor` and a `-DryRun` of
+   one target there.
+3. **A whole sequence with the Python implementation**: in a throwaway repository with the fake
+   CLIs, a three-task plan run by `python -m phasekit auto`, with one review rejection and its
+   fix round, one usage-limit wait shortened by env var, and one agy refusal resumed. Show
+   three merged branches, the ticked ledger and the journal.
+4. **Every weakness, one row each, in both implementations**, each proven by a named test that
+   fails if the fix is removed (check it: revert the fix in a scratch copy, see the test fail,
+   restore):
+   - the duplicate `### <id>` heading is a lint error (1.10), and missing references warn;
+   - the agy read-only rule allows the measured read-only git chains and refuses
+     `git log --oneline -1; Get-Date -Format yyyy` and pipes (1.8);
+   - an agy reviewer refused a command is resumed once and its verdict counts (1.8);
+   - `doctor` reports a missing agy model and a logged-out account, and `auto` refuses to start
+     on an error (1.9);
+   - the test suites run in parallel: the serial and the parallel wall times of the pwsh suite,
+     and of the contract suite, measured now (1.7);
+   - the Python code is the cleaned-up one of 4.6: line count and coverage.
+5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
+
+If a check fails, fix the cause in this task (rule 6), re-run the whole list, and say in the
+report what was wrong. The task is done only when every row is green.
+
+**Blast radius.** `docs/acceptance-2.0.md`, and whatever a failing check forces to be fixed.
+
+**Done when.** `docs/acceptance-2.0.md` exists, every row is green with its command and output,
+and the gates are green. The final report says, in one line, "ready to publish" and lists what
+D7's publishing step will push.
+
 ## 11. What this will cost, roughly
 
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
@@ -1034,3 +1087,4 @@ Ticked only when the commit exists.
 - [ ] 1.9 Check everything a sequence needs before it starts: phasekit doctor
 - [ ] 1.10 Lint: duplicate task headings and references that do not exist
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
+- [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

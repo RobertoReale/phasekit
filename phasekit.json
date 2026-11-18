@@ -85,6 +85,7 @@
     { "target": "4.1", "tier": "hard" },
     { "target": "4.3", "tier": "standard" },
     { "target": "4.4", "tier": "standard" },
-    { "target": "4.6", "tier": "standard" }
+    { "target": "4.6", "tier": "standard" },
+    { "target": "4.7", "tier": "hard", "note": "final acceptance check; publishing follows only if it passes (D7)" }
   ]
 }
