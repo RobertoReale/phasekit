@@ -189,7 +189,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.11 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.12 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -260,7 +260,7 @@ is green.
 
 **Why this phase exists:** 1.1 collected what the providers' terms say about the account and
 quota features; the rest of the original phase served a public launch and was removed (§0,
-Scope). 1.7 to 1.11 (added 2026-11-18) fix the weaknesses the first day of this very sequence
+Scope). 1.7 to 1.12 (added 2026-11-18) fix the weaknesses the first day of this very sequence
 measured: a slow gate, Antigravity reviewers that end without a verdict, problems found hours
 late, and a plan error the lint did not see. They run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
@@ -465,6 +465,41 @@ round's findings) can hit the same limit for any backend.
 
 **Done when.** The tests above pass, and a 60,000-character prompt runs through the fake CLIs
 on this machine. The suite is green.
+
+### 1.12 Read both allowance windows from every reading
+
+**Problem.** `Get-AccountReadings` and `Read-LogReadings` assume that Claude reports a share of
+the allowance "only once a window is nearly used up (a warning, from about 90%)", and they take
+the first `"utilization"` of a `rate_limit_event`. Measured in this sequence's logs on
+2026-11-18: Claude Code now sends, with every request, a `rate_limit_info.unifiedWindows`
+object holding both windows, for example
+`"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1795040400,"status":"allowed"},"seven_day":{"utilization":0.07,...}}`,
+at shares as low as 6%. These are the numbers `/usage` shows (same reset times: 23:20 for the
+session, Wednesday 25/11 12:00 for the week). So the dashboard shows only the five-hour share
+and says "week not measured yet" while the weekly share is in every log, and the forecast's
+allowance model ignores most of the exact readings it could calibrate on. The status line
+receives the same two windows as `rate_limits.five_hour` and `rate_limits.seven_day`
+(https://code.claude.com/docs/en/statusline), which confirms what they mean.
+
+**Change.**
+- `Read-LogReadings` reads every window in `unifiedWindows` (`five_hour`, `seven_day`, and any
+  other the object names), each with its `utilization` and `resetsAt`, still attributed to the
+  account of the last `[phasekit] account` line. Logs without `unifiedWindows` keep today's
+  reading, so old logs still feed the forecast (invariant 4).
+- The dashboard's `accounts` lines show, per account, both windows with their share and reset
+  time, and the time of the reading; the `allowance` line uses the measured weekly share instead
+  of "week not measured yet" when a reading exists.
+- The allowance model and the forecast use every exact reading, not only warnings. Update the
+  comments that say a share is reported only near the limit.
+- Tests built from a recorded `rate_limit_event` line with `unifiedWindows`, and one from an old
+  log without it.
+
+**Blast radius.** `Read-LogReadings`, `Get-AccountReadings`, `Format-AccountLines`,
+`Get-DashboardFrame`, `Get-AllowanceModel` and the forecast that uses it, tests.
+
+**Done when.** On this repository's own logs, `phasekit dashboard` shows both windows for the
+account in use, with the same shares and reset times as the latest `unifiedWindows` reading in
+the newest log. The forecast tests and the suite are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -1030,7 +1065,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/18 is fixed in it, not only in the pwsh version where 1.7–1.11 fixed
+measured on 2026-11-17/18 is fixed in it, not only in the pwsh version where 1.7–1.12 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1060,6 +1095,8 @@ its date:
      and of the contract suite, measured now (1.7);
    - a prompt longer than the Windows command-line limit reaches both fake CLIs intact, and a
      reviewer that fails to start does not erase another reviewer's verdict (1.11);
+   - the dashboard shows both allowance windows per account from the latest exact reading
+     (1.12);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1077,7 +1114,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 4 fixes (1.7–1.11), about a day.
+- **Phases 0–1:** 4 tasks done, and 4 fixes (1.7–1.12), about a day.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1125,5 +1162,6 @@ Ticked only when the commit exists.
 - [ ] 1.9 Check everything a sequence needs before it starts: phasekit doctor
 - [ ] 1.10 Lint: duplicate task headings and references that do not exist
 - [ ] 1.11 Long prompts, and one failed reviewer does not erase the others
+- [ ] 1.12 Read both allowance windows from every reading
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

@@ -60,6 +60,7 @@
     { "target": "1.9", "tier": "standard" },
     { "target": "1.10", "tier": "standard" },
     { "target": "1.11", "tier": "standard" },
+    { "target": "1.12", "tier": "standard" },
     { "target": "2.2", "tier": "standard", "note": "adds the contract (pwsh) gate" },
     { "target": "2.3", "tier": "standard" },
     { "target": "2.4", "tier": "hard" },
