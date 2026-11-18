@@ -2,12 +2,34 @@
 
 Each `tests/*.tests.ps1` is a standalone pwsh script that prints `ok`/`FAIL` lines and exits 1
 when something failed. `tools/run-tests.ps1` runs every one in its own pwsh and ends with
-`N of M test files passed.`
+each file's duration, `N of M test files passed.` and the wall time.
 
 ```powershell
-pwsh -NoProfile -File tools/run-tests.ps1           # the whole suite (about 20 minutes)
+pwsh -NoProfile -File tools/run-tests.ps1           # the whole suite, in parallel (about 3-4 minutes)
+pwsh -NoProfile -File tools/run-tests.ps1 -Jobs 4   # at most 4 files at once
+pwsh -NoProfile -File tools/run-tests.ps1 -Serial   # one at a time, live output (about 19 minutes)
 pwsh -NoProfile -File tests/review.tests.ps1        # one file
 ```
+
+### How the runner schedules the files
+
+- **Parallel by default.** `-Jobs` files run at once, each in its own `pwsh -NoProfile`
+  process. The default is the number of processors, capped at 8. A file's output is captured
+  and printed as one block when the file finishes, so two files never interleave.
+- **Slowest first.** Each run writes the duration of every file to `.phasekit/test-times.json`
+  (git-ignored), and the next run starts the longest ones first. A file with no record, such
+  as a new one, starts before all of them, largest first.
+- **`-Serial`** is the old behaviour: one file at a time, by name, output streamed as it comes.
+- **In CI** each file is one `::group::`, printed when it finishes, and a failing file also
+  gets an `::error::` line.
+
+The slowest files were split by scenario group so that no single file sets the wall time.
+`models`, `review` and `arbiter` each keep their unit cases and some end-to-end scenarios; the
+other scenarios moved, unchanged, to `models-fallback`, `models-accounts`, `models-login`,
+`review-verdict`, `review-trust` and `arbiter-edge`. What each group shares (the temporary
+root, `Test-Case`, `New-Project`, `Invoke-Sequence`) lives in `models.setup.ps1`,
+`review.setup.ps1` and `arbiter.setup.ps1`. These are dot-sourced and are not test files
+themselves: the runner only picks up `*.tests.ps1`.
 
 No test spends real quota. Everything that would call `claude` or `agy` calls a fake CLI
 found first on `PATH`.
@@ -27,8 +49,8 @@ the same fakes without needing pwsh.
 ### Picking a set: `PK_FAKES`
 
 `tests/use-fakes.ps1` reads `PK_FAKES` and sets `$fakeClaude` and `$fakeAgy`, the folders the
-tests put on `PATH`. The tests that run the fakes (antigravity, arbiter, lint, models,
-review) dot-source it.
+tests put on `PATH`. The tests that run the fakes dot-source it: `antigravity` and `lint`
+directly, and the `arbiter*`, `models*` and `review*` files through their `*.setup.ps1`.
 
 | `PK_FAKES` | Fakes on `PATH` |
 |---|---|
