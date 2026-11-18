@@ -249,10 +249,16 @@ check, dashboard, lint, steps, models, forecast, spend, logs, version) still wor
 own `bin/phasekit.ps1`: it is refused. The same test from a separate clone proceeds. The suite
 is green.
 
-## 5. Phase 1 — The providers' terms (done)
+## 5. Phase 1 — The providers' terms, and fixes before the contract
 
-**Why this phase exists:** to know what the providers' terms say about the account and quota
-features. The rest of the original phase served a public launch and was removed (§0, Scope).
+**Why this phase exists:** 1.1 collected what the providers' terms say about the account and
+quota features; the rest of the original phase served a public launch and was removed (§0,
+Scope). 1.7 to 1.10 (added 2026-11-18) fix the weaknesses the first day of this very sequence
+measured: a slow gate, Antigravity reviewers that end without a verdict, problems found hours
+late, and a plan error the lint did not see. They run right after 2.1 and **before** the
+behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
+copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
+tasks; these are not port tasks.
 
 ### 1.1 What the providers' terms actually say
 
@@ -280,6 +286,142 @@ will be the first objection.
 
 **Done when.** `docs/terms.md` exists with URLs, dates, verbatim quotes and the table. The
 final report asks D1.
+
+### 1.7 Run the test files in parallel
+
+**Problem.** The "pwsh suite" gate runs the 20+ test files one after the other. Measured on
+the owner's machine: 1,239 s for a full run on 2026-11-17, and 18 minutes inside each merge of
+this sequence (`auto-progress.log`: 21:39:56 to 21:58:09 for 0.1). It runs before every merge,
+so about 30 merges spend about 9 hours waiting on it. Every test file already works in its own
+temporary directory named with a GUID (`[IO.Path]::GetTempPath()` plus `[guid]::NewGuid()` in
+every `tests/*.tests.ps1`), so the files do not share state on disk.
+
+**Change.**
+- `tools/run-tests.ps1` runs the files concurrently with `ForEach-Object -Parallel`
+  (PowerShell 7.0+, https://learn.microsoft.com/powershell/module/microsoft.powershell.core/foreach-object;
+  its default `-ThrottleLimit` is 5). Each file still runs in its own `pwsh -NoProfile -File`
+  process; its output is captured and printed as one block when the file finishes, so the
+  output of different files never interleaves.
+- A `-Jobs <n>` parameter sets the concurrency. The default is
+  `[Environment]::ProcessorCount`, capped at 8. GitHub-hosted runners have 4 CPUs (3 on macOS
+  arm64), per https://docs.github.com/en/actions/reference/runners/github-hosted-runners, so CI
+  gets 3 or 4 by the same rule.
+- Start the slowest files first: keep the last measured duration of each file in
+  `.phasekit/test-times.json` (git-ignored, written by the script) and sort by it,
+  longest first; with no record, sort by file size.
+- Print each file's duration, and the total wall time, in the summary.
+- `-Serial` keeps today's behaviour. CI keeps its `::group::`/`::error::` annotations, one group
+  per file, printed when the file finishes.
+- If one file still dominates the wall time (likely `resilience.tests.ps1`, 741 lines), split it
+  into several files by scenario group. That moves tests, it does not change them.
+
+**Blast radius.** `tools/run-tests.ps1`, possibly `tests/resilience.tests.ps1` split into
+files, `.gitignore`, `tests/README.md` if it exists.
+
+**Done when.** Three consecutive parallel runs are green. The report gives the serial and the
+parallel wall time measured on this machine, and the parallel one is at most a third of the
+serial one. A deliberately broken assertion in a scratch copy is still named, with exit 1, and
+reverted. The number of assertions that pass is the same serially and in parallel.
+
+### 1.8 Read-only Antigravity runs that a refused command cannot break
+
+**Problem.** Measured on agy 1.5.11 on 2026-11-18, with the settings `ConvertTo-AgentCommand`
+gives a read-only run (`--mode plan`, `permissions.allow` =
+`command(regex:git (diff|log|show|status|blame)( .*)?)`):
+- agy matches the rule against the **whole command line**. `git status; git log --stat -1` is
+  refused, because `;` follows `status` with no space.
+- `git log --oneline -1; Get-Date -Format yyyy` is **allowed and runs**: anything after
+  `git log ` passes, so the read-only rule is not read-only. (Invariant 7 still holds in
+  practice only because phasekit checks the tree after a review.)
+- PowerShell searches (`Select-String ...`) are refused.
+- A refused command ends the agy run at once with `"response":""` and a `denied_actions`
+  entry, so no verdict. Four of the ten agy review and arbiter runs of this sequence ended that
+  way (`review-0.1-20261117-213924.log`, `review-0.2-20261117-222721.log`,
+  `review-1.1-20261118-094807.log`, `arbiter-1.2-20261118-101139.log`).
+
+The rule syntax and the headless soft-denial are documented at
+https://antigravity.google/docs/permissions?tab=cli and https://antigravity.google/docs/cli/headless/;
+headless handling of `command()` rules was buggy in older builds
+(https://github.com/google-antigravity/antigravity-cli/issues/548).
+
+**Change.**
+1. Replace the allow rule with one that is anchored and admits only chains of read-only git
+   commands:
+   `command(regex:^SEG( *(;|&&) *SEG)*$)` where SEG is
+   ``git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)( [^;&|<>$()`{}\r\n]*)?``.
+   Measured on agy 1.5.11: it allows `git log --oneline -1`, `git status; git log --stat -1`,
+   `git status && git log --oneline -1` and `git log -1 --format="%h %s"`, and refuses
+   `git log --oneline -1; Get-Date -Format yyyy` and `git log --oneline -1 | Select-Object -First 1`.
+2. Tell every agy read-only run (reviewer and arbiter) the rule in its prompt: only those git
+   commands, alone or chained with `;` or `&&`, no pipes; read and search files with the
+   file-viewing and search tools, never with `Select-String`, `Get-Content`, `grep` or `cat`.
+   Measured: with that instruction a run used `read_file` and one git command, and nothing was
+   refused.
+3. When an agy read-only run ends with a `denied_actions` entry and no verdict (or no
+   decision, for the arbiter), resume the same conversation once (`--conversation <id>`) with:
+   the command was refused, the rule, and "finish and give your verdict". Measured on agy
+   1.5.11: a run refused on `Select-String` and resumed this way answered from `read_file`.
+   Count the resumption in the log and the journal.
+4. The fake agy learns to simulate a refusal (a new env var, for example `PK_AGY_DENY=1`: the
+   first call prints a `denied_actions` result with an empty response).
+
+**Blast radius.** `ConvertTo-AgentCommand`, the agy note in the review and arbiter prompts,
+`Invoke-OneReview` and `Invoke-Arbiter` in `bin/phasekit.ps1`, the fake agy, tests.
+
+**Done when.** A test checks the new rule with .NET regex against the six measured commands
+(same allow/refuse outcome as measured). A test with the fake agy shows a refused review is
+resumed once and its verdict counts; a second refusal gives INCONCLUSIVE as today. The suite is
+green.
+
+### 1.9 Check everything a sequence needs before it starts: `phasekit doctor`
+
+**Problem.** A model or an account that cannot work is found only when it is first used. In
+this sequence the agy arbiter's failure surfaced at 1.2, thirteen hours after the start.
+
+**Change.** Add `phasekit doctor`, and run the same checks at the start of `auto` (a new config
+key `preflight`, default true). Every check is free of quota:
+- every model the config names (`model`, `tiers`, `reviewModel`, `arbiterModel`, `fixRounds`,
+  `limitFallback`, autoSequence entries) parses, and its CLI is found;
+- Claude: `claude auth status` exits 0 for every account the run may use (each account's
+  `CLAUDE_CONFIG_DIR` when `switchAccounts` is on). The command "Exits with code 0 if logged in,
+  1 if not" (https://code.claude.com/docs/en/cli-reference);
+- Antigravity: every `agy:<slug>` appears in the output of `agy models`;
+- every gate's `cwd` exists, the plan lints, and the git tree is clean.
+
+Errors make `auto` refuse to start, before anything runs unattended, with one line per problem
+and how to fix it. Warnings (for example an account that is logged out while another one works)
+are printed and the sequence starts. `doctor -Live` adds one tiny read-only agy run with the
+reviewer's settings that must be allowed one git command. It spends a little quota, so it is
+never part of `auto` and never part of a test.
+
+**Blast radius.** A new command, the start of `Invoke-Auto`, a config key, the fakes (`auth
+status` in the fake claude, `models` in the fake agy), tests, `Show-Help`.
+
+**Done when.** Tests show `doctor` reporting a missing agy model and a logged-out account, and
+`auto` refusing to start on an error and starting on a warning. `pwsh -NoProfile -File
+bin/phasekit.ps1 doctor` passes in this repository. The suite is green.
+
+### 1.10 Lint: duplicate task headings and references that do not exist
+
+**Problem.** `Get-PlanOutline` keeps the first `### <id>` heading and ignores later ones
+silently. This plan had `### 1.1 Where it runs` (a chapter) before `### 1.1 What the
+providers' terms say` (the task), so task 1.1 would have received the chapter's text; the audit
+of 2026-11-17 found it by hand. Likewise nothing checks that the functions and files a task cites
+exist.
+
+**Change.** In `Test-PlanLint`:
+- an **error** when the same target id appears in more than one `### <id>` heading;
+- a **warning** for each backticked name that follows the label `Reference:` in a task section,
+  up to the end of that paragraph (the label the port tasks use; configurable with a new key
+  `planReferenceLabel`), that `git grep -F -w` cannot find in `codeDir`, and for each backticked
+  relative path there that does not exist.
+
+**Blast radius.** `Test-PlanLint`, `Get-PhaseKitConfig`, tests, `docs/writing-a-plan.md`.
+
+**Done when.** Tests cover the duplicate heading error and both warnings. The lint of this
+repository's own PLAN.md reports 0 errors, and every warning it reports is either fixed in
+PLAN.md in the same commit or is a reference the plan says a later task creates. The suite is
+green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -346,7 +488,8 @@ locally against pwsh through the gate command, and the CI job is in the workflow
 **Problem.** The commands that read a plan and report on it have no black-box tests.
 
 **Change.** Contract tests for `init`, `lint` (every warning and error class in
-`Test-PlanLint`), `steps`, `status`, `check`, `models`, `version`, `help`, `-DryRun` prompt
+`Test-PlanLint`, the ones of 1.10 included), `steps`, `status`, `check`, `models`, `version`,
+`doctor` (1.9), `help`, `-DryRun` prompt
 output (the exact prompt for a target, notes included), and config defaults and validation
 errors. Add `tools/contract-coverage.py`, which fails when a config key of `Get-PhaseKitConfig`
 appears in no contract test, and run it inside the contract (pwsh) gate.
@@ -369,7 +512,8 @@ only by tests that call the library from inside pwsh.
 - the journal;
 - `verify full|fast` and checkpoints;
 - `review` verdicts PASS, FAIL, TAMPERED and INCONCLUSIVE, with one and with several
-  reviewers;
+  reviewers, and an agy reviewer refused a command and resumed once (1.8);
+- `auto` refusing to start on a `doctor` error (1.9);
 - `fixRounds`;
 - the arbiter: ANSWER, ESCALATE, once per target, and `decisions.md`;
 - `requireCleanTree`;
@@ -650,8 +794,8 @@ keep-awake and `account`. Reference: `Get-LimitSignal`, `Get-LastAttemptTail`,
 `Set-ActiveAccount`, `Copy-SessionToAccount`, `Get-AccountLimitsFile`, `Get-AccountLogin`,
 `Read-AccountLimitRecords`, `Read-AccountLimits`, `Set-AccountLimited`, `Select-FreeAccount`,
 `ConvertTo-AppleScriptLiteral`, `Send-PhaseKitNotice`, `Set-MachineAwake`,
-`Invoke-AgentWithLimitRetry`, and in the CLI `Invoke-Account`. Whatever D1 decided about these
-features applies to the Python version too.
+`Invoke-AgentWithLimitRetry`, and in the CLI `Invoke-Account` and the `doctor` command of 1.9.
+Whatever D1 decided about these features applies to the Python version too.
 
 **Blast radius.** `src/phasekit/limits.py`, `src/phasekit/accounts.py`, the CLI, `ported.txt`
 (`limits`).
@@ -692,7 +836,8 @@ reviewers, fix rounds, the arbiter (prompt, decision parsing, `decisions.md`) an
 Reference: `Test-ReviewWanted`, `Get-FixRounds`, `Get-ReviewPrompt`, `ConvertFrom-ReviewVerdict`,
 `Get-RejectionMessage`, `Get-ArbiterPrompt`, `ConvertFrom-ArbiterDecision`,
 `Add-ArbiterDecision`, and in the CLI `Invoke-Review`, `Invoke-OneReview`, `Invoke-Arbiter`.
-Reviewers and the arbiter stay read-only (invariant 7).
+Reviewers and the arbiter stay read-only (invariant 7), with the agy rule, prompt note and
+single resumption of 1.8.
 
 **Blast radius.** `src/phasekit/review.py`, the CLI, `ported.txt` (`review`).
 
@@ -813,15 +958,38 @@ note pointing to the Python install. The README installs Python first. The pwsh 
 **Done when.** The README top shows only the Python install. Both implementations report their
 version. The suite and the contract are green.
 
+### 4.6 Smaller and simpler: remove dead code from the Python version
+
+**Problem.** The pwsh version grew to about 8,900 lines, and the port copies it faithfully,
+odd corners included (rule 5). Code that nothing reaches still has to be read and maintained.
+
+**Change.** Now that the port is done and the contract pins every behaviour:
+- measure which Python code the full contract suite reaches with coverage.py (a dev tool,
+  https://coverage.readthedocs.io), and list unused code with vulture (a dev tool,
+  https://github.com/jendrikseipp/vulture; `--min-confidence 100` reports only code that is
+  certainly unused, lower values need checking by hand);
+- remove code that is both unreached by the contract and reported unused, and record each
+  removal in `docs/port-notes.md`. Features stay: removing a command or a config key is not
+  this task;
+- turn on ruff's McCabe complexity rule C901 (`lint.mccabe.max-complexity`,
+  https://docs.astral.sh/ruff/rules/complex-structure/) at a threshold the code meets after the
+  cleanup, and split the functions above it.
+
+**Blast radius.** `src/phasekit/`, `pyproject.toml`, `docs/port-notes.md`.
+
+**Done when.** The contract suite is green with `--impl python` with the same number of tests as
+before. ruff (C901 included) and mypy --strict are clean. The report gives line counts and
+coverage before and after.
+
 ## 11. What this will cost, roughly
 
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks, done.
+- **Phases 0–1:** 4 tasks done, and 4 fixes (1.7–1.10), about a day.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
-- **Phase 4:** 3 tasks, 1–2 days.
+- **Phase 4:** 4 tasks, 1–2 days.
 
 The real cost is quota, not money. TabDeclutter finished on 2026-11-17, so this plan no longer
 shares the quota with it.
@@ -861,3 +1029,8 @@ Ticked only when the commit exists.
 - [ ] 4.1 State hand-over between implementations
 - [ ] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
+- [ ] 1.7 Run the test files in parallel
+- [ ] 1.8 Read-only Antigravity runs that a refused command cannot break
+- [ ] 1.9 Check everything a sequence needs before it starts: phasekit doctor
+- [ ] 1.10 Lint: duplicate task headings and references that do not exist
+- [ ] 4.6 Smaller and simpler: remove dead code from the Python version

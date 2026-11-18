@@ -55,6 +55,10 @@
     { "target": "0.3", "tier": "standard" },
     { "target": "1.1", "tier": "standard" },
     { "target": "2.1", "tier": "standard" },
+    { "target": "1.7", "tier": "standard", "note": "fixes run before the contract, so the port copies the fixed version" },
+    { "target": "1.8", "tier": "hard" },
+    { "target": "1.9", "tier": "standard" },
+    { "target": "1.10", "tier": "standard" },
     { "target": "2.2", "tier": "standard", "note": "adds the contract (pwsh) gate" },
     { "target": "2.3", "tier": "standard" },
     { "target": "2.4", "tier": "hard" },
@@ -80,6 +84,7 @@
     { "target": "3.16", "tier": "mechanical" },
     { "target": "4.1", "tier": "hard" },
     { "target": "4.3", "tier": "standard" },
-    { "target": "4.4", "tier": "standard" }
+    { "target": "4.4", "tier": "standard" },
+    { "target": "4.6", "tier": "standard" }
   ]
 }
