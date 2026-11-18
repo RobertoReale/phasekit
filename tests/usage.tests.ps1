@@ -115,9 +115,50 @@ try {
     $lines = @(Format-AccountLines -Readings $r -Accounts $accts -Active 'b' -Limits @{} -Now $now)
     Test-Case 'one line per account' $lines.Count 2
     Test-Case 'the spent one shows its numbers' ($lines[1].text -match '\* b\s+5h 100% \(resets .+\)\s+week 91%') 'True'
-    Test-Case 'one with no warning says so, not 0%' ($lines[0].text -match 'main\s+no warning from Claude') 'True'
+    Test-Case 'one with no reading says so, not 0%' ($lines[0].text -match 'main\s+no reading from Claude') 'True'
     $lines = @(Format-AccountLines -Readings @{} -Accounts $accts -Active 'main' -Limits @{ main = $now.AddHours(3) } -Now $now)
     Test-Case 'an account set aside says until when' ($lines[0].text -match 'set aside until') 'True'
+
+    Write-Host 'both windows, from the shares Claude Code sends with every request'
+    # Recorded on 2026-11-18 (phase-1.11 logs): every rate_limit_event carries unifiedWindows,
+    # both windows with their share, whatever the top-level status says.
+    $allowed = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795040400,"rateLimitType":"five_hour","overageStatus":"allowed","overageResetsAt":1796083200,"isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.88,"resetsAt":1795040400,"status":"allowed"},"seven_day":{"utilization":0.12,"resetsAt":1795604400,"status":"allowed"}}},"uuid":"a57cd9ec-5c81-4745-951a-7fa50f711657","session_id":"a4dd7b85-e4c9-498c-a501-aa588076c535"}'
+    $warned = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1795040400,"rateLimitType":"five_hour","utilization":0.99,"overageStatus":"allowed","overageResetsAt":1796083200,"isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.99,"resetsAt":1795040400,"status":"allowed_warning"},"seven_day":{"utilization":0.13,"resetsAt":1795604400,"status":"allowed"}}},"uuid":"b57cd9ec-5c81-4745-951a-7fa50f711657","session_id":"a4dd7b85-e4c9-498c-a501-aa588076c535"}'
+    $stamp = { param($at) '{"type":"assistant","timestamp":"' + $at + '","message":{"content":[]}}' }
+    Test-Case 'a recorded line names both windows' (@(Get-RateLimitReadings -Line $allowed) | ForEach-Object { "$($_.window)=$($_.util)" }) 'five_hour=0.88 seven_day=0.12'
+    Test-Case 'an old line names its one window' (@(Get-RateLimitReadings -Line (& $rl 'five_hour' 'allowed_warning' 1795040400 0.95)) | ForEach-Object { "$($_.window)=$($_.util)" }) 'five_hour=0.95'
+    Test-Case 'an old allowed line has no share' (@(Get-RateLimitReadings -Line (& $rl 'five_hour' 'allowed' 1795040400 $null))[0].util) ''
+    $cut = $warned.Substring(0, 160)
+    Test-Case 'a truncated line still gives its top-level reading' (@(Get-RateLimitReadings -Line $cut) | ForEach-Object { "$($_.window) $($_.status) $($_.util)" }) 'five_hour allowed_warning 0.99'
+    $other = $allowed.Replace('"rateLimitType":"five_hour"', '"rateLimitType":"seven_day_opus","utilization":0.4')
+    Test-Case 'a top-level window outside unifiedWindows is kept too' (@(Get-RateLimitReadings -Line $other) | ForEach-Object { $_.window }) 'five_hour seven_day seven_day_opus'
+
+    $bothLogs = Join-Path $root 'both'
+    New-Item -ItemType Directory -Path $bothLogs -Force | Out-Null
+    @(
+        '[phasekit] account b'
+        (& $stamp '2026-11-18T21:41:00.000Z')
+        $allowed
+        (& $stamp '2026-11-18T22:10:12.345Z')
+        $warned
+    ) | Set-Content -LiteralPath (Join-Path $bothLogs 'phase-1.11-20261118-214000.log')
+    # A log from before unifiedWindows: one window, and only because it warned (invariant 4).
+    @(
+        '[phasekit] account main'
+        (& $rl 'five_hour' 'allowed' 1795040400 $null)
+        (& $rl 'five_hour' 'allowed_warning' 1795040400 0.95)
+    ) | Set-Content -LiteralPath (Join-Path $bothLogs 'phase-1.10-20261118-180000.log')
+    $at = [datetime]::SpecifyKind([datetime] '2026-11-18T22:15:00', 'Utc').ToLocalTime()
+    $r = Get-AccountReadings -LogDir $bothLogs -Now $at
+    Test-Case 'the five-hour share, newest reading' $r['b']['five_hour'].pct 0.99
+    Test-Case 'the weekly share from the same line' "$($r['b']['seven_day'].pct) $($r['b']['seven_day'].resetsAt)" '0.13 1795604400'
+    Test-Case 'the reading''s time is the line''s' (ConvertFrom-UnixSeconds $r['b']['seven_day'].t).ToString('HH:mm:ss') '22:10:12'
+    Test-Case 'the old log still gives its warning' $r['main']['five_hour'].pct 0.95
+    Test-Case 'and no weekly share it never had' $r['main'].ContainsKey('seven_day') 'False'
+    $lines = @(Format-AccountLines -Readings $r -Accounts $accts -Active 'b' -Limits @{} -Now $at)
+    $read = (ConvertFrom-UnixSeconds $r['b']['seven_day'].t).ToLocalTime().ToString('HH:mm')
+    Test-Case 'the account line shows both windows and when' ($lines[1].text -match ('\* b\s+5h 99% \(resets \d\d:\d\d\)\s+week 13% \(resets \w+ \d\d:\d\d\)\s+read (\w+ )?' + $read)) 'True'
+    Test-Case 'the old account shows its one window' ($lines[0].text -match 'main\s+5h 95%' -and $lines[0].text -notmatch 'week') 'True'
 }
 finally {
     $script:StreamLogPath = $null

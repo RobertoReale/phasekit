@@ -179,3 +179,34 @@ newest comes last.
   prompt file under a gitignored `logDir`; and a later `phasekit reply` to a conversation whose
   prompt file is gone cannot read it again (the conversation already holds its text, so this
   only matters if it never read it).
+
+## 1.12 Both allowance windows, from every reading
+
+- **What Claude Code sends.** Every `rate_limit_event` in this repository's logs since
+  2026-11-18 carries `rate_limit_info.unifiedWindows`: `five_hour` and `seven_day`, each with
+  `utilization`, `resetsAt` and `status`, at any share (6% was seen). The top-level fields
+  name one window (`rateLimitType`) and carry a `utilization` only in a warning. In the
+  repo's logs: 136 "allowed" lines, 13 "allowed_warning", 2 "rejected". `Get-RateLimitReadings`
+  reads every window `unifiedWindows` names, plus the top-level window when it is not among
+  them; a "rejected" status is 100%. A log from before `unifiedWindows` reads as it did
+  (invariant 4: nothing on disk changed).
+- **A line that is not JSON** (cut short while it was written) falls back to the old
+  patterns, the first `rateLimitType`, `status`, `resetsAt` and `utilization`, so a truncated
+  newest line still gives what it gave before.
+- **When a reading was made** is the latest `"timestamp"` above it in the log, or the log's
+  last write when there is none; `Format-AccountLines` shows it as `read HH:mm` (with the day
+  when it is not today). Within one window the highest share wins, and on a tie the later one.
+- **The size floor is 5%, not 50%.** It was a half while shares came only in warnings. Claude
+  rounds a share to two decimals, so under 5% the rounding error alone is over a tenth of the
+  size; such a reading is not used to size a window. It still says how full the window is:
+  with no size from this week, the week shows the bare share (`week 3% used`), not "week not
+  measured yet". With a size, `used` is the latest share plus what was spent strictly after it
+  (the size already counted spend up to and at the reading, so a request at that second is no
+  longer counted twice).
+- **The usage cache key is `v3`**, so entries cached with only the warnings are read again;
+  the first dashboard after the change re-reads every log.
+- **Noticed, not changed:** the allowance model counts the spend of every account inside each
+  window, while the accounts have different weekly resets (main 1794999600, b 1795604400 in
+  these logs). With a reading on every request this shows more than it did; per-account
+  windows are a task of their own. Spend from other repositories on the same account (e.g.
+  TabDeclutter) is not in these logs, which is why a measured size is smaller than the quota.

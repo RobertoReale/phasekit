@@ -94,6 +94,43 @@ Test-Case 'a passed weekly reset moves on by a week' ($later.seven_day.resetsAt 
 Test-Case 'a fresh week is empty' $later.seven_day.used 0
 
 Write-Host ''
+Write-Host 'measuring the windows from the shares sent with every request'
+
+# Claude Code reports both windows with every request, at any share (2026-11-18: as low
+# as 6%). Same spend, 1 USD every 10 minutes. The five-hour window that opened at t0 read
+# 10% after 2 USD and 30% after 6: its last reading measures it, 20. The week read 20%
+# after 12 USD: 60, although it never came near a warning.
+$low = @(
+    [pscustomobject]@{ t = $t0 + 1 * 600; type = 'five_hour'; status = 'allowed'; resetsAt = $t0 + 5 * $h; util = 0.1 },
+    [pscustomobject]@{ t = $t0 + 1 * 600; type = 'seven_day'; status = 'allowed'; resetsAt = $t0 + 72 * $h; util = 0.03 },
+    [pscustomobject]@{ t = $t0 + 5 * 600; type = 'five_hour'; status = 'allowed'; resetsAt = $t0 + 5 * $h; util = 0.3 },
+    [pscustomobject]@{ t = $t0 + 11 * 600; type = 'seven_day'; status = 'allowed'; resetsAt = $t0 + 72 * $h; util = 0.2 }
+)
+$model = Get-AllowanceModel -History (New-SpendIndex -Requests $reqs -Limits $low) -Now ($t0 + 11 * 600 + 1)
+Test-Case 'a five-hour size from a share far below a warning' ([Math]::Round($model.five_hour.size, 1)) 20
+Test-Case 'a weekly size from a share far below a warning' ([Math]::Round($model.seven_day.size, 1)) 60
+Test-Case 'the week is as full as its latest reading' ([Math]::Round($model.seven_day.used, 3)) 0.2
+Test-Case 'and the model keeps that reading' $model.seven_day.reading 0.2
+
+# A week that has read only 3% so far: rounded to two decimals, too coarse to size the
+# window, but it is still how full the week is.
+$early = @($low | Where-Object { $_.type -ne 'seven_day' -or $_.util -lt 0.1 })
+$model = Get-AllowanceModel -History (New-SpendIndex -Requests $reqs -Limits $early) -Now ($t0 + 11 * 600 + 1)
+Test-Case 'a share under the floor sizes nothing' ($null -eq $model.seven_day.size) 'True'
+Test-Case 'but the week shows the share Claude gave' $model.seven_day.used 0.03
+$fcLow = [pscustomobject]@{
+    samples   = 1
+    allowance = $model
+    quick     = [pscustomobject]@{ finish = (ConvertFrom-UnixSeconds ($t0 + 10 * $h)); waits = 0; workMinutes = 300 }
+    typical   = [pscustomobject]@{ finish = (ConvertFrom-UnixSeconds ($t0 + 20 * $h)); waits = 0; workMinutes = 600 }
+    slow      = [pscustomobject]@{ finish = (ConvertFrom-UnixSeconds ($t0 + 40 * $h)); waits = 0; workMinutes = 900 }
+}
+$allowanceLine = (Format-ForecastLines -Forecast $fcLow)[1].text
+Test-Case 'the allowance line shows the measured week' ($allowanceLine -match 'week 3% used, resets ') 'True'
+Test-Case 'and not "week not measured yet"' ($allowanceLine -match 'week not measured') 'False'
+Test-Case 'the summary carries it too' (ConvertTo-ForecastSummary -Forecast $fcLow).sevenDay.used 0.03
+
+Write-Host ''
 Write-Host 'reading a log'
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-forecast-test-' + [guid]::NewGuid().ToString('N'))
@@ -119,6 +156,26 @@ try {
     Test-Case 'the open session is left for the caller' $u.openWeight 20
     Test-Case 'a night of waiting is not activity' ([Math]::Round($u.active, 2)) 6
     Test-Case 'the rate-limit event is read' @($u.limits)[0].util 0.8
+    Test-Case 'an old event names one window' @($u.limits).Count 1
+
+    # A line recorded in this repository's own log on 2026-11-18 (phase-1.11), verbatim:
+    # both windows, under a top level that names only the five-hour one.
+    $recorded = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795040400,"rateLimitType":"five_hour","overageStatus":"allowed","overageResetsAt":1796083200,"isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.88,"resetsAt":1795040400,"status":"allowed"},"seven_day":{"utilization":0.12,"resetsAt":1795604400,"status":"allowed"}}},"uuid":"a57cd9ec-5c81-4745-951a-7fa50f711657","session_id":"a4dd7b85-e4c9-498c-a501-aa588076c535"}'
+    $newLog = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-forecast-unified-' + [guid]::NewGuid().ToString('N') + '.log')
+    try {
+        @(
+            '{"type":"user","timestamp":"2026-11-18T21:41:00.000Z"}'
+            $recorded
+        ) | Set-Content -LiteralPath $newLog -Encoding utf8
+        $nu = Read-LogUsage -LogPath $newLog
+        $five = @($nu.limits | Where-Object { $_.type -eq 'five_hour' })
+        $week = @($nu.limits | Where-Object { $_.type -eq 'seven_day' })
+        Test-Case 'a unified event gives one reading per window' @($nu.limits).Count 2
+        Test-Case 'the five-hour share' "$($five[0].util) $($five[0].resetsAt)" '0.88 1795040400'
+        Test-Case 'the weekly share, with its own reset' "$($week[0].util) $($week[0].resetsAt)" '0.12 1795604400'
+        Test-Case 'both dated by the line above' ($week[0].t - (ConvertTo-UnixSeconds ([datetime]::Parse('2026-11-18T21:41:00Z').ToUniversalTime()))) 0
+    }
+    finally { Remove-Item -LiteralPath $newLog -Force -ErrorAction SilentlyContinue }
 
     $hist = Get-UsageHistory -LogDir $dir
     Test-Case 'the open session is priced at the measured rate' ([Math]::Round($hist.targets['T.1'].usd, 2)) 6
