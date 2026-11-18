@@ -1120,7 +1120,7 @@ Ticked only when the commit exists.
 - [ ] 4.1 State hand-over between implementations
 - [ ] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
-- [ ] 1.7 Run the test files in parallel
+- [x] 1.7 Run the test files in parallel
 - [ ] 1.8 Read-only Antigravity runs that a refused command cannot break
 - [ ] 1.9 Check everything a sequence needs before it starts: phasekit doctor
 - [ ] 1.10 Lint: duplicate task headings and references that do not exist

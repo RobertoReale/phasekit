@@ -1,45 +1,13 @@
 <#
     Choosing the model: tiers and autoTier, the per-CLI prompt notes, several reviewers,
     limitFallback, and Antigravity's usage in `phasekit spend`. Unit cases first, then
-    `phasekit auto` end to end against the fake claude and the fake agy.
+    `phasekit auto` end to end against the fake claude and the fake agy: a tier picked
+    automatically, and two reviewers. The limit and account scenarios are in
+    models-fallback, models-accounts and models-login.tests.ps1, so the files run in parallel.
 
         pwsh -NoProfile -File tests/models.tests.ps1
 #>
-$ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
-. (Join-Path $PSScriptRoot 'use-fakes.ps1')   # $fakeClaude, $fakeAgy: PK_FAKES picks the pwsh or the Python fakes
-
-$fails = 0
-function Test-Case($name, $got, $expected) {
-    $ok = "$got" -eq "$expected"
-    if (-not $ok) { $script:fails++ }
-    $mark = if ($ok) { 'ok  ' } else { 'FAIL' }
-    $colour = if ($ok) { 'Green' } else { 'Red' }
-    Write-Host ("  {0}  {1,-62} -> {2,-8} (expected {3})" -f $mark, $name, $got, $expected) -ForegroundColor $colour
-}
-
-$root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-models-test-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root -Force | Out-Null
-$phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
-$sep = [IO.Path]::PathSeparator
-$savedPath = $env:PATH
-$env:PATH = $fakeAgy + $sep + $fakeClaude + $sep + $env:PATH
-
-$hardSection = "### A.1 - Reconcile the tracker`n`n**Problem.** A race condition between restore and discard breaks an invariant and loses data.`n`n**Done when.** the test passes."
-$mechSection = "### A.1 - Refresh the README`n`n**Problem.** The README documentation and the screenshots are out of date.`n`n**Done when.** the README shows the new commands."
-$plainSection = "### A.1 - Add a setting`n`n**Problem.** Users want to choose the interval.`n`n**Done when.** the setting is stored and read."
-
-function New-Config([string] $Section, [hashtable] $Settings) {
-    $dir = Join-Path $root ([guid]::NewGuid().ToString('N').Substring(0, 8))
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $dir 'PLAN.md') -Value ("# Plan`n`n## 1. PHASE A - Only`n`n$Section`n`n## 2. Ledger`n`n- [ ] A.1 the task`n")
-    Set-Content -LiteralPath (Join-Path $dir 'PROMPTS.md') -Value "## task`n"
-    $cfg = [ordered]@{ plan = 'PLAN.md'; prompts = 'PROMPTS.md'; logDir = 'logs'; model = 'opus'; effort = 'medium'; gates = @(); autoSequence = @('A.1') }
-    foreach ($k in $Settings.Keys) { $cfg[$k] = $Settings[$k] }
-    $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'phasekit.json')
-    return (Get-PhaseKitConfig -Path (Join-Path $dir 'phasekit.json'))
-}
-function Get-Pick($c) { $p = Resolve-TargetModel -Config $c -Item @(Get-AutoSequence -Config $c)[0]; return "$($p.model)/$($p.effort)" }
+. (Join-Path $PSScriptRoot 'models.setup.ps1')
 
 try {
     Write-Host 'reading a task''s tier from the plan'
@@ -115,126 +83,12 @@ try {
 
     Write-Host 'the loop, end to end'
 
-    function New-Project([string] $Name, [hashtable] $Settings, [string] $Section = $plainSection, [switch] $Good) {
-        $repo = Join-Path $root $Name
-        New-Item -ItemType Directory -Path $repo -Force | Out-Null
-        git -C $repo init -q -b main 2>$null
-        git -C $repo config user.email 'test@example.invalid'; git -C $repo config user.name 'test'
-        Set-Content -LiteralPath (Join-Path $repo 'PLAN.md') -Value ("# Plan`n`n## 1. PHASE A - Only`n`n$Section`n`n## 2. Ledger`n`n- [ ] A.1 the only task`n")
-        Set-Content -LiteralPath (Join-Path $repo 'PROMPTS.md') -Value "# Prompts`n`n## task`n`nDo {{TASK}}.`n"
-        Set-Content -LiteralPath (Join-Path $repo '.gitignore') -Value "logs/`nfake/`nhome/`n"
-        Set-Content -LiteralPath (Join-Path $repo 'CLAUDE.md') -Value '# Project rules'
-        if ($Good) { Set-Content -LiteralPath (Join-Path $repo 'good.txt') -Value 'good' }
-        $cfg = [ordered]@{
-            plan = 'PLAN.md'; prompts = 'PROMPTS.md'; logDir = 'logs'; model = 'sonnet'; effort = 'medium'
-            notify = $false; lessons = $false; handoff = $false
-            gates = @(@{ name = 'good'; cwd = '.'; run = 'if (Test-Path good.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }' })
-            autoSequence = @('A.1')
-        }
-        foreach ($k in $Settings.Keys) { $cfg[$k] = $Settings[$k] }
-        $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $repo 'phasekit.json')
-        git -C $repo add -A 2>$null; git -C $repo commit -q -m 'start' 2>$null
-        $fake = Join-Path $repo 'fake'
-        New-Item -ItemType Directory -Path $fake -Force | Out-Null
-        return [pscustomobject]@{ repo = $repo; fake = $fake }
-    }
-    function Invoke-Sequence($P, [hashtable] $Env) {
-        # The accounts are the test's own (none, unless it makes some), never the machine's.
-        $vars = @{ PK_FAKE_DIR = $P.fake; PK_REVIEWS = ''; PK_AGY_REVIEWS = ''; PK_FIX_AT = ''; PK_AGY_LIMIT = ''; PK_CLAUDE_LIMIT = ''
-                   PK_CLAUDE_LIMIT_ACCOUNTS = ''; PK_CLAUDE_AUTH_ACCOUNTS = ''; PK_CLAUDE_LIMIT_KINDS = ''; PHASEKIT_HOME = (Join-Path $P.repo 'home')
-                   PHASEKIT_CLAUDE_HOME = (Join-Path $P.repo 'home' 'accounts'); CLAUDE_CONFIG_DIR = '' }
-        foreach ($k in $Env.Keys) { $vars[$k] = $Env[$k] }
-        $saved = @{}
-        foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
-        try { $out = & pwsh -NoProfile -File $phasekit auto -Config (Join-Path $P.repo 'phasekit.json') 2>&1; $code = $LASTEXITCODE }
-        finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
-        $read = { param($f) $p = Join-Path $P.fake $f; if (Test-Path $p) { Get-Content -LiteralPath $p -Raw } else { '' } }
-        $journal = Join-Path $P.repo 'logs' 'auto-progress.log'
-        return [pscustomobject]@{
-            code = $code; out = ($out -join "`n")
-            calls = @((& $read 'calls.txt') -split "`r?`n" | Where-Object { $_ })
-            prompts = (& $read 'prompts.txt')
-            merged = [bool] (git -C $P.repo log main --oneline | Select-String 'Merge branch')
-            journal = $(if (Test-Path $journal) { Get-Content -LiteralPath $journal -Raw } else { '' })
-            accounts = @((& $read 'accounts.txt') -split "`r?`n" | Where-Object { $_ })
-            limits = $(if (Test-Path (Join-Path $P.repo 'home' 'account-limits.json')) { Get-Content -LiteralPath (Join-Path $P.repo 'home' 'account-limits.json') -Raw } else { '' })
-        }
-    }
-    function Add-Accounts($P) {
-        # Two signed-in Claude accounts on the test's "machine": main and b.
-        foreach ($n in @('.claude', '.claude-b')) {
-            $d = Join-Path $P.repo 'home' 'accounts' $n
-            New-Item -ItemType Directory -Path $d -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $d '.credentials.json') -Value '{}'
-        }
-    }
-
     # 1. autoTier sends a mechanical task to the mechanical tier's model, and says why.
     $p = New-Project 'tier' @{ autoTier = $true; tiers = @{ mechanical = 'agy:gemini-flash-fake' } } -Section $mechSection -Good
     $r = Invoke-Sequence $p @{}
     Test-Case 'a mechanical task runs on the mechanical tier' "$($r.code)|$($r.merged)|$($r.calls -join ';')" '0|True|agy-run gemini-flash-fake '
     Test-Case 'the journal says which model and why' ($r.journal -match 'agy:gemini-flash-fake \(mechanical \(auto: mentions') 'True'
     Test-Case 'agy was pointed at CLAUDE.md' ($r.prompts -match 'PROJECT INSTRUCTIONS') 'True'
-
-    # 2. Claude's allowance is spent: the target goes on, on the fallback, and lands.
-    $p = New-Project 'fallback' @{ limitFallback = @('agy:claude-opus-fake') } -Good
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_LIMIT = '1' }
-    Test-Case 'a spent allowance hands over instead of waiting' "$($r.code)|$($r.merged)" '0|True'
-    Test-Case 'claude first, then the fallback, fresh' ($r.calls -join ';') 'run sonnet medium;agy-fresh claude-opus-fake '
-    Test-Case 'the new session is told why it takes over' ($r.prompts -match 'allowance ran out') 'True'
-    Test-Case 'the journal says so' ($r.journal -match 'handing over to agy:claude-opus-fake') 'True'
-
-    # 2b. switchAccounts: the other Claude account first, in the same conversation.
-    $p = New-Project 'switch' @{ switchAccounts = $true; limitFallback = @('agy:claude-opus-fake') } -Good
-    Add-Accounts $p
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_LIMIT_ACCOUNTS = '.claude' }
-    Test-Case 'a spent account hands over to the other one' "$($r.code)|$($r.merged)" '0|True'
-    Test-Case 'same model, same conversation, no fallback' ($r.calls -join ';') 'run sonnet medium;resume sonnet medium'
-    Test-Case 'main first, then b' ($r.accounts -join ',') '.claude,.claude-b'
-    Test-Case 'the spent account is written down' ($r.limits -match '"main"') 'True'
-    Test-Case 'and the run says why' ($r.out -match 'Carrying on now under account b') 'True'
-    $logText = (Get-ChildItem -Path (Join-Path $p.repo 'logs') -Filter 'phase-*.log' | Get-Content -Raw) -join "`n"
-    Test-Case 'each attempt names its account in the log' (($logText -match '\[phasekit\] account main') -and ($logText -match '\[phasekit\] account b')) 'True'
-
-    # 2c. Every account spent: then, and only then, limitFallback.
-    $p = New-Project 'switch-all' @{ switchAccounts = $true; limitFallback = @('agy:claude-opus-fake') } -Good
-    Add-Accounts $p
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_LIMIT_ACCOUNTS = '.claude,.claude-b' }
-    Test-Case 'all accounts spent: on to the fallback' "$($r.code)|$($r.merged)" '0|True'
-    Test-Case 'each account once, then agy' ($r.calls -join ';') 'run sonnet medium;resume sonnet medium;agy-fresh claude-opus-fake '
-    Test-Case 'both are written down' (($r.limits -match '"main"') -and ($r.limits -match '"b"')) 'True'
-
-    # 2d. switchAccounts off: two accounts, but straight to the fallback, as before.
-    $p = New-Project 'no-switch' @{ limitFallback = @('agy:claude-opus-fake') } -Good
-    Add-Accounts $p
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_LIMIT_ACCOUNTS = '.claude' }
-    Test-Case 'without switchAccounts the accounts are left alone' ($r.calls -join ';') 'run sonnet medium;agy-fresh claude-opus-fake '
-
-    # 2e. What happened on 2026-11-16: one account spent, the other's login expired. The
-    #     expired login is said as such, written down, and the fallback carries on.
-    $p = New-Project 'expired-login' @{ switchAccounts = $true; limitFallback = @('agy:claude-opus-fake') } -Good
-    Add-Accounts $p
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_LIMIT_ACCOUNTS = '.claude'; PK_CLAUDE_AUTH_ACCOUNTS = '.claude-b' }
-    Test-Case 'a spent account, then an expired login: the fallback' "$($r.code)|$($r.merged)" '0|True'
-    Test-Case 'one try per account, then agy' ($r.calls -join ';') 'run sonnet medium;resume sonnet medium;agy-fresh claude-opus-fake '
-    Test-Case 'the expired login is named, not called a limit' ($r.out -match 'login has expired') 'True'
-    Test-Case 'and kept away from the next switch' ($r.limits -match '"b"') 'True'
-
-    # 2f. An expired login with nowhere to go stops at once, saying how to log in - no
-    #     retries, no wait for a reset that would not help.
-    $p = New-Project 'login-only' @{} -Good
-    Add-Accounts $p
-    $r = Invoke-Sequence $p @{ PK_CLAUDE_AUTH_ACCOUNTS = '.claude' }
-    Test-Case 'an expired login alone stops the run' ($r.calls -join ';') 'run sonnet medium'
-    Test-Case 'and says how to log in' ($r.out -match '/login') 'True'
-
-    # 2g. What happened on 2026-11-17: the limit met in a fix round, not in the first run.
-    #     The round goes on, on the fallback, told what it was fixing; the target lands.
-    $p = New-Project 'fallback-in-round' @{ review = $true; fixRounds = @('same'); limitFallback = @('agy:claude-opus-fake') } -Good
-    $r = Invoke-Sequence $p @{ PK_REVIEWS = 'FAIL,PASS'; PK_CLAUDE_LIMIT_KINDS = 'resume' }
-    Test-Case 'a fix round that meets a limit falls back too' "$($r.code)|$($r.merged)" '0|True'
-    Test-Case 'run, review, the round, the fallback, review' ($r.calls -join ';') 'run sonnet medium;review opus high;resume sonnet medium;agy-fresh claude-opus-fake ;review opus high'
-    Test-Case 'the fallback was told what it was fixing' ($r.prompts -match '(?s)=== agy-fresh.*It had just been told this.*the work is wrong') 'True'
 
     # 3. Two reviewers of different families: one passes, one rejects - rejected; fixed;
     #    both pass - merged.
