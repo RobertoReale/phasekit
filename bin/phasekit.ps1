@@ -1019,7 +1019,10 @@ function Invoke-Auto {
                         (($sequence | ForEach-Object { $_.target }) -join ', '))
 
     function Stop-Auto {
-        param([string] $Target, [string] $Why, [string] $Next, $Detail)
+        # -KeepRunnerMark: a stop the watchdog is meant to undo. The mark left behind reads
+        # as a runner that died, which is the one thing the watchdog restarts, and no
+        # notice goes out, since nobody has anything to do.
+        param([string] $Target, [string] $Why, [string] $Next, $Detail, [switch] $KeepRunnerMark)
 
         # The last lines of whatever failed, in the file itself. The terminal that printed
         # them belongs to a detached process nobody is watching, and telling a reader to go
@@ -1046,14 +1049,14 @@ What to do: $Next
         # A stop is the runner speaking; it is about to exit on purpose. Leaving the mark
         # behind would report a deliberate stop as a killed process, and an alarm that
         # cries wolf on every ordinary stop is one nobody reads.
-        Clear-RunnerMark -Config $cfg
+        if (-not $KeepRunnerMark) { Clear-RunnerMark -Config $cfg }
         Write-Host ''
         Write-Host "STOPPED at $Target" -ForegroundColor Red
         Write-Host "  $Why" -ForegroundColor Red
         Write-Host "  $Next" -ForegroundColor Cyan
         Write-Host "  Written to: $stopFile"
 
-        if ($cfg.notify) {
+        if ($cfg.notify -and -not $KeepRunnerMark) {
             Send-PhaseKitNotice -Kind 'attention' -Title "phasekit stopped at $Target" -Message "$Why`n`n$Next"
         }
     }
@@ -1308,7 +1311,9 @@ What to do: $Next
         # the way it happens - used to travel straight out of here and end the process.
         # That leaves a runner mark with no stop note, which reads as a killed runner, so
         # the watchdog restarts it into the very same refusal. Stopping on purpose says
-        # what happened once and leaves it said.
+        # what happened once and leaves it said. An exception after the agent was launched
+        # is not a refusal to start, and says so (Get-RunFailureStop).
+        $script:AgentLaunched = $false
         try {
             $res = Invoke-RunWithFallback -RunMode $mode
             $exit = $res.exit
@@ -1320,9 +1325,11 @@ What to do: $Next
             }
         }
         catch {
-            Stop-Auto -Target $target -Why "$target could not start: $($_.Exception.Message)" `
-                -Next ("Read what it names above - a tree left dirty by the target before this one is the`n" +
-                       "  usual cause, and the fix is to finish or discard that work, not to rerun this target.")
+            $failure = $_.Exception.Message
+            # Only asked after a launch: a precondition's refusal says nothing about the console.
+            $native = if ($script:AgentLaunched) { Test-NativeCommand } else { $true }
+            $stop = Get-RunFailureStop -Target $target -Message $failure -AgentLaunched ([bool] $script:AgentLaunched) -NativeWorks $native
+            Stop-Auto -Target $target -Why $stop.why -Next $stop.next -KeepRunnerMark:$stop.keepMark
             return 1
         }
         finally { $script:AllowLimitFallback = $false }

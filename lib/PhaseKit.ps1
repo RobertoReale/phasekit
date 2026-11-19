@@ -2627,7 +2627,14 @@ function Invoke-Agent {
 
     $script:LastAgentStalled = $false
     $script:StreamLogPath = $LogPath
-    $guard = Start-StallGuard -LogPath $LogPath -Minutes $script:StallMinutes
+    # From here an exception is the run failing, not a precondition refusing it: Invoke-Auto
+    # reads this to tell "could not start" from "stopped mid-run".
+    $script:AgentLaunched = $true
+    # The agent is whatever the runner starts from this moment on. PowerShell's call operator
+    # does not hand back the PID of the native command it starts, so the guard is given the
+    # moment instead, and finds the agent among the runner's children by it.
+    $launchedAt = Get-Date
+    $guard = Start-StallGuard -LogPath $LogPath -Minutes $script:StallMinutes -Since $launchedAt
     try {
         $exe = $cmd.exe
         $runArgs = @($cmd.args)
@@ -2672,18 +2679,29 @@ function Start-StallGuard {
         log's last line is Antigravity saying it is idle and waiting on background tasks,
         a fifth of the time is enough: that state does not end by itself.
 
+        What it stops is the agent and nothing else (Select-AgentProcess): the runner's
+        children started at or after -Since, the moment Invoke-Agent launched the CLI. Not
+        the runner, not the guard (a thread of the runner, not a process), and not the
+        runner's console host: a runner started with -Detach is the first process of its
+        own hidden console, so on Windows its conhost.exe is a child of the runner too.
+        Stopping that one (measured 2026-11-19, during 2.4) left the runner unable to start
+        any native command again.
+
         Returns a handle for Stop-StallGuard, or $null when the guard is off.
     #>
     param(
         [Parameter(Mandatory)] [string] $LogPath,
-        [double] $Minutes
+        [double] $Minutes,
+        [datetime] $Since = (Get-Date),
+        [int] $RunnerPid = $PID
     )
     if (-not ($Minutes -gt 0)) { return $null }
 
-    $state = [hashtable]::Synchronized(@{ stop = $false; stalled = $false })
-    $job = Start-ThreadJob -ArgumentList $PID, $LogPath, $Minutes, $state, ${function:Stop-ProcessTree}.ToString(), $script:AgyIdlePattern -ScriptBlock {
-        param($runnerPid, $log, $minutes, $state, $killDef, $idlePattern)
+    $state = [hashtable]::Synchronized(@{ stop = $false; stalled = $false; stopped = @() })
+    $job = Start-ThreadJob -ArgumentList $RunnerPid, $LogPath, $Minutes, $state, ${function:Stop-ProcessTree}.ToString(), $script:AgyIdlePattern, $Since, ${function:Select-AgentProcess}.ToString() -ScriptBlock {
+        param($runnerPid, $log, $minutes, $state, $killDef, $idlePattern, $since, $selectDef)
         ${function:Stop-ProcessTree} = $killDef
+        ${function:Select-AgentProcess} = $selectDef
         $started = Get-Date
         $poll = [Math]::Max(0.5, [Math]::Min(15, $minutes * 60 / 6))
         while (-not $state.stop) {
@@ -2699,13 +2717,103 @@ function Start-StallGuard {
             }
             if (((Get-Date) - $last).TotalMinutes -lt $limit) { continue }
             $state.stalled = $true
-            foreach ($child in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Parent -and $_.Parent.Id -eq $runnerPid })) {
-                Stop-ProcessTree -Id $child.Id
-            }
+            # Chosen before the first stop: what stopping starts (taskkill.exe is a child
+            # of the runner too) is not the agent.
+            $agent = @(Select-AgentProcess -RunnerPid $runnerPid -Since $since)
+            $state.stopped = $agent
+            foreach ($id in $agent) { Stop-ProcessTree -Id $id }
             break
         }
     }
     return [pscustomobject]@{ job = $job; state = $state }
+}
+
+function Select-AgentProcess {
+    <#
+        The PIDs of the agent a stall guard was started for: the runner's direct children
+        that started at or after -Since. Never the runner itself, and never a console host
+        (conhost.exe, OpenConsole.exe), whenever it started: without its console the runner
+        cannot start another native command. Children that were already there - the
+        console host, the process keeping the machine awake - are not the agent either.
+
+        -Processes takes rows of Id, ParentId, Name and StartTime directly, for tests.
+    #>
+    param(
+        [Parameter(Mandatory)] [int] $RunnerPid,
+        [Parameter(Mandatory)] [datetime] $Since,
+        [object[]] $Processes
+    )
+    if (-not $PSBoundParameters.ContainsKey('Processes')) {
+        $Processes = foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Parent -and $_.Parent.Id -eq $RunnerPid })) {
+            $start = $null
+            try { $start = $p.StartTime } catch { }
+            [pscustomobject]@{ Id = $p.Id; ParentId = $RunnerPid; Name = $p.ProcessName; StartTime = $start }
+        }
+    }
+    $hosts = @('conhost', 'openconsole')
+    $found = foreach ($p in @($Processes)) {
+        if (-not $p) { continue }
+        if ([int] $p.ParentId -ne $RunnerPid -or [int] $p.Id -eq $RunnerPid) { continue }
+        $name = ([string] $p.Name).ToLowerInvariant()
+        if ($name.EndsWith('.exe')) { $name = $name.Substring(0, $name.Length - 4) }
+        if ($hosts -contains $name) { continue }
+        if ($null -eq $p.StartTime -or [datetime] $p.StartTime -lt $Since) { continue }
+        [int] $p.Id
+    }
+    return @($found)
+}
+
+function Test-NativeCommand {
+    <#
+        Can this process still start a native command? A runner whose console host is gone
+        cannot: every start fails with "No process is on the other end of the pipe" (0xE9)
+        when it throws, or exits -1073741502 when its output is redirected. Nothing short
+        of a new process has a console again.
+    #>
+    try {
+        $null = & git --version
+        return ($LASTEXITCODE -eq 0)
+    }
+    catch { return $false }
+}
+
+function Get-RunFailureStop {
+    <#
+        What the stop note says when the run of a target throws. Before the agent was
+        launched it is a precondition refusing to start - a tree left dirty by the target
+        before is the usual one. After, it is the run failing mid-way: the note names the
+        exception, without dirty-tree advice that has nothing to do with it. And when the
+        runner can no longer start native commands, a fresh runner is the cure: the stop
+        keeps the runner mark, so the watchdog restarts it.
+    #>
+    param(
+        [Parameter(Mandatory)] [string] $Target,
+        [string] $Message,
+        [bool] $AgentLaunched,
+        [bool] $NativeWorks = $true
+    )
+    if (-not $AgentLaunched) {
+        return [pscustomobject]@{
+            why = "$Target could not start: $Message"
+            next = ("Read what it names above - a tree left dirty by the target before this one is the`n" +
+                    "  usual cause, and the fix is to finish or discard that work, not to rerun this target.")
+            keepMark = $false
+        }
+    }
+    if (-not $NativeWorks) {
+        return [pscustomobject]@{
+            why = "$Target stopped mid-run: this runner can no longer start native commands ($Message)"
+            next = ("Nothing to do: the watchdog restarts the runner, and a fresh runner has a fresh console.`n" +
+                    "  Nothing of $Target is lost: its branch and its conversation are kept. Without a watchdog:  phasekit resume")
+            keepMark = $true
+        }
+    }
+    return [pscustomobject]@{
+        why = "$Target stopped mid-run on an error: $Message"
+        next = ("Nothing of $Target is lost: its branch and its conversation are kept. Once the cause of the`n" +
+                "  error is gone,  phasekit resume  carries on the same conversation.")
+        keepMark = $false
+    }
 }
 
 function Stop-StallGuard {
@@ -4187,10 +4295,27 @@ function Stop-ProcessTree {
     param([Parameter(Mandatory)] [int] $Id)
 
     if ($IsWindows) {
-        & taskkill.exe /PID $Id /T /F 2>&1 | Out-Null
-        return
+        # taskkill is a native command, and a process that has lost its console cannot
+        # start one: then the walk below, which needs none, does the job. 128 is "not
+        # found", which leaves nothing to do either.
+        $ran = $false
+        try {
+            & taskkill.exe /PID $Id /T /F 2>&1 | Out-Null
+            $ran = $LASTEXITCODE -in @(0, 128)
+        }
+        catch { }
+        if ($ran) { return }
     }
+    $self = Get-Process -Id $Id -ErrorAction SilentlyContinue
+    if (-not $self) { return }
+    $born = $null
+    try { $born = $self.StartTime } catch { }
     foreach ($child in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Parent -and $_.Parent.Id -eq $Id })) {
+        # A child older than its parent names a parent id that has since been reused:
+        # it belongs to somebody else.
+        $childBorn = $null
+        try { $childBorn = $child.StartTime } catch { }
+        if ($born -and $childBorn -and $childBorn -lt $born) { continue }
         Stop-ProcessTree -Id $child.Id
     }
     Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue

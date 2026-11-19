@@ -536,6 +536,18 @@ when a plain resume would have carried on.
 **Done when.** The new tests are green, and the suite is green. In the port, the same is held
 by the resilience contract (2.6).
 
+**As done (2026-11-19).** PowerShell's call operator does not hand back the PID of the native
+command it starts, so the guard is given the moment of the launch instead (`-Since`), and
+`Select-AgentProcess` takes the runner's direct children started at or after it, console
+hosts excepted. The other `Stop-ProcessTree` callers needed no exclusion: `pause` stops the
+runner's whole tree on purpose, from another process, and the orphan cleanup only takes
+shells and tools whose parent is gone. `Stop-ProcessTree` falls back to a walk that needs no
+native command when `taskkill` cannot start, and that walk skips a child older than its
+parent (a reused parent id). The test's fake agent finds the runner through the runner mark
+in its temporary repository, acts only once that process's command line names the
+repository, and runs every git command as `git -C` on it: an earlier draft that walked up
+from itself and inherited the suite's working directory committed into this repository.
+
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
 **Why this phase exists:** to make the port checkable. Today's tests dot-source the pwsh library
@@ -1201,6 +1213,6 @@ Ticked only when the commit exists.
 - [x] 1.10 Lint: duplicate task headings and references that do not exist
 - [x] 1.11 Long prompts, and one failed reviewer does not erase the others
 - [x] 1.12 Read both allowance windows from every reading
-- [ ] 1.13 The stall guard stops the agent, not the runner's own console
+- [x] 1.13 The stall guard stops the agent, not the runner's own console
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed
