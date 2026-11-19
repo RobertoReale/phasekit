@@ -371,3 +371,56 @@ newest comes last.
     - Effect: the INCONCLUSIVE findings read `opus: ; sonnet:`, because each reviewer's
       findings are empty.
     - Pinned by `test_review.py::test_no_verdict_from_any_reviewer_is_inconclusive`.
+
+## 2.5 Contract: limits, accounts, models
+
+- **Three files, one per surface:**
+  - test_limits.py: `phasekit account` listing and switching, a usage-limit wait,
+    `switchAccounts`, an expired login, and `limitFallback` with its handover prompt.
+  - test_models.py: `tiers`, `autoTier` and the entry's own `model`, `tier` and `effort`, the
+    model settings refused before a run, and the agy backend (invariants 6 and 7).
+  - test_forecast.py: `phasekit spend` and `phasekit forecast`, with the `-Json` shape.
+
+  No product file and no fake changed.
+- **Deviation: no environment variable shortens a usage-limit wait.** The task assumed one. The
+  pwsh runner waits until the announced reset (plus a 2-minute margin, refused beyond twelve
+  hours) or `usageLimit.waitMinutes`, a whole number of minutes. It looks every 60 s for a change
+  of account, which ends the wait. The wait test therefore ends it the way a person would:
+  `phasekit account b`, then the same conversation resumes on b within one look (the test allows
+  240 s). The note, the hint `phasekit account next`, and the spent account written to
+  account-limits.json are pinned.
+
+  Acceptance item 3 of the port (a usage-limit wait shortened by env var) still asks for the
+  variable. The Python port may add it as a test seam. That is new behaviour, so the contract
+  does not pin it.
+- **The agy translation is checked through what the fake agy records, not through its whole
+  argv.** The fakes write:
+  - calls.txt: `agy-<kind> <model> <mode>`, with the model's `agy:` prefix stripped and
+    `--mode plan` for a reviewer;
+  - settings.txt: the `--settings` JSON, with `useG1Credits` and the reviewer's single
+    read-only `permissions.allow` rule.
+
+  The flags agy is not given (`--permission-mode`, `--effort`, `--allowedTools` and the rest)
+  and `--dangerously-skip-permissions` for a run stay pinned in-process by
+  antigravity.tests.ps1. Recording the full argv would mean changing the fakes, which is
+  outside this task's blast radius (tests/contract). The "agy is not installed" case is not
+  mirrored either: the harness guard requires `agy` to resolve to the fake.
+- **`phasekit models` is the place where the choice of model is checked.** It runs nothing and
+  prints each target's label and why (`hard (auto: ...)`, `hard (tier set on the entry)`,
+  `set on the entry`, `default`). One `auto` run on the tier's agy model checks that the
+  sequence uses the same choice.
+- **Forecast and spend read hand-written logs** in the stream-json shape. A target counts as
+  finished when its ledger boxes are ticked and its branch is gone or merged, so the forecast
+  test needs only a plan with A.1 ticked, and a priced, timestamped A.1 log. `workMinutes` comes
+  out as a JSON number (20.0), not an integer.
+- **The contract gate went from 213 tests in about 270 s to 250 tests in 544 s.** The wait test
+  (about 110 s, most of it the runner's 60 s look) and the fix-round fallback (about 100 s) are
+  the longest.
+- **Noticed, not acted on:**
+  - `spend` prints the weighted figures in the current culture (`0,0M` on the development machine)
+    and the API price in the invariant culture (`$1.70`). The test accepts either separator for
+    the weighted figure.
+  - `auto -DryRun` ends with "Sequence complete. Every target ran, verified and merged." even
+    though nothing ran.
+  - The dry-run command line of an agy target shows `claude ... --model agy:...`, not the agy
+    command it would run.

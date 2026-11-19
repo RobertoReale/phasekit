@@ -1184,7 +1184,7 @@ Ticked only when the commit exists.
 - [x] 2.2 The contract harness
 - [x] 2.3 Contract: plan and inspection commands
 - [x] 2.4 Contract: runs and sequences
-- [ ] 2.5 Contract: limits, accounts, models
+- [x] 2.5 Contract: limits, accounts, models
 - [ ] 2.6 Contract: resilience
 - [ ] 2.7 Contract: rendering
 - [ ] 2.8 Contract: lessons and draft
