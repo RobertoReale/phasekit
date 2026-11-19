@@ -1,0 +1,263 @@
+"""
+The contract of usage limits and accounts (PLAN.md 2.5): a spent allowance detected and waited
+out, `phasekit account` listing and switching, `switchAccounts` carrying the same conversation
+on to another account, an expired login, and `limitFallback` handing the target to another
+model with a prompt that says why.
+
+Mirrors tests/accounts.tests.ps1 (what counts as an account, switching by name and `next`, an
+unknown name refused, a wait ended by a switch, the spent accounts written down) and the
+sequence cases of tests/models.tests.ps1 that live in models-accounts, models-fallback and
+models-login (tests/models.setup.ps1).
+
+The accounts are directories under PHASEKIT_CLAUDE_HOME (the harness points it at
+home/accounts): `.claude` is `main`, `.claude-b` is `b`. The fake claude records each call's
+account in accounts.txt and answers with the usage-limit message on the accounts
+PK_CLAUDE_LIMIT_ACCOUNTS names.
+
+**The wait is not shortened by an environment variable**: the pwsh runner has none. It sleeps
+until the announced reset (here "resets 9pm") or `usageLimit.waitMinutes`, and looks again every
+60 s for a switch of account, which ends the wait. So the wait is ended the way a person would
+end it, with `phasekit account b` (docs/port-notes.md, 2.5).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from conftest import add_plan, contains_in_order, git, write
+
+pytestmark = pytest.mark.area("limits")
+
+FALLBACK = "agy:claude-opus-fake"
+
+
+def auto(phasekit, **env):
+    return phasekit("auto", env={k: str(v) for k, v in env.items()})
+
+
+def calls(phasekit) -> list[str]:
+    text = phasekit.fake_file("calls.txt")
+    return [] if text is None else text.splitlines()
+
+
+def accounts_used(phasekit) -> list[str]:
+    text = phasekit.fake_file("accounts.txt")
+    return [] if text is None else text.splitlines()
+
+
+def merged(repo: Path) -> bool:
+    return "Merge branch" in git(repo, "log", "main", "--oneline")
+
+
+def add_accounts(phasekit, *dirs: str) -> Path:
+    """Account directories with a login in them, as models.setup.ps1's Add-Accounts makes."""
+    home = phasekit.home / "accounts"
+    for d in dirs or (".claude", ".claude-b"):
+        write(home / d / ".credentials.json", "{}")
+    return home
+
+
+def phase_logs(state) -> str:
+    return "\n".join((state.log_dir / name).read_text(encoding="utf-8-sig", errors="replace")
+                     for name in state.logs("phase", "A.1"))
+
+
+def listed(phasekit) -> dict[str, str]:
+    """`phasekit account`'s rows by account name: the whole row, its spacing collapsed."""
+    r = phasekit("account")
+    assert r.code == 0, r.output
+    rows = {}
+    for line in r.lines:
+        m = re.match(r"^\s*(\*?)\s*(\S+)\s+(\S.*)$", line)
+        if m and ("\\.claude" in line or "/.claude" in line):
+            rows[m.group(2)] = " ".join(line.split())
+    return rows
+
+
+# --- phasekit account ---------------------------------------------------------------------
+
+
+def test_the_accounts_are_the_claude_directories_with_a_login_or_a_conversation(empty_repo, phasekit):
+    home = add_accounts(phasekit, ".claude")
+    (home / ".claude-work" / "projects").mkdir(parents=True)  # a conversation, no login
+    (home / ".claude-empty").mkdir()                          # neither: not an account
+    (home / ".claudeish").mkdir()                             # not the pattern
+    write(home / ".claude.json", "{}")                        # a file, not a directory
+    rows = listed(phasekit)
+    assert list(rows) == ["main", "work"], rows
+    # Nothing chosen: runs use what CLAUDE_CONFIG_DIR says, by default .claude.
+    assert rows["main"].startswith("* main ") and rows["main"].endswith("<- runs use this (CLAUDE_CONFIG_DIR)")
+
+
+def test_an_account_is_chosen_by_name_and_remembered(empty_repo, phasekit, state):
+    add_accounts(phasekit)
+    r = phasekit("account", "b")
+    assert r.code == 0, r.output
+    assert any(line.strip().startswith("Runs now use account b ") for line in r.lines), r.output
+    assert state.account() == "b"
+    rows = listed(phasekit)
+    assert rows["b"].startswith("* b ") and rows["b"].endswith("<- runs use this (chosen with phasekit account)")
+    assert not rows["main"].startswith("*")
+
+
+def test_next_cycles_through_the_accounts(empty_repo, phasekit, state):
+    add_accounts(phasekit)
+    assert phasekit("account", "next").code == 0
+    assert state.account() == "b"
+    assert phasekit("account", "next").code == 0
+    assert state.account() == "main"
+
+
+def test_an_unknown_account_is_refused_and_the_choice_left_alone(empty_repo, phasekit, state):
+    add_accounts(phasekit)
+    assert phasekit("account", "b").code == 0
+    r = phasekit("account", "zz")
+    assert r.code != 0
+    assert "No account called 'zz'. Known: main, b" in r.output, r.output
+    assert state.account() == "b"
+
+
+def test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record(empty_repo, phasekit, state):
+    add_accounts(phasekit)
+    until = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    write(phasekit.home / "account-limits.json", json.dumps({"b": {"until": until, "login": None}}))
+    assert "(allowance spent, back ~" in listed(phasekit)["b"]
+    assert phasekit("account", "b").code == 0
+    assert "allowance spent" not in listed(phasekit)["b"]
+    assert "b" in state.account_limits()
+
+
+# --- a usage limit waited out -------------------------------------------------------------
+
+
+def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo, phasekit, state):
+    """
+    Neither switchAccounts nor limitFallback: the run waits. The note says how long and why;
+    choosing account b ends the wait at the runner's next look (60 s at most), and the same
+    conversation resumes there.
+    """
+    add_plan(empty_repo, {"usageLimit": {"waitMinutes": 45}}, good=True)
+    add_accounts(phasekit)
+    result = {}
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")))
+    runner.start()
+    note = None
+    deadline = time.monotonic() + 300
+    while note is None and runner.is_alive() and time.monotonic() < deadline:
+        time.sleep(1)
+        m = re.search(r"\[phasekit\] Usage limit reached\. Waiting (\d+) min \((until the announced reset|fixed interval)\)"
+                      r"[^\n]*", phase_logs(state)) if state.logs("phase", "A.1") else None
+        note = m
+    assert note is not None, "no wait note in the log"
+    minutes, source = int(note.group(1)), note.group(2)
+    # "resets 9pm" is honoured when it is at most twelve hours away; otherwise waitMinutes.
+    assert (source == "fixed interval" and minutes == 45) or (source != "fixed interval" and 0 < minutes <= 722), note.group(0)
+    assert "Or carry on now under another account:  phasekit account next" in note.group(0)
+
+    switched = time.monotonic()
+    assert phasekit("account", "b").code == 0
+    runner.join(timeout=600)
+    assert not runner.is_alive()
+    r = result["r"]
+    assert r.code == 0, r.output
+    assert time.monotonic() - switched < 240
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
+    assert accounts_used(phasekit) == [".claude", ".claude-b"]
+    assert "Account switched to b - resuming now instead of waiting out the limit on main." in phase_logs(state)
+    # The spent account is written down, so no automatic switch goes back to it too soon.
+    assert "main" in state.account_limits()
+
+
+# --- switchAccounts -----------------------------------------------------------------------
+
+
+def test_switch_accounts_carries_the_same_conversation_on_to_another_account(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    # Before limitFallback: the same model, the same conversation, nothing handed over.
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
+    assert accounts_used(phasekit) == [".claude", ".claude-b"]
+    assert "main" in state.account_limits()
+    assert "Carrying on now under account b" in r.output
+    logs = phase_logs(state).splitlines()
+    assert contains_in_order(logs, ["[phasekit] account main", "[phasekit] account b"],
+                             match=lambda line, want: line.startswith(want)), logs
+
+
+def test_with_every_account_spent_the_target_goes_to_the_fallback(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude,.claude-b")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium", "agy-fresh claude-opus-fake "]
+    assert {"main", "b"} <= set(state.account_limits())
+
+
+def test_without_switch_accounts_a_limit_goes_straight_to_the_fallback(empty_repo, phasekit):
+    add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")
+    assert r.code == 0, r.output
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake "]
+
+
+# --- an expired login ---------------------------------------------------------------------
+
+
+def test_an_expired_login_on_the_next_account_is_passed_over(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude", PK_CLAUDE_AUTH_ACCOUNTS=".claude-b")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium", "agy-fresh claude-opus-fake "]
+    assert "login has expired" in r.output
+    assert "b" in state.account_limits()
+
+
+def test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in(empty_repo, phasekit):
+    add_plan(empty_repo, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_AUTH_ACCOUNTS=".claude")
+    assert r.code != 0
+    assert calls(phasekit) == ["run sonnet medium"]
+    assert "/login" in r.output
+    assert not merged(empty_repo)
+
+
+# --- limitFallback ------------------------------------------------------------------------
+
+
+def test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
+    r = auto(phasekit, PK_CLAUDE_LIMIT=1)
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake "]
+    handover = phasekit.fake_file("prompts.txt").split("=== agy-fresh\n")[1]
+    assert "Why you are taking over" in handover
+    assert "allowance ran out" in handover
+    assert any(f"handing over to {FALLBACK}" in line for line in state.journal()), state.journal()
+
+
+def test_a_limit_in_a_fix_round_hands_over_what_the_reviewer_said(empty_repo, phasekit):
+    add_plan(empty_repo, {"review": True, "fixRounds": ["same"], "limitFallback": [FALLBACK]}, good=True)
+    r = auto(phasekit, PK_REVIEWS="FAIL,PASS", PK_CLAUDE_LIMIT_KINDS="resume")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "review opus high", "resume sonnet medium",
+                               "agy-fresh claude-opus-fake ", "review opus high"]
+    assert re.search(r"(?s)=== agy-fresh.*It had just been told this.*the work is wrong",
+                     phasekit.fake_file("prompts.txt"))
