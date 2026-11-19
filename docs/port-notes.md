@@ -274,3 +274,74 @@ newest comes last.
   - `steps <target>` prints a blank body line as two spaces.
   - Em dashes in the output read back as `-` when Windows captures pwsh's stdout; the tests
     compare only ASCII text.
+
+## 2.4 Contract: runs and sequences
+
+- **Six files, one per surface:**
+  - test_gates.py: `phasekit gates`.
+  - test_verify.py: `verify` full|fast and its checkpoints.
+  - test_merge.py: `run`, `check`, `merge`, the ledger tick, `requireCleanTree`, and `finish`
+    on a lost conversation.
+  - test_review.py: the four verdicts, one and several reviewers, and an agy reviewer refused
+    once.
+  - test_arbiter.py: the arbiter.
+  - test_auto.py: the journal, the finish and stop notes, the doctor pre-flight, `fixRounds`,
+    and the run paths of resilience and classify.
+
+  No product file changed.
+- **Where the agent is not the subject, the tests build the branch by hand.** The merge, verify
+  and review tests:
+  1. check out `plan/phase-A.1`;
+  2. write work.txt, tick the box, commit;
+  3. call `check`, `merge` or `review`.
+
+  This is quicker than an `auto` run and does not depend on what the fake's run does. The
+  `auto` paths go through the fakes.
+- **`slow` is pinned through a slow gate that fails.** A merge that runs it is refused. A merge
+  that defers it merges and prints `DEFER`. `phasekit gates` runs it in every mode.
+- **Classify is pinned through what a run does, not through the function:**
+  - A question stops at once, with one call.
+  - An expired login stops at once with "the Claude login of account … has expired".
+
+  Two paths are left to the pwsh suite:
+  - A crash with no diagnosis (one resume): the fake claude has no switch for a bare non-zero
+    exit.
+  - A dropped connection: its retries wait two minutes.
+
+  Limits, accounts and models are 2.5's.
+- **A target that ended without committing is set up with a one-shot pre-commit hook**
+  (`rm -f .git/hooks/pre-commit; exit 1`). The fake's commit fails silently, because its git
+  calls are unchecked, and leaves the work on disk. The resume that carries the reply then
+  commits it. A hook that does not remove itself refuses that commit too, and the sequence
+  stops after one answer.
+- **A fix round whose conversation is gone is set up by a gate** that deletes
+  `phase-A.1.session` and fails.
+- **"Once per target" for the arbiter is pinned on the stop after a run.** The test sees one
+  arbiter call, one decisions.md entry, and a stop for a person.
+
+  bin/phasekit.ps1 also refuses a second arbiter when a fix round asks after the run's question
+  was answered (`$arbitrated`). The fakes cannot reach that case: `PK_ASK_ON_FIX` asks only on
+  the first resume, and the arbiter's reply to the run's question uses that resume up. The
+  fix-round arbiter call itself is pinned (`test_a_question_in_a_fix_round_is_answered_too`).
+- **The journal format is pinned.** Each line is the time, two spaces, then the entry. A gate's
+  entry is indented two more spaces under "merging - the gates run first" (`    PASS  good`,
+  `    FAIL  good (exit 1)`). A second sequence truncates the journal.
+- **The contract gate is slower.** Review, arbiter and auto tests run a whole sequence through
+  pwsh and the fakes, and each file takes two to three minutes even in parallel. The gate went
+  from 99 tests in about 57 s to 213 tests in 270 s.
+- **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
+  - **A task-level target's own ledger box does not block `check` or `merge`.**
+    - Cause: Test-PhaseReady reads only the boxes whose id is the target followed by a dot
+      (`A.1.x`).
+    - Effect: the branch of A.1 is reported ready with `- [ ] A.1` unticked.
+    - Phase-level targets are not affected: their boxes are `A.1`, `A.2`, and so on.
+    - Pinned by `test_merge.py::test_a_task_level_target_is_not_blocked_by_its_own_unticked_box`.
+  - **`merge` without `-Force` merges when stdin is closed.**
+    - Cause: Read-Host returns nothing. `-notmatch` on nothing is an empty array, which is
+      false, so the "Left alone." branch is skipped.
+    - Effect: an unattended caller who left out `-Force` gets a merge, not a refusal.
+    - Pinned by `test_merge.py::test_merge_without_force_on_a_closed_stdin_merges_all_the_same`.
+  - **An on-demand review where no reviewer gives a verdict prints empty reasons.**
+    - Effect: the INCONCLUSIVE findings read `opus: ; sonnet:`, because each reviewer's
+      findings are empty.
+    - Pinned by `test_review.py::test_no_verdict_from_any_reviewer_is_inconclusive`.

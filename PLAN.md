@@ -1133,7 +1133,7 @@ Ticked only when the commit exists.
 - [x] 2.1 Fake CLIs in Python
 - [x] 2.2 The contract harness
 - [x] 2.3 Contract: plan and inspection commands
-- [ ] 2.4 Contract: runs and sequences
+- [x] 2.4 Contract: runs and sequences
 - [ ] 2.5 Contract: limits, accounts, models
 - [ ] 2.6 Contract: resilience
 - [ ] 2.7 Contract: rendering
