@@ -65,6 +65,7 @@
     { "target": "2.2", "tier": "standard", "note": "adds the contract (pwsh) gate" },
     { "target": "2.3", "tier": "standard" },
     { "target": "2.4", "tier": "hard" },
+    { "target": "1.13", "tier": "standard", "note": "fix found during 2.4: the stall guard killed the runner's console" },
     { "target": "2.5", "tier": "standard" },
     { "target": "2.6", "tier": "hard" },
     { "target": "2.7", "tier": "standard" },

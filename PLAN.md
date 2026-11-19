@@ -189,7 +189,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.12 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.13 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -262,7 +262,8 @@ is green.
 quota features; the rest of the original phase served a public launch and was removed (§0,
 Scope). 1.7 to 1.12 (added 2026-11-18) fix the weaknesses the first day of this very sequence
 measured: a slow gate, Antigravity reviewers that end without a verdict, problems found hours
-late, and a plan error the lint did not see. They run right after 2.1 and **before** the
+late, and a plan error the lint did not see. 1.13 (added 2026-11-19, run right after 2.4)
+fixes a stall guard that killed the runner's own console. The others run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
 copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
 tasks; these are not port tasks.
@@ -501,6 +502,40 @@ receives the same two windows as `rate_limits.five_hour` and `rate_limits.seven_
 account in use, with the same shares and reset times as the latest `unifiedWindows` reading in
 the newest log. The forecast tests and the suite are green.
 
+### 1.13 The stall guard stops the agent, not the runner's own console
+
+**Problem.** Measured in this sequence on 2026-11-19: during 2.4 a test command run by the
+agent hung, the agent's log stayed silent for 45 minutes, and `Start-StallGuard` did its job,
+but too broadly. It stops every process whose parent is the runner (`$_.Parent.Id -eq
+$runnerPid`). A runner started with `-Detach` is the first process of its own hidden console,
+so on Windows that console's `conhost.exe` is also a child of the runner, and the guard
+killed it. From then on, every native command the runner started failed with "The Win32
+internal error 'No process is on the other end of the pipe.' 0xE9 occurred while getting the
+console mode". The catch around `Invoke-RunWithFallback` turned that into "2.4 could not
+start", with advice about a dirty tree that had nothing to do with it. The sequence stopped
+when a plain resume would have carried on.
+
+**Change.**
+- The stall guard stops only the agent it was started for: the process tree of the CLI that
+  `Invoke-Agent` launched (its PID passed to the guard), never the runner itself, its console
+  host (`conhost.exe`, `OpenConsole.exe`) or the guard's own job.
+- Any other place that stops "every child of the runner" gets the same exclusion
+  (`Stop-ProcessTree` callers in `phasekit.ps1` and `PhaseKit.ps1`).
+- An exception thrown after the agent has started (not a precondition) is no longer reported
+  as "could not start" with dirty-tree advice: the stop note names the exception, and if the
+  runner can no longer start native commands it says so and the watchdog restarts it, since
+  a fresh runner has a fresh console.
+- Tests: a fake agent that falls silent, with a short `StallMinutes`, run under `auto -Detach`.
+  The guard stops the fake agent, the runner's console host survives, and the next native
+  command the runner starts (`git status`) succeeds. One test that the stop note of a
+  mid-run exception is not the "could not start" one.
+
+**Blast radius.** `Start-StallGuard`, `Invoke-Agent` (passing the agent's PID),
+`Stop-ProcessTree` and its callers, the catch in `Invoke-Auto`, tests.
+
+**Done when.** The new tests are green, and the suite is green. In the port, the same is held
+by the resilience contract (2.6).
+
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
 **Why this phase exists:** to make the port checkable. Today's tests dot-source the pwsh library
@@ -640,7 +675,8 @@ sequence alive unattended, all of them in-process.
 - orphaned work and its prompt;
 - stale git locks;
 - `-Detach` with a follower that ends with the sequence;
-- the stall guard (`stallMinutes`).
+- the stall guard (`stallMinutes`), as fixed by 1.13: it stops the silent agent, and the
+  runner keeps a working console and carries on.
 
 `tests/resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1` are the inventory: every
 scenario there gets a contract counterpart.
@@ -1065,7 +1101,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/18 is fixed in it, not only in the pwsh version where 1.7–1.12 fixed
+measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.13 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1097,6 +1133,8 @@ its date:
      reviewer that fails to start does not erase another reviewer's verdict (1.11);
    - the dashboard shows both allowance windows per account from the latest exact reading
      (1.12);
+   - a silent agent is stopped by the stall guard and the runner, started with `-Detach`,
+     carries on with a working console instead of stopping with "could not start" (1.13);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1114,7 +1152,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 4 fixes (1.7–1.12), about a day.
+- **Phases 0–1:** 4 tasks done, and 7 fixes (1.7–1.13), about a day and a half.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1163,5 +1201,6 @@ Ticked only when the commit exists.
 - [x] 1.10 Lint: duplicate task headings and references that do not exist
 - [x] 1.11 Long prompts, and one failed reviewer does not erase the others
 - [x] 1.12 Read both allowance windows from every reading
+- [ ] 1.13 The stall guard stops the agent, not the runner's own console
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed
