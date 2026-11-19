@@ -240,3 +240,37 @@ newest comes last.
 - **Noticed, not changed:** lint on the untouched starter reports `task 1.1 has no 'Done when'
   section` for the template's `### 1.1 The gates` heading, which is a §1 subsection, not a task.
   The smoke test pins the current count (3 errors, 1 warning); a fix belongs to a lint task.
+
+## 2.3 Contract: plan and inspection commands
+
+- **The coverage check runs first in the contract (pwsh) gate**, joined with `if
+  ($LASTEXITCODE -eq 0)` as the python static gate is, so a missing key fails the gate in a
+  second, before the slow pytest run. The gate's text changed in phasekit.json, PLAN.md §1,
+  AGENT-RULES.md, tests/README.md and the CI job together; the blast radius named only new tests
+  and the tool, but "run it inside the contract (pwsh) gate" cannot be done without them.
+- **Three keys are left out of the coverage check:** `configPath`, `configDir` and
+  `reviewModels` are filled in by Get-PhaseKitConfig (where the file was found, the list form of
+  `reviewModel`), never read from a phasekit.json. The other 42 are named in a test.
+- **A key counts as covered when a contract test names it as a quoted string.** Keys whose
+  effect shows only mid-run (`usageLimit`, `notify`, `requireCleanTree`, `preflight`,
+  `agyCredits`, `lintBeforeAuto`, `workingDir`) are pinned by test_config.py as accepted; their
+  behaviour is 2.4's.
+- **Not testable under the harness:** lint's and doctor's "agy is not installed" error. The PATH
+  guard requires `agy` to resolve to the fake, so a run without it cannot be set up. The pwsh
+  suite keeps that case.
+- **Behaviour pinned as it is, not changed** (each is a candidate for a later task, not a bug
+  fixed here):
+  - `"autoCompact": false` is read as "not set", so the default `--autocompact 150000` stays;
+    only `"off"` and `"none"` turn it off.
+  - The CONTEXT note ("this conversation is compacted automatically") is printed with
+    `"autoCompact": "off"` as well: the note follows the backend (claude: CONTEXT; agy: WORKING
+    DISCIPLINE), not the setting.
+  - A model or tier written without an effort (`"tiers": {"mechanical": "haiku"}`) runs with no
+    `--effort`; it does not take `"effort"`.
+  - A plan section is copied into the prompt as it is: `$5` and a `{{TASK}}` inside the section
+    are not expanded.
+  - The generic-block prompt ends without a trailing newline; the full prompt with
+    `{{SECTION}}` ends with one.
+  - `steps <target>` prints a blank body line as two spaces.
+  - Em dashes in the output read back as `-` when Windows captures pwsh's stdout; the tests
+    compare only ASCII text.
