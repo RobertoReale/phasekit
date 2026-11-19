@@ -61,7 +61,9 @@ FAKE_VARS = (
     "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
 )
 
-DEFAULT_TIMEOUT = 600
+# How long one phasekit call may take before its process tree is killed and the test fails.
+# PK_CONTRACT_TIMEOUT (seconds) shortens it, to find a call that does not end.
+DEFAULT_TIMEOUT = float(os.environ.get("PK_CONTRACT_TIMEOUT") or 600)
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +221,52 @@ def impl_command(impl: str) -> list[str]:
     return [sys.executable, "-m", "phasekit"]
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """
+    Kill a process and everything it started. Killing only the direct child is not enough: a
+    grandchild (a fake, a gate, git, a nested pwsh) keeps the inherited stdout and stderr open,
+    and reading them to the end then never returns.
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=60)
+        else:
+            os.killpg(proc.pid, 9)  # its own group (start_new_session=True), even once it exited
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_bounded(argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int, bytes, bytes]:
+    """
+    Run argv to its end, capturing stdout and stderr, and fail the test (not hang it) when it
+    takes longer than `timeout` seconds: the whole process tree is killed, the output so far is
+    collected within a few more seconds, and the failure names the command.
+    """
+    proc = subprocess.Popen(argv, cwd=str(cwd), env=dict(env), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=(os.name != "nt"))
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            out, err = b"", b"(the output could not be collected: something outside the tree holds it)"
+        tail = (out + err).decode("utf-8", errors="replace").replace("\r\n", "\n")[-3000:]
+        pytest.fail(f"timed out after {timeout:g} s, and its process tree was killed: "
+                    f"{subprocess.list2cmdline(argv)}\n--- the end of its output ---\n{tail}", pytrace=False)
+    except BaseException:
+        kill_tree(proc)
+        raise
+    return proc.returncode, out, err
+
+
 class PhaseKit:
     """
     Runs the implementation under test. `phasekit("lint")` runs it in the test's repository
@@ -238,7 +286,8 @@ class PhaseKit:
 
     def environment(self, env: Mapping[str, str | None] | None = None) -> dict[str, str]:
         base = {k: v for k, v in os.environ.items() if k not in FAKE_VARS}
-        for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL"):
+        for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
+                  "PK_CONTRACT_TIMEOUT"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)
@@ -258,10 +307,9 @@ class PhaseKit:
         full_env = self.environment(env)
         guard_fakes(full_env)
         argv = self.command + [str(a) for a in args]
-        proc = subprocess.run(argv, cwd=str(cwd or self.cwd), env=full_env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=timeout)
+        code, out, err = run_bounded(argv, cwd=cwd or self.cwd, env=full_env, timeout=timeout)
         decode = lambda b: b.decode("utf-8", errors="replace").replace("\r\n", "\n")  # noqa: E731
-        return Result(argv, proc.returncode, decode(proc.stdout), decode(proc.stderr))
+        return Result(argv, code, decode(out), decode(err))
 
     def fake_file(self, name: str) -> str:
         """A file the fakes record into (calls.txt, prompts.txt, ...), '' when absent."""

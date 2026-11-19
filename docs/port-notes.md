@@ -329,6 +329,32 @@ newest comes last.
 - **The contract gate is slower.** Review, arbiter and auto tests run a whole sequence through
   pwsh and the fakes, and each file takes two to three minutes even in parallel. The gate went
   from 99 tests in about 57 s to 213 tests in 270 s.
+- **A harness call that times out now kills its whole process tree and fails at once.**
+  - The old harness used `subprocess.run(capture_output=True, timeout=600)`. On a timeout,
+    CPython kills only pwsh. On Windows it then waits on the pipes with no bound, and a
+    grandchild (git, a fake CLI) that inherited them keeps that wait open for ever.
+  - conftest.py now starts the call with Popen and `communicate(timeout)`. On a timeout it
+    kills the tree: `taskkill /T /F /PID` on Windows, or the process group on Linux and macOS
+    (`start_new_session` and `os.killpg`). It then waits a bounded 15 s for the output and
+    fails with the command line and the end of the output. stdin stays DEVNULL.
+  - The default stays 600 s. `PK_CONTRACT_TIMEOUT` (seconds) shortens it for a local hunt.
+    It is not passed on to phasekit.
+- **The "hang" of test_auto.py was the machine sleeping, not a test.** The run that seemed to
+  hang 55 minutes started at 09:06Z. The laptop went to sleep on battery at 09:10Z (Kernel-Power
+  42) and woke at 10:02Z (Power-Troubleshooter 1). Afterwards test_auto.py passed both ways
+  with a 180 to 300 s per-call bound:
+  - serially (`-n 0`): 15 tests in 412 s, the longest 53 s;
+  - in parallel (`-n auto`): 15 tests in 85 s, the longest 79 s.
+
+  No wait in the tests reaches the runner's long sleeps:
+  - The two-minute network retry needs a non-zero exit that is not a login or a limit, and the
+    fake claude has none.
+  - Notify is off in every fixture plan.
+- **Noticed, not acted on:** Test-TransientFailure (lib/PhaseKit.ps1, which `auto` uses for
+  its network retry) matches `502|503|504` without word boundaries. `$TransientPattern` in the
+  same file uses `\b(502|503|504|529)\b`. A failed run whose log tail holds those digits
+  anywhere (a line number, an id) is taken for a dropped connection, and waits two minutes
+  before each of up to five retries. It is behaviour, so it is left for a product task.
 - **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
   - **A task-level target's own ledger box does not block `check` or `merge`.**
     - Cause: Test-PhaseReady reads only the boxes whose id is the target followed by a dot
