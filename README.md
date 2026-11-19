@@ -361,7 +361,10 @@ hours on "root agent idle; waiting for 2 background task(s) to finish". So while
 runs, phasekit watches its log: once nothing has been written for `"stallMinutes"` (45 by
 default, long enough for a full gates run inside one tool call; 0 turns it off), it stops the
 agent's processes and resumes the same conversation in a fresh process, counted as one of
-the run's retries. Antigravity's idle line is given a fifth of that time.
+the run's retries. Antigravity's idle line is given a fifth of that time. Only the agent is
+stopped: never the runner, and never the runner's console host, without which a detached
+runner cannot start another command. If a runner does lose its console anyway, its stop note
+says so and the watchdog restarts it rather than reporting a target that "could not start".
 
 A log is also dated by its own clock rather than by the reader's. Not every event in the
 stream carries a timestamp — the one that says the phase ended carries none at all — and
