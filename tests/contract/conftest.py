@@ -59,6 +59,7 @@ FAKE_VARS = (
     "PK_ARBITER", "PK_CLAUDE_LIMIT", "PK_CLAUDE_LIMIT_ACCOUNTS", "PK_CLAUDE_LIMIT_KINDS",
     "PK_CLAUDE_AUTH_ACCOUNTS", "PK_CLAUDE_LOGGED_OUT", "PK_AGY_MODELS", "PK_AGY_LIMIT",
     "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
+    "PK_STALL", "PK_STALL_SECONDS", "PK_CRASH", "PK_DEAD_SESSION", "PK_TRANSIENT", "PK_ORPHAN",
 )
 
 # How long one phasekit call may take before its process tree is killed and the test fails.
@@ -286,8 +287,10 @@ class PhaseKit:
 
     def environment(self, env: Mapping[str, str | None] | None = None) -> dict[str, str]:
         base = {k: v for k, v in os.environ.items() if k not in FAKE_VARS}
+        # PHASEKIT_DETACHED: set when the gate runs inside a detached sequence, where it would
+        # keep every test's -Detach in the foreground.
         for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
-                  "PK_CONTRACT_TIMEOUT"):
+                  "PHASEKIT_DETACHED", "PK_CONTRACT_TIMEOUT"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)

@@ -21,13 +21,84 @@ asked of whom.
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fake import (add_content, arguments, count_calls, env, get_arg, git, has_arg,  # noqa: E402
                    list_env, read_prompt, set_content, setup_output, tick_a1)
+
+
+ORPHAN = r"""
+import subprocess, sys
+flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", sys.argv[1]],
+                     creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True)
+with open(sys.argv[2], "a", encoding="utf-8") as f:
+    f.write("orphan %d\n" % p.pid)
+"""
+
+
+def start_orphan(fake):
+    """
+    A sleeper naming the project on its command line, started by a process that exits at
+    once: its parent is gone, so stopping the runner's tree does not reach it (Windows only).
+    """
+    pids = os.path.join(fake, "pids.txt")
+    add_content(pids, "agent %d" % os.getpid())
+    subprocess.run([sys.executable, "-c", ORPHAN, os.getcwd(), pids], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+HOSTS = r"""
+$r = Get-CimInstance Win32_Process -Filter "ProcessId=$($env:PK_KH_RUNNER)"
+if (-not $r -or -not $r.CommandLine -or
+    $r.CommandLine.IndexOf($env:PK_KH_REPO, [StringComparison]::OrdinalIgnoreCase) -lt 0) { 'refused'; exit }
+Get-CimInstance Win32_Process -Filter "ParentProcessId=$($env:PK_KH_RUNNER)" |
+    Where-Object { $_.Name -in @('conhost.exe', 'OpenConsole.exe') -and $_.CreationDate -ge $r.CreationDate } |
+    ForEach-Object { $_.ProcessId }
+"""
+
+
+def kill_runner_hosts(fake):
+    """
+    Stops the console hosts of the runner working on this repository (Windows only), as
+    tests/stall.tests.ps1's killhost mode does, and with its care: the repository must be a
+    temporary one, the runner is the pid in its own mark, and only once that process's
+    command line names the repository. A runner found any other way can be the one running
+    the tests, and stopping its console host kills it. What it did goes to hosts.txt.
+    """
+    hosts = os.path.join(fake, "hosts.txt")
+    repo = os.path.realpath(os.getcwd())
+    temp = os.path.realpath(tempfile.gettempdir())
+    if not repo.lower().startswith(temp.lower() + os.sep) or not os.path.exists("phasekit.json"):
+        add_content(hosts, "refused repo %s" % repo)
+        return
+    with open("phasekit.json", encoding="utf-8-sig") as f:
+        log_dir = json.load(f).get("logDir") or ".phasekit/logs"
+    try:
+        with open(os.path.join(repo, log_dir, "auto-running.json"), encoding="utf-8-sig") as f:
+            runner = int(json.load(f)["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        add_content(hosts, "refused runner: no mark")
+        return
+    out = subprocess.run([shutil.which("pwsh") or "pwsh", "-NoProfile", "-NonInteractive", "-Command", HOSTS],
+                         env=dict(os.environ, PK_KH_RUNNER=str(runner), PK_KH_REPO=repo),
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False).stdout
+    if "refused" in out:
+        add_content(hosts, "refused runner %d" % runner)
+        return
+    add_content(hosts, "runner %d" % runner)
+    for pid in [int(x) for x in out.split() if x.isdigit()]:
+        add_content(hosts, "killed %d" % pid)
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60, check=False)
 
 
 def main():
@@ -85,7 +156,51 @@ def main():
         # writes it to its output, and so does this one.
         print("You've hit your usage limit · resets 9pm (Europe/Rome)")
         return 1
+
+    # The ways a run ends badly that the runner recovers from (tests/contract/test_resilience.py).
+    # Each one acts on the first run only (no --resume), unless it says otherwise.
+    first_run = kind == "run" and count == 1 and not has_arg(a, "--resume")
+    # PK_DEAD_SESSION=1: every resume finds its conversation gone, as the CLI says it.
+    if kind == "resume" and env("PK_DEAD_SESSION") == "1":
+        print("No conversation found with session ID: %s" % sid)
+        return 1
     print(init)
+    sys.stdout.flush()
+    # PK_CRASH=1: the first run dies with nothing done and nothing said; =dirty: after
+    # writing its work, uncommitted.
+    if first_run and env("PK_CRASH"):
+        if env("PK_CRASH") == "dirty":
+            set_content("work.txt", "work")
+        return 1
+    # PK_TRANSIENT=<text>: the first run ends on that API error.
+    if first_run and env("PK_TRANSIENT"):
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                          "result": env("PK_TRANSIENT"), "session_id": sid},
+                         ensure_ascii=False, separators=(",", ":")))
+        return 1
+    # PK_ORPHAN=1: the first run leaves a command running in the background, from a shell
+    # that has already exited; its pid and the fake's go to pids.txt.
+    if first_run and env("PK_ORPHAN") == "1":
+        start_orphan(fake)
+    # PK_STALL: the first run goes quiet - hang (nothing), idle (Antigravity's idle line,
+    # then nothing), each for PK_STALL_SECONDS (default 300) - or talk (a status line a
+    # second, for PK_STALL_SECONDS or 6); then it does its work. killhost: stops the
+    # detached runner's console hosts first, then hangs. Every call's start goes to times.txt.
+    stall = env("PK_STALL")
+    if stall:
+        add_content(os.path.join(fake, "times.txt"), "%s %.3f" % (kind, time.time()))
+    if first_run and stall in ("hang", "idle", "killhost"):
+        if stall == "killhost":
+            kill_runner_hosts(fake)
+        if stall == "idle":
+            print("root agent idle; waiting for 2 background task(s) to finish")
+            sys.stdout.flush()
+        time.sleep(float(env("PK_STALL_SECONDS") or 300))
+    elif first_run and stall == "talk":
+        for _ in range(int(float(env("PK_STALL_SECONDS") or 6))):
+            time.sleep(1)
+            print('{"type":"system","subtype":"status","status":"working"}')
+            sys.stdout.flush()
 
     text = ""
     # A resume of a run that never got to work (its first call met a usage limit) does the

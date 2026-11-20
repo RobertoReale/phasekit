@@ -122,6 +122,12 @@ never runs `doctor -Live`.
 | `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
 | `PK_CLAUDE_LOGGED_OUT` | claude | `claude auth status` reports those accounts (the last segment of `CLAUDE_CONFIG_DIR`, `.claude` when unset) logged out and exits 1 |
 | `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
+| `PK_CRASH` | claude | `1`: the first run dies, exit 1, with nothing done and nothing said; `dirty`: after writing `work.txt`, uncommitted |
+| `PK_DEAD_SESSION` | claude | `1`: every resume prints `No conversation found with session ID: <id>` and exits 1 |
+| `PK_TRANSIENT` | claude | `<text>`: the first run ends on an `error_during_execution` result with that text, exit 1 |
+| `PK_STALL` | claude (Python fake only) | the first run goes quiet: `hang` (no output), `idle` (Antigravity's idle line, then none), each for `PK_STALL_SECONDS` (default 300); `talk`: a status line a second, for `PK_STALL_SECONDS` (default 6); `killhost` (Windows): stops the console hosts of the runner named in the temporary repository's mark, once that runner's command line names the repository, then hangs like `hang`. Then it does its work |
+| `PK_STALL_SECONDS` | claude (Python fake only) | how long `PK_STALL` lasts, in seconds |
+| `PK_ORPHAN` | claude (Python fake only) | `1`: the first run leaves a sleeper running whose parent has exited, naming the project on its command line (Windows) |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
 | `PK_AGY_DENY` | agy | `n`: the first `n` `review` calls, and the first `n` `arbiter` calls, are refused a command the way agy 1.5.11 refuses one (a failed `run_command` step, a stderr line, a `SUCCESS` result with an empty response and `denied_actions`). A refused call uses up no verdict |
@@ -138,6 +144,13 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `accounts.txt` | claude | the account: the last segment of `CLAUDE_CONFIG_DIR`, else `.claude` |
 | `settings.txt` | agy | the `--settings` JSON |
 | `promptfiles.txt` | both | `<length> <path>`: a prompt that came through a file, the length of the short prompt on the command line and the file it named |
+| `times.txt` | claude (Python fake only) | `<kind> <epoch seconds>`: when the call started, with `PK_STALL` set |
+| `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1` |
+| `hosts.txt` | claude (Python fake only) | with `PK_STALL=killhost`: `runner <pid>` and `killed <pid>`, or `refused ...` when the repository or the runner fails the checks |
+
+`PK_STALL` and `PK_ORPHAN` exist in the Python fake only: the pwsh fake is a script the runner
+runs inside its own process, which can neither go silent apart from it nor leave a process
+behind. Every contract run uses the Python fake (`tests/fakes`), under either implementation.
 
 A prompt longer than phasekit puts on a command line (8,000 characters) comes as a short one
 whose last line is `Prompt file: <path>`. Both fakes read that file, as the real agent is told
@@ -200,8 +213,47 @@ is green.
 | `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
 
 Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
-and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` unset, and none of the
+and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` and `PHASEKIT_DETACHED` unset, and none of the
 fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
 "approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
 and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
 (invariant 5: a test never reaches a real CLI).
+
+### Resilience: the pwsh scenarios and their contract tests (2.6)
+
+Every section of `resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1`, and the
+contract tests that pin the same behaviour from outside. Tests without a file name are in
+`test_resilience.py`. A case that calls a runner function directly, with no command or file a
+user could reach, maps to the behaviour it serves. Its unit check stays in the pwsh file.
+
+| pwsh file | Scenario | Contract test |
+|---|---|---|
+| resilience | reading a plan back | `test_lint::test_plan_sections_names_the_plans_own_labels`, `test_inspect::test_steps_lists_the_sequence_with_its_ledger_boxes` |
+| resilience | what a target is run with | `test_models::test_the_entry_model_beats_its_tier`, `test_the_entry_effort_applies_on_top_of_its_tier`, `test_without_auto_tier_the_default_model_runs` |
+| resilience | the size of a conversation | `test_inspect::test_steps_with_a_target_prints_its_section`, `test_steps_with_a_target_outside_the_sequence`, `test_forecast::test_spend_reads_a_targets_cost_back_out_of_its_log`, `test_spend_counts_every_attempt_of_a_target` |
+| resilience | what a stop note can say | `test_auto::test_a_failing_gate_stops_the_sequence_with_a_note`, `test_merge::test_auto_stops_on_a_dirty_tree_with_a_note`, `test_detach_follows_a_stop_to_its_note_and_exits_1` |
+| resilience | knowing whether a runner is there | `test_resume_leaves_a_live_runner_alone`, `test_the_watchdog_leaves_a_live_runner_alone`, `test_the_watchdog_does_not_restart_another_machines_runner`, `test_detach_follows_the_run_and_ends_with_the_sequence` |
+| resilience | watching a runner that died | `test_the_watchdog_has_nothing_to_watch_when_no_sequence_runs`, `test_a_deliberate_stop_is_not_a_death_to_the_watchdog`, `test_the_watchdog_restarts_a_killed_runner`, `test_the_watchdog_gives_up_on_a_run_that_keeps_dying` |
+| resilience | a task that ended without committing | `test_auto::test_a_target_that_ended_without_committing_is_answered_once`, `test_a_target_that_ends_without_committing_twice_stops`, `test_a_question_stops_the_sequence_without_a_retry`, `test_merge::test_check_from_another_branch` |
+| resilience | what a failing gate leaves in the stop note | `test_auto::test_a_failing_gate_stops_the_sequence_with_a_note`, `test_detach_follows_a_stop_to_its_note_and_exits_1` |
+| resilience | resuming a conversation the machine no longer has | `test_a_dead_session_drops_the_pin_and_a_fresh_session_finishes_the_work`, `test_a_crash_with_no_diagnosis_gets_one_resume`, `test_a_dropped_connection_is_waited_out_and_resumed`, `test_a_network_error_the_run_gave_up_on_is_resumed_by_the_sequence`, `test_logs_shows_a_dead_session_as_failed_with_its_error` |
+| resilience | the progress journal | `test_auto::test_the_journal_records_each_step_in_order`, `test_each_sequence_starts_its_journal_afresh`, `test_gates::test_gates_run_by_hand_write_no_journal` |
+| resilience | reading back a log that is hours old | `test_logs_dates_a_finished_run_by_the_log_and_says_done`, `test_logs_shows_a_dead_session_as_failed_with_its_error` |
+| resilience | deciding that a target is done | `test_merge::test_auto_skips_a_target_ticked_on_main_with_no_branch`, `test_auto_runs_a_target_ticked_over_an_empty_branch`, `test_finished_work_then_merges`, `test_a_phase_with_an_unticked_task_is_blocked`, `test_a_phase_with_every_task_ticked_is_ready` |
+| resilience | the prompt for work nobody remembers writing | `test_a_dead_session_drops_the_pin_and_a_fresh_session_finishes_the_work` (the prompt the fresh session gets) |
+| pause | the marker | `test_pause_with_nothing_running_holds_the_sequence`, `test_an_unreadable_marker_still_holds_the_sequence`, `test_pause_over_a_killed_runner_keeps_the_target_it_died_on` |
+| pause | relaunching the same runner | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on`, `test_resume_without_a_recorded_command_lifts_the_pause_and_says_how_to_start` |
+| pause | a stale git lock | `test_resume_removes_a_git_lock_left_by_the_stopped_run`, `test_resume_leaves_a_git_lock_alone_while_a_git_runs` |
+| pause | stopping a runner stops what it started | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on` |
+| pause | what the runner left in the background | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on` (`PK_ORPHAN`) |
+| stall | an agent that stops writing | `test_a_silent_agent_is_stopped_and_its_conversation_resumed` |
+| stall | an agent that keeps talking | `test_an_agent_that_keeps_talking_is_left_alone` |
+| stall | Antigravity idling on background tasks | `test_an_idle_agent_waiting_on_background_tasks_is_caught_in_a_fifth_of_the_time` |
+| stall | the guard off | `test_stall_minutes_0_waits_for_the_agent_as_before` |
+| stall | a stall, then a resume in the same conversation | `test_a_silent_agent_is_stopped_and_its_conversation_resumed` |
+| stall | what the guard stops: the agent, nothing else of the runner | `test_a_detached_runner_survives_the_guard_and_carries_on` |
+| stall | an exception after the agent started | `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark` (no native commands), `test_merge::test_auto_stops_on_a_dirty_tree_with_a_note` (before the agent) |
+| stall | a silent agent in a detached sequence | `test_a_detached_runner_survives_the_guard_and_carries_on` |
+| stall | a runner that lost its console mid-run | `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark` (`PK_STALL=killhost`) |
+| stall | this repository, after both sequences | every contract test runs in its own temporary repository, and the fakes refuse any other (`killhost` checks the repository and the runner before acting) |
+| stall | settings | `test_config::test_every_validation_error` and `test_values_that_are_accepted` (their `stallMinutes` rows), `test_stall_minutes_0_waits_for_the_agent_as_before`. The 45-minute default shows only after 45 silent minutes, so it stays in `stall.tests.ps1` |
