@@ -1,9 +1,14 @@
-# The dev tools for the behaviour contract (tests/contract, PLAN.md 2.2).
+# The Python implementation of phasekit (PLAN.md Phase 3), and the dev tools that check it
+# and the behaviour contract (tests/contract, PLAN.md 2.2).
 #
-# There is no Python package yet. With no [build-system] table, uv does not build or install
-# this project: `uv run --extra dev` only puts the dev extra into the project's .venv
-# (git-ignored). The package, its build backend and its entry point arrive with PLAN.md 3.1.
+# The package is ported one area at a time; until an area is ported its commands answer
+# "not ported yet" (PLAN.md 3.1). `uv run --extra dev` installs it into the project's .venv
+# (git-ignored) in editable mode, so `python -m phasekit` runs the tree as it stands.
 # The version follows $script:PhaseKitVersion in lib/PhaseKit.ps1.
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
 
 [project]
 name = "phasekit"
@@ -15,14 +20,46 @@ requires-python = ">=3.10"
 # Standard library only, always (PLAN.md §2, invariant 3).
 dependencies = []
 
+[project.scripts]
+phasekit = "phasekit.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
     # Every contract test works in its own temporary repository, so the contract gates run
     # them in parallel with -n auto (https://pytest-xdist.readthedocs.io).
     "pytest-xdist>=3",
+    "ruff>=0.8",
+    "mypy>=1.13",
 ]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/phasekit"]
 
 [tool.pytest.ini_options]
 # A bare `pytest` collects the contract too, so its --impl option is always known.
 testpaths = ["tests/contract"]
+
+[tool.ruff]
+# The whole repository: the package, the contract, the fakes and the tools.
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+# Pinned, so that a newer ruff with other default rules does not turn the gate red by itself.
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PIE"]
+
+[tool.ruff.lint.per-file-ignores]
+# The contract, the fakes and the tools were written before there was a linter, and the pwsh
+# contract gate is what vouches for them. They keep their style (short names such as `l`,
+# %-formatting, long assertion lines); every other rule applies to them as to the package.
+"tests/**" = ["E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
+              "UP030", "UP031", "UP032", "UP035"]
+"tools/**" = ["E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
+              "UP030", "UP031", "UP032", "UP035"]
+
+[tool.mypy]
+# The package only. The contract and the fakes are test code, checked by ruff.
+files = ["src"]
+python_version = "3.10"
+strict = true

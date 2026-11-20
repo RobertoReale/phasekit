@@ -594,3 +594,50 @@ newest comes last.
   lost its console mid-run": 2 cases, in 465.2 s instead of the usual ~211 s), and failed the
   same way alone (305 s). A second run alone passed (243 s), and the full rerun passed. The
   round changed only test_lessons.py and docs, nothing stall.tests.ps1 runs.
+
+## 3.1 Package skeleton
+
+- **The CLI is one argparse parser, not one subparser per command.** pwsh binds
+  `<command> [<phase>] [<item>]` and the named parameters in any order (`phasekit -DryRun run
+  0` works), which subparsers cannot do. `parse_intermixed_args` takes them in any order, and
+  `HANDLERS` in `src/phasekit/cli.py` maps every command of `Show-Help`, plus the switch's
+  aliases `dash` and `plan`, to its handler. Each port task replaces its entries.
+- **`help`, no command and an unknown command also answer "not ported yet" with exit 2.** In
+  pwsh they print the help with exit 0. The help text belongs to the `config` area (the
+  contract test `test_help_lists_the_commands_and_the_options` is marked `config`), so it is
+  ported with 3.2. The message names the command that would run: `phasekit bogus` says
+  `phasekit help: not ported yet`, because pwsh would show the help.
+- **The pwsh flag spelling is the exact parameter name, case-insensitive** (`-DryRun`,
+  `-dryrun`, `-Text <value>`), rewritten to `--dry-run`, `--text=<value>` before argparse. A
+  value is joined to its flag, so `-Text -x` takes `-x` as the value, as pwsh does. Not
+  accepted, because no contract test uses them: PowerShell's unique prefixes (`-Dry`), its
+  `-Name:value` form, and argparse's own abbreviations (`allow_abbrev=False`). There is no
+  `-h`/`--help` either; pwsh has none.
+- **A command line pwsh cannot bind fails differently.** An unknown parameter, a missing value
+  or a non-number for `-MaxRetries` is argparse's usage error on stderr with exit 2; pwsh
+  reports a parameter-binding error with exit 1. Left for the task that ports error handling,
+  if a contract test pins it.
+- **`-Targets` is one string.** It is `[string[]]` in pwsh, but through `pwsh -File` it arrives
+  as one string (`4.2,4.3`) that `Get-AutoSequence` splits on commas; the port of that function
+  will do the same.
+- **Build backend: hatchling**, in `[build-system]` only, so it is a build-time tool and not a
+  runtime dependency (invariant 3). `uv run --extra dev` installs the package in editable mode
+  in `.venv`, which is how the contract's `python -m phasekit` finds it. `uv.lock` changed with
+  it (ruff, mypy, the package itself).
+- **ruff's rules are pinned** (`E`, `F`, `W`, `I`, `UP`, `B`, `SIM`, `RUF`, `PIE`): ruff 0.17
+  enables more rules by default than earlier versions, and a gate should not turn red because
+  ruff was updated. The contract, the fakes and the tools were never linted; rather than
+  rewrite test code outside this task's blast radius, `per-file-ignores` turns off for
+  `tests/**` and `tools/**` exactly the 13 rules they broke (short names such as `l`,
+  %-formatting, import order, long lines). Every other selected rule applies to them.
+- **mypy --strict checks `src` only** (`files = ["src"]`, `strict = true`), so the gate's bare
+  `mypy` runs it. The contract and the fakes are untyped pytest code.
+- **CI:** a `python` job on the three operating systems for Python 3.10 and 3.13 (`UV_PYTHON`
+  from the matrix) runs the python static gate and the contract (python) gate. Checked locally
+  on Windows with Python 3.10.19 and 3.13.11, each in its own throwaway environment: ruff and
+  mypy clean, `python -m phasekit lint` exits 2, the contract (python) selects nothing and
+  exits 0.
+- **Gates:** plan lint "40 task(s), 0 warning(s)"; pwsh suite 31 of 31 test files, 212.9 s;
+  contract coverage all 42 config keys; contract (pwsh) 322 passed, 1 skipped in 469.28 s;
+  contract (python) no tests selected, exit 0; python static: ruff "All checks passed!", mypy
+  "no issues found in 3 source files".
