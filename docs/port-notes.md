@@ -424,3 +424,65 @@ newest comes last.
     though nothing ran.
   - The dry-run command line of an agy target shows `claude ... --model agy:...`, not the agy
     command it would run.
+
+## 2.6 Contract: resilience
+
+- **One file, test_resilience.py,** mirrors resilience.tests.ps1, pause.tests.ps1 and
+  stall.tests.ps1: pause and resume, the watchdog, the stall guard, crashes, dead sessions,
+  dropped connections, orphaned work, stale git locks, `-Detach` with its follower, and the logs
+  of a dead run. tests/README.md maps every section of the three files to its contract tests.
+- **Deviation: the shared fakes changed, outside the blast radius (tests/contract).** No other
+  way makes a run end badly. The fakes are test code, so no product file changed:
+  - tests/fakes/claude.py: `PK_CRASH`, `PK_DEAD_SESSION`, `PK_TRANSIENT`, `PK_STALL` (`hang`,
+    `idle`, `talk`, `killhost`), `PK_STALL_SECONDS` and `PK_ORPHAN`, recording times.txt,
+    pids.txt and hosts.txt;
+  - tests/fake-claude/claude.ps1: the first three, so the two fakes agree;
+  - tests/contract/conftest.py: the new variables pass through to a call only when the test
+    gives them.
+
+  `PK_STALL` and `PK_ORPHAN` are in the Python fake only. The pwsh fake runs inside the runner's
+  own process, so it can neither go silent apart from it nor leave a process behind.
+- **`killhost` acts on the temporary repository's own runner only.** It refuses unless the
+  working directory is under the temp folder and holds a phasekit.json, the pid comes from that
+  repository's mark, and the process with that pid has the repository on its command line. The
+  test passes `-Config` so that it does (a detached runner's command line repeats only the
+  arguments it was given). The same care as stall.tests.ps1 (2026-11-19): a runner found any
+  other way can be the one running the tests.
+- **Deviation: the watchdog is pwsh-only until 3.15.** tools/watchdog.ps1 is a separate script
+  and not a `phasekit` command, so the tests run it by path. Their areas (sequence, resilience)
+  keep them deselected under `--impl python` until the port has a watchdog.
+- **Deviation: the stale-lock test retries, then skips.** Remove-StaleGitLock removes the lock
+  only when no `git` runs on the whole machine (`Get-Process git`), not just in the repository.
+  The test pauses, writes the lock and waits for a moment with no git, for up to 300 s. It skips
+  if git never stopped running. On the development machine, an editor's hung `git status` and
+  `git for-each-ref` processes have run since 2026-11-14, and the test skipped. The "lock left
+  alone while a git runs" half always runs.
+- **Cases that only a direct call can reach map to the behaviour they serve.** Their unit checks
+  stay in the pwsh files. Get-RunFailureStop with an exception message mid-run, the guard's
+  process list, and the 45-minute `stallMinutes` default (it shows only after 45 silent minutes)
+  have no black-box trigger.
+- **Timing margins are wide because `-n auto` loads the machine:**
+  - `talk`: 30 s of output against a 15 s guard;
+  - `idle`: a 1-minute guard, cut to 12 s by the idle line, must fire before 40 s;
+  - `resume` of a paused live runner: resume waits 40 s for the new runner to announce itself,
+    then exits 1 with "no runner has announced itself yet" while the runner starts anyway. The
+    test accepts either ending and checks that the sequence finishes.
+- **An em dash in the runner's output comes through either way.** In one gate run, the crash and
+  network-error lines read back with "-", and in the next with "—", depending on the code page
+  of the console the runner got. Those two tests fold "—" into "-" before comparing (`undashed`).
+- **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
+  - **The watchdog cannot restart a runner.**
+    - Cause: tools/watchdog.ps1 calls `& $phasekit @argv` with an array, and splatting an array
+      into a script binds its items by position. bin/phasekit.ps1 then fails with "A positional
+      parameter cannot be found that accepts argument '-Config'".
+    - Effect: the watchdog prints and logs "restarting", counts the restart, exits 1, and no
+      runner starts. Once enough restarts are counted it gives up, though none of them ran.
+    - Pinned by `test_resilience.py::test_the_watchdog_restarts_a_killed_runner`.
+- **Noticed, not acted on:**
+  - The watchdog's "gave up" notice is sent even with `"notify": false`. Send-PhaseKitNotice
+    does not read the setting, and the watchdog does not check it.
+  - Remove-StaleGitLock's machine-wide check means that one hung `git` anywhere (an editor's,
+    say) keeps every stale lock in place.
+  - `resume` reports failure (exit 1) when the relaunched runner is slow to announce itself,
+    though the runner then carries on.
+- **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 30 of 30 in 435.6 s; contract-coverage 42 of 42 keys; the contract gate went from 250 tests in about 626 s to 281 (280 passed, the git-lock test skipped) in 778 s. The resilience tests are the longest: each waits for a real guard, pause or resume.

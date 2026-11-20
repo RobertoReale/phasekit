@@ -64,7 +64,27 @@ if (($env:PK_CLAUDE_LIMIT -eq '1' -or $spentHere -or $spentKind) -and $kind -not
     "You've hit your usage limit · resets 9pm (Europe/Rome)"
     exit 1
 }
+# The ways a run ends badly that the runner recovers from, as tests/fakes/claude.py has them.
+# PK_STALL and PK_ORPHAN are not here: a script run inside the runner's own process cannot
+# hang apart from it, nor leave a process of its own behind.
+$firstRun = $kind -eq 'run' -and $count -eq 1
+# PK_DEAD_SESSION=1: every resume finds its conversation gone, as the CLI says it.
+if ($kind -eq 'resume' -and $env:PK_DEAD_SESSION -eq '1') {
+    "No conversation found with session ID: $sid"
+    exit 1
+}
 '{"type":"system","subtype":"init","session_id":"' + $sid + '","cwd":"."}'
+# PK_CRASH=1: the first run dies with nothing done and nothing said; =dirty: after writing
+# its work, uncommitted.
+if ($firstRun -and $env:PK_CRASH) {
+    if ($env:PK_CRASH -eq 'dirty') { Set-Content -LiteralPath 'work.txt' -Value 'work' }
+    exit 1
+}
+# PK_TRANSIENT=<text>: the first run ends on that API error.
+if ($firstRun -and $env:PK_TRANSIENT) {
+    [pscustomobject]@{ type = 'result'; subtype = 'error_during_execution'; is_error = $true; result = $env:PK_TRANSIENT; session_id = $sid } | ConvertTo-Json -Compress
+    exit 1
+}
 
 $text = ''
 # A resume of a run that never got to work (its first call met a usage limit) does the
