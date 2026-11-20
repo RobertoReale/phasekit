@@ -32,7 +32,9 @@ Gate commands run inside PowerShell, so write them in PowerShell syntax. Python 
 through `uv run`, so the dev tools stay in the project's `.venv`, never in the machine's
 Python.
 
-Run the gates before every commit, not once at the end. CI is not a gate: nothing is pushed,
+Run the full gates once, just before the commit: not at the start (the previous target was
+merged only after phasekit ran them all) and not repeatedly (phasekit runs them all again
+before merging). While working, run only the test files your change touches. CI is not a gate: nothing is pushed,
 so a "Done when" that names CI means the workflow is correct and the same check passes locally.
 
 ## The invariants that matter most here

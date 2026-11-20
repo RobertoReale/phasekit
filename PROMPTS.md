@@ -29,9 +29,10 @@ decide technical questions yourself, record the decision, and finish the task
 CHECK FIRST:
   1. You are in ../phasekit-dev, a clone that is NOT the phasekit installation
      other projects load (AGENT-RULES, invariant 1). If you are not, STOP.
-  2. The gates listed in phasekit.json are green (unless phasekit's prompt notes
-     already say they passed on exactly this tree). If one is red, find why and
-     fix it first, in this task's commit, and say so in the report.
+  2. The previous target was merged only after phasekit ran every gate on it, so do
+     NOT run the full gates now: run only the plan lint (seconds). If you later find
+     something red that your change cannot explain, fix it in this task's commit and
+     say so in the report.
   3. The target immediately before {{TASK}} in the autoSequence of phasekit.json is
      ticked in the ledger (PLAN.md §12) and backed by a commit in git log. If not,
      say so in the report and carry on.
@@ -51,6 +52,13 @@ call block, however long it takes. If you do start something in the background,
 poll it to completion inside the same turn. A task whose last words are "I'll
 report the result when the run completes" is a task that ends with its work
 uncommitted.
+
+TIME MATTERS: the full gates take about 15-20 minutes, and phasekit runs all of them
+again before it merges. So while you work, run only the test files your change
+touches (one tests/*.tests.ps1 file, or pytest on the contract files you changed,
+with -n auto). Run the full gates exactly ONCE, just before the commit. Green: commit,
+and do not run them again to make sure. Red: fix it, rerun only the failing file
+until it passes, then the full gates once more.
 
 One commit, Conventional Commit message, no attribution to any AI. Gates green
 before it. Documentation and PLAN.md updated in the same commit when the task
