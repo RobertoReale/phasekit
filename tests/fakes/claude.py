@@ -232,7 +232,9 @@ def main():
         tick_a1()
         git("add", "-A")
         git("commit", "-q", "-m", "feat: A.1")
-        text = "Done.\n\nLESSONS\nNONE"
+        # PK_FINAL: the final message in place of the usual one, so a test can end it with
+        # the LESSONS block it needs (tests/contract/test_lessons.py).
+        text = env("PK_FINAL") or "Done.\n\nLESSONS\nNONE"
     elif kind == "resume":
         at = int(env("PK_FIX_AT")) if env("PK_FIX_AT") else 1
         # PK_ASK_ON_FIX=1: the first fix round undoes its commit and stops to ask, as a real

@@ -24,26 +24,26 @@ Nothing here depends on the day or the time zone the tests run in:
 - The sandbox's path is replaced with <repo> in the dashboard's one line that names a file.
 
 Nor on the code page. pwsh writes a redirected stdout in the console's code page (850, 437...),
-not UTF-8, so its bytes are decoded with the code page it reports itself, and the Python port's
-as UTF-8. The dashboard's bar (U+2588, U+2591) is in every OEM code page; its em dashes are not
+or in UTF-8 while another phasekit sharing the console runs an agent or a gate. So its bytes are
+read as UTF-8 when they are valid UTF-8, and in the OEM code page otherwise
+(conftest.decode_stdout). The Python port's are read as UTF-8. The dashboard's bar (U+2588,
+U+2591) is in every OEM code page; its em dashes are not
 and pwsh writes them as "-", so dashes are folded to "-" on both sides. The golden files are
 UTF-8.
 """
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 import socket
-import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from conftest import git, guard_fakes, init_repo, run_bounded, write
+from conftest import decode_stdout, git, guard_fakes, init_repo, run_bounded, write
 
 FIXTURES = Path(__file__).with_name("rendering")
 GOLDEN = FIXTURES / "golden"
@@ -91,24 +91,15 @@ def frozen(**extra: str | None) -> dict[str, str | None]:
     return {"PHASEKIT_NOW": local_iso(NOW), **extra}
 
 
-@functools.lru_cache(maxsize=None)
-def pwsh_code_page() -> str:
-    """The encoding pwsh writes a redirected stdout in, asked of a pwsh started the same way."""
-    proc = subprocess.run(["pwsh", "-NoProfile", "-Command", "[Console]::OutputEncoding.CodePage"],
-                          stdin=subprocess.DEVNULL, capture_output=True, check=True)
-    return f"cp{int(proc.stdout.decode('ascii').strip())}"
-
-
 def render(phasekit, *args: str, env: dict[str, str | None]) -> tuple[int, str]:
     """
     Runs phasekit as the `phasekit` fixture does, and decodes its stdout as the implementation
-    wrote it: the code page for pwsh, UTF-8 for Python. Dashes folded, LF line endings.
+    wrote it (conftest.decode_stdout). Dashes folded, LF line endings.
     """
     full_env = phasekit.environment(env)
     guard_fakes(full_env)
     code, out, _ = run_bounded(phasekit.command + list(args), cwd=phasekit.cwd, env=full_env, timeout=600)
-    encoding = pwsh_code_page() if phasekit.impl == "pwsh" else "utf-8"
-    text = out.decode(encoding, errors="replace").replace("\r\n", "\n")
+    text = decode_stdout(phasekit.impl, out).replace("\r\n", "\n")
     return code, text.replace("—", "-").replace("–", "-")
 
 

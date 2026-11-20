@@ -1187,7 +1187,7 @@ Ticked only when the commit exists.
 - [x] 2.5 Contract: limits, accounts, models
 - [x] 2.6 Contract: resilience
 - [x] 2.7 Contract: rendering
-- [ ] 2.8 Contract: lessons and draft
+- [x] 2.8 Contract: lessons and draft
 - [ ] 3.1 Package skeleton
 - [ ] 3.2 Config
 - [ ] 3.3 Plan

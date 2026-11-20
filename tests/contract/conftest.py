@@ -60,6 +60,7 @@ FAKE_VARS = (
     "PK_CLAUDE_AUTH_ACCOUNTS", "PK_CLAUDE_LOGGED_OUT", "PK_AGY_MODELS", "PK_AGY_LIMIT",
     "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
     "PK_STALL", "PK_STALL_SECONDS", "PK_CRASH", "PK_DEAD_SESSION", "PK_TRANSIENT", "PK_ORPHAN",
+    "PK_FINAL",
 )
 
 # How long one phasekit call may take before its process tree is killed and the test fails.
@@ -266,6 +267,33 @@ def run_bounded(argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout: 
         kill_tree(proc)
         raise
     return proc.returncode, out, err
+
+
+def oem_code_page() -> str:
+    """The system's OEM code page (cp850, cp437...), a console's default; UTF-8 off Windows."""
+    if sys.platform != "win32":
+        return "utf-8"
+    import ctypes
+    return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+
+
+def decode_stdout(impl: str, raw: bytes) -> str:
+    """
+    What an implementation wrote to a redirected stdout, as text. The Python port writes UTF-8.
+    pwsh writes in its console's code page, and that code page is not fixed for a whole run:
+    phasekit switches the console to UTF-8 while an agent or a gate runs (Invoke-Agent and
+    Invoke-Gates in lib/PhaseKit.ps1), and processes started from a shell with no console share
+    one. So a pwsh can start in either code page, depending on what another worker is doing, and
+    asking a pwsh for its code page races the same way. Bytes that are valid UTF-8 are read as
+    UTF-8; anything else is read in the OEM code page, which no process can switch (an OEM code
+    page's box and accented characters are never valid UTF-8).
+    """
+    if impl != "pwsh":
+        return raw.decode("utf-8", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(oem_code_page(), errors="replace")
 
 
 class PhaseKit:

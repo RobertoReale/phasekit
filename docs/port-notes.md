@@ -526,3 +526,71 @@ newest comes last.
 - **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 31 of 31 in 283.0 s (clock.tests.ps1
   new); contract-coverage 42 of 42 keys; the contract gate went from 281 tests to 293 (292
   passed, the git-lock test skipped) in 639.7 s.
+
+## 2.8 Contract: lessons and draft
+
+- **One file, test_lessons.py,** mirrors tests/lessons.tests.ps1 section by section (the map is
+  in tests/README.md, "Lessons and draft"). It covers `lessons`, `lessons add` (with `-Text`
+  and `-File`) and `lessons drop`; the LESSONS block of a run's final message with every
+  operation and every rejection reason; `lessonsMax` and `lessonsMaxChars`; writers at once
+  under the lock; and `draft -DryRun`.
+- **Deviation: the Python fake gained `PK_FINAL`, outside the blast radius (new tests under
+  tests/contract).** The fake's `run` call always ended with "LESSONS / NONE", so no run could
+  carry a block to apply. With `PK_FINAL` set, its text is the final message. Without it,
+  nothing changes. It is added to the harness's FAKE_VARS and documented in tests/README.md.
+  The pwsh fake does not have it, because the contract never uses that fake.
+- **Deviation: test_rendering.py (2.7) and conftest.py changed, to fix a flaky decode.** The
+  first full contract run failed two dashboard golden tests with the bar read as U+FFFD; both
+  passed alone. Invoke-Agent and Invoke-Gates switch `[Console]::OutputEncoding` to UTF-8 while
+  they run, and processes started from a shell with no console share one console, so a pwsh
+  started by one xdist worker can inherit UTF-8 or the OEM code page depending on what another
+  worker is doing. The 2.7 probe ("ask a pwsh for its code page", cached) races the same way.
+  `conftest.decode_stdout` now reads bytes that are valid UTF-8 as UTF-8 and anything else in
+  the OEM code page (GetOEMCP), which no process can switch; test_rendering.py and
+  test_lessons.py both use it. The golden files are unchanged.
+- **Seeded stores, not fresh ones, wherever an order matters.** `added` comes from the real
+  clock, to the minute, and two lessons added in the same minute with equal scores rank in no
+  fixed order. So the cap, the list and the budget tests write lessons.json themselves, with
+  distinct scores or dates far in the past.
+- **The lock is held from Python the way .NET holds it:** an open handle (with its first byte
+  locked) on Windows, and an exclusive `flock` elsewhere, which is how .NET implements
+  `FileShare.None` there. A Python port must take a lock that conflicts with both, so that a
+  pwsh and a Python phasekit writing the same store still serialise.
+- **Draft is checked against the template the prompt names.** The expected prompt is built
+  from `<installed at>/templates/DRAFT.md` with `{{PROJECT}}`, `{{PHASEKIT}}`, `{{TODAY}}` and
+  `{{SEED}}` filled, so it does not depend on where the Python port keeps its templates. The
+  tests also check that `claude` is never called and that the folder stays empty.
+- **Behaviour pinned as it is, not changed** (no behaviour change in a port task):
+  - `draft`'s `{{TODAY}}` reads the real clock and ignores `PHASEKIT_NOW`, which 2.7 limited to
+    rendering. The test accepts the date from before or after the call.
+  - Adding by hand exactly the text already added prints nothing and exits 0: the operation's
+    fingerprint is already in `applied`, so it is skipped without a word. A lesson that is the
+    same but worded differently prints "L1 already known".
+  - The prompt's lesson list stops at the first lesson that does not fit `lessonsMaxChars`. A
+    shorter, lower-ranked lesson after it is not tried. A budget smaller than the best lesson
+    gives "(none yet)" even when other lessons are kept.
+  - A target's CONFIRM of a lesson it already confirmed, with a different note, is skipped
+    without a word. With the same note it is skipped by its fingerprint, also without a word.
+  - A LESSONS block of `NONE` still writes the store: the block is found (lib/PhaseKit.ps1,
+    ConvertFrom-LessonOps sets `found` on the LESSONS line), and the collector saves the store
+    whether or not there were operations, so a first run writes an empty lessons.json
+    (`nextId` 1, nothing listed, retired or applied). Fix round 1: the test was first named
+    "leaves no store" and checked nothing about the store; it now pins the empty store.
+- **Noticed, not acted on:**
+  - `draft -DryRun` prints the template with its own line endings. On a Windows checkout
+    (autocrlf) that means CRLF, which the test folds.
+  - In the console's OEM code page, pwsh writes DRAFT.md's two em dashes as "-", the same as in
+    2.7.
+  - phasekit's switch of the console to UTF-8 (Invoke-Agent, Invoke-Gates) is visible to every
+    process sharing that console while it lasts, and is never restored if the process is
+    killed mid-run. A product issue, not fixed here; the Python port need not copy it.
+- **Gates:** plan lint "40 task(s), 0 warning(s)"; pwsh suite 31 of 31 test files, 211.3 s;
+  contract coverage all 42 config keys; contract (pwsh) 322 passed, 1 skipped in 482.72 s
+  (the skip is the git-lock test, as before). The first contract run, before the decode fix,
+  had 2 failed, 320 passed, 1 skipped.
+- **Gates after fix round 1:** plan lint "40 task(s), 0 warning(s)"; pwsh suite 31 of 31 test
+  files, 290.9 s; contract coverage all 42 config keys; contract (pwsh) 322 passed, 1 skipped
+  in 688.84 s. The first suite run of the round had 30 of 31 (stall.tests.ps1, "a runner that
+  lost its console mid-run": 2 cases, in 465.2 s instead of the usual ~211 s), and failed the
+  same way alone (305 s). A second run alone passed (243 s), and the full rerun passed. The
+  round changed only test_lessons.py and docs, nothing stall.tests.ps1 runs.

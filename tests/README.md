@@ -128,6 +128,7 @@ never runs `doctor -Live`.
 | `PK_STALL` | claude (Python fake only) | the first run goes quiet: `hang` (no output), `idle` (Antigravity's idle line, then none), each for `PK_STALL_SECONDS` (default 300); `talk`: a status line a second, for `PK_STALL_SECONDS` (default 6); `killhost` (Windows): stops the console hosts of the runner named in the temporary repository's mark, once that runner's command line names the repository, then hangs like `hang`. Then it does its work |
 | `PK_STALL_SECONDS` | claude (Python fake only) | how long `PK_STALL` lasts, in seconds |
 | `PK_ORPHAN` | claude (Python fake only) | `1`: the first run leaves a sleeper running whose parent has exited, naming the project on its command line (Windows) |
+| `PK_FINAL` | claude (Python fake only) | `<text>`: a `run` call ends with this final message (newlines kept) instead of `Done.` and an empty `LESSONS` block; the contract's lessons tests put the block they need in it |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
 | `PK_AGY_DENY` | agy | `n`: the first `n` `review` calls, and the first `n` `arbiter` calls, are refused a command the way agy 1.5.11 refuses one (a failed `run_command` step, a stderr line, a `SUCCESS` result with an empty response and `denied_actions`). A refused call uses up no verdict |
@@ -150,7 +151,8 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 
 `PK_STALL` and `PK_ORPHAN` exist in the Python fake only: the pwsh fake is a script the runner
 runs inside its own process, which can neither go silent apart from it nor leave a process
-behind. Every contract run uses the Python fake (`tests/fakes`), under either implementation.
+behind. `PK_FINAL` is there only because the contract is its only user. Every contract run
+uses the Python fake (`tests/fakes`), under either implementation.
 
 A prompt longer than phasekit puts on a command line (8,000 characters) comes as a short one
 whose last line is `Prompt file: <path>`. Both fakes read that file, as the real agent is told
@@ -284,5 +286,35 @@ these check the whole screen.
   time, a fixture's UTC stamps are rewritten to the same wall-clock time in this machine's
   zone, and log times are set from local times.
 - **No dependence on the code page.** pwsh writes a redirected stdout in the console's code
-  page (850, 437...), so its bytes are decoded with the code page it reports; the em dash,
-  missing from those code pages, comes out as `-`, so dashes are folded to `-` on both sides.
+  page (850, 437...), or in UTF-8 while another phasekit sharing the console runs an agent or
+  a gate. `conftest.decode_stdout` reads bytes that are valid UTF-8 as UTF-8 and anything else
+  in the OEM code page. The em dash, missing from those code pages, comes out as `-`, so
+  dashes are folded to `-` on both sides.
+
+### Lessons and draft (2.8)
+
+`test_lessons.py` drives the lessons store through the command line and checks what it prints
+and what it leaves in `.phasekit/logs/lessons.json`. It mirrors `lessons.tests.ps1`, which
+checks the same rules in process. It also checks `phasekit draft -DryRun`, which no pwsh test
+runs.
+
+| `lessons.tests.ps1` section | Contract tests |
+|---|---|
+| reading the LESSONS block | `test_a_run_applies_the_lessons_block_of_its_final_message` (every rejection reason), `test_only_the_last_lessons_block_counts` (headings, list markers, fences, `NONE`), `test_lessons_add_refuses_a_malformed_lesson`, `test_the_limits_are_inclusive` |
+| the scoring rules | `test_a_run_applies_the_lessons_block_of_its_final_message` (ADD, the same lesson from another target, CONFIRM once per target and never one's own, WRONG down to retirement, EDIT), `test_lessons_add_starts_a_lesson_from_the_owner_at_score_2` (an operation applied once, a lesson worded alike) |
+| the store on disk | `test_lessons_add_starts_a_lesson_from_the_owner_at_score_2`, `test_lessons_drop_retires_a_lesson_with_the_reason`, `test_a_store_that_cannot_be_read_is_reported_and_left_untouched` |
+| collecting from a log | `test_a_run_applies_the_lessons_block_of_its_final_message`, `test_a_lessons_block_of_none_writes_an_empty_store`, `test_with_lessons_off_a_run_collects_nothing` |
+| what the next agent is told | `test_the_prompt_lists_the_lessons_best_first`, `test_the_prompt_says_none_yet_with_no_lessons` |
+| the settings | `test_over_the_cap_the_lowest_score_and_then_the_oldest_is_retired` (`lessonsMax`), `test_lessons_max_chars_is_the_budget_of_the_list` (`lessonsMaxChars`), `test_lessons_lists_nothing_yet_and_says_lessons_are_off` (`lessons`) |
+| two writers at once | `test_writers_at_once_lose_no_lesson`, `test_a_writer_waits_for_the_lock`, `test_a_lock_held_too_long_fails_the_writer_and_keeps_the_store` |
+
+- **A LESSONS block from a run.** The Python fake's `run` call ends its final message with
+  `PK_FINAL` when it is set, so a test writes the block it needs and runs `phasekit run A.1`.
+- **The lock.** A test holds `lessons.json.lock` the way another phasekit would: on Windows,
+  an open handle (a writer that opens the file without sharing then fails) with its first byte
+  locked; elsewhere, an exclusive `flock`, which is how .NET implements `FileShare.None`.
+- **Draft.** The expected prompt is built from the `templates/DRAFT.md` of the installation the
+  prompt names, with its four placeholders filled. The date is that of the day the command ran,
+  read from the real clock (`PHASEKIT_NOW` does not change it). The output is decoded the same
+  way as in the rendering tests. The tests also check that no `claude` was started and that
+  nothing was written to the folder.
