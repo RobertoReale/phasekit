@@ -20,7 +20,7 @@
   "planSections": ["Problem", "Change", "Blast radius", "Done when"],
 
   "review": true,
-  "reviewModel": ["opus", "agy:gemini-4-hydrogen-high"],
+  "reviewModel": "opus",
   "reviewEffort": "high",
   "fixRounds": ["same", "opus/xhigh", "opus/xhigh"],
 
@@ -36,7 +36,6 @@
   "arbiterEffort": "high",
 
   "switchAccounts": true,
-  "limitFallback": ["agy:claude-opus-5-5-high", "agy:gemini-4-hydrogen-xhigh"],
 
   "usageLimit": {
     "maxRetries": 30,
