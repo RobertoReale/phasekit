@@ -46,7 +46,9 @@
   "gates": [
     { "name": "plan lint", "cwd": ".", "run": "pwsh -NoProfile -File bin/phasekit.ps1 lint" },
     { "name": "pwsh suite", "cwd": ".", "run": "pwsh -NoProfile -File tools/run-tests.ps1" },
-    { "name": "contract (pwsh)", "cwd": ".", "run": "uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }", "slow": true }
+    { "name": "contract (pwsh)", "cwd": ".", "run": "uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }", "slow": true },
+    { "name": "contract (python)", "cwd": ".", "run": "uv run --extra dev python -m pytest -q -n auto tests/contract --impl python", "slow": true },
+    { "name": "python static", "cwd": ".", "run": "uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }" }
   ],
 
   "autoSequence": [

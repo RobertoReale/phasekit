@@ -70,8 +70,8 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 | plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
 | pwsh suite | `pwsh -NoProfile -File tools/run-tests.ps1` | exit 0, every `tests/*.tests.ps1` passes | now |
 | contract (pwsh) | `uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }` | every config key covered, 0 failed | now |
-| contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | [3.1] |
-| python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | [3.1] |
+| contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | now |
+| python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | now |
 
 Python gates run through `uv run`, so the dev tools (pytest, ruff, mypy) live in the project's
 own `.venv` (git-ignored), never in the machine's Python. `uv` is a dev tool, not a dependency
@@ -1188,7 +1188,7 @@ Ticked only when the commit exists.
 - [x] 2.6 Contract: resilience
 - [x] 2.7 Contract: rendering
 - [x] 2.8 Contract: lessons and draft
-- [ ] 3.1 Package skeleton
+- [x] 3.1 Package skeleton
 - [ ] 3.2 Config
 - [ ] 3.3 Plan
 - [ ] 3.4 Git layer

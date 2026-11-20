@@ -23,10 +23,11 @@ task that creates each. Today:
 pwsh -NoProfile -File bin/phasekit.ps1 lint      # 0 errors
 pwsh -NoProfile -File tools/run-tests.ps1        # exit 0, every tests/*.tests.ps1 passes
 uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }   # every config key covered, 0 failed (slow)
+uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # 0 failed; only the areas in tests/contract/ported.txt (slow)
+uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }   # 0 errors
 ```
 
-Later tasks add the Python contract and static checks (3.1). A task that creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the
-same commit.
+A task that creates a gate adds it to `phasekit.json` and to PLAN.md §1 in the same commit.
 
 Gate commands run inside PowerShell, so write them in PowerShell syntax. Python gates run
 through `uv run`, so the dev tools stay in the project's `.venv`, never in the machine's

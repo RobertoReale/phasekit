@@ -190,7 +190,7 @@ live in the project's `.venv` through `uv`, never in the machine's Python:
 ```powershell
 uv run --extra dev python tools/contract-coverage.py                          # every config key in a test (2.3)
 uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh     # with the line above, the "contract (pwsh)" gate
-uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # the ported areas only (3.1)
+uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # the "contract (python)" gate: the ported areas only
 uv run --extra dev python -m pytest -q tests/contract/test_smoke.py           # one file, serial
 ```
 
