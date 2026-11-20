@@ -1,0 +1,2 @@
+# The areas of tests/contract/conftest.py AREAS that are ported to Python, one per line.
+config

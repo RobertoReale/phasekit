@@ -641,3 +641,72 @@ newest comes last.
   contract coverage all 42 config keys; contract (pwsh) 322 passed, 1 skipped in 469.28 s;
   contract (python) no tests selected, exit 0; python static: ruff "All checks passed!", mypy
   "no issues found in 3 source files".
+
+## 3.2 Config
+
+- **`src/phasekit/config.py`** ports `Find-PhaseKitConfig` and `Get-PhaseKitConfig`: the same
+  defaults, the same truthiness tests (`false`, `0` and `""` mean "not set" for the keys read
+  with `if ($raw.$k)`; `[bool]` of a string is true), numbers parsed from their text, relative
+  paths joined to the config's folder and collapsed, and the same error messages. The result
+  is a `Config` dataclass with the keys in snake_case (`log_dir`, `review_models`).
+- **Version:** `1.0.0`, the value of `$script:PhaseKitVersion` (the plan's "0.2" is stale). The
+  line is `phasekit 1.0.0 (python 3.13.1, <platform>)`: the middle word names the implementation,
+  where pwsh says `pwsh 7.x`. `test_version_is_one_line_on_stdout` now accepts either.
+- **`help`** is ported with the config area, as 3.1 promised: `helptext.py` holds the text of
+  `Show-Help` word for word, written to stdout as UTF-8 (it has an em dash). An unknown or
+  missing command prints it and exits 0, as in pwsh.
+- **`lint` and `doctor` are only partly there.** Both report a config that cannot be used
+  exactly as `Invoke-Lint` / `Invoke-Doctor` do (`ERROR    phasekit.json   <message>`, exit 1).
+  With a usable config they still say "not ported yet" and exit 2: the plan lint is 3.3, the
+  doctor findings come with their areas. This is what lets the `config`-only contract tests
+  (`test_every_validation_error`, `test_no_config_here_or_above`, `test_doctor_on_a_broken_config`)
+  run against Python.
+- **Contract marks corrected** (the plan's blast radius did not list tests, but "every test
+  marked `config` passes" is only meaningful if the mark is true):
+  - `test_values_that_are_accepted` and `test_a_config_with_every_key_is_accepted` need a
+    successful `lint` (and a dry run): `plan` (and `prompt`) added.
+  - `test_status_names_the_code_dir` needs `status`: marked `plan, git, config` like its siblings.
+  - `test_version_is_one_line_on_stdout` accepts `(pwsh ` or `(python `.
+- **Malformed JSON** in phasekit.json: pwsh surfaces `ConvertFrom-Json`'s own error; Python
+  reports `phasekit.json: cannot read <path>: <reason>` instead. No contract test pins it.
+- **Not carried over:** a `tiers` value that is not an object, and a `reviewModel` of
+  unusual JSON types (objects), are not read the way PowerShell would enumerate their
+  properties; they are not in any contract test.
+- **A usageLimit value PowerShell cannot cast to `[int]`** (`"maxRetries": "lots"`) throws inside
+  `Get-PhaseKitConfig`, and `lint`/`doctor` print it as the `ERROR` line. `_to_int` raises
+  `ConfigError` with PowerShell's cast message (`Cannot convert value "lots" to type
+  "System.Int32". Error: "The input string 'lots' was not in a correct format."`), so the
+  Python commands do the same. Pinned by `test_usage_limit_that_is_not_a_number`.
+- **One-element arrays in truthiness tests and `[bool]` casts.** PowerShell gives a one-element
+  array the truthiness of its element (`@("")`, `@(0)`, `@($false)` are false; two or more
+  elements are true; `@()` is false). `ps_truthy` does the same, so `"reviewModel": [""]` keeps the
+  default reviewer and `"notify": [false]` is false, as in pwsh. Pinned by
+  `test_a_one_element_array_takes_its_elements_truthiness` (reviewModel) under pwsh;
+  `notify` is not observable through a ported command yet.
+- **Deviation from the blast radius: a pwsh fix in `Stop-ProcessTree` (`lib/PhaseKit.ps1`).**
+  This is the one change in this commit that is not part of the config port, and it changes pwsh
+  behaviour. Why it is here: the merge gates of 3.2 failed in `tests/stall.tests.ps1` ("a runner
+  that lost its console mid-run") and in the contract test
+  `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark`. Both also fail at `486086b`,
+  before any 3.2 change, so 3.2 did not cause them. The fix round asked for the cause to be fixed
+  "anyway if it is within reach", and rule 2 needs green gates before the commit.
+  - **The cause, measured on 2026-11-21 (pwsh 7.6.10, Windows 10.0.26300).** Once the runner's
+    console host is gone, `& taskkill.exe` behaves differently depending on the thread:
+    - On the main thread it throws (0xE9). This is the case the fallback walk of 1.13 handles.
+    - From a `Start-ThreadJob` thread, which is where the stall guard runs, it hangs:
+      `taskkill.exe` starts and never ends. The agent is never stopped, and the runner waits on
+      it until the test's 240 s timeout.
+  - **What changed.** `Stop-ProcessTree` now starts `taskkill.exe` with
+    `[Diagnostics.Process]::Start`:
+    - The path is `[Environment]::SystemDirectory`. It was resolved through `PATH` before.
+    - It runs with no window, with stdout and stderr redirected and drained, and with a bounded
+      30 s wait.
+    - The exit codes 0 and 128 still count as done.
+    - When taskkill cannot start, or does not end in time, the existing walk does the job, as it
+      already did when `&` threw.
+    - A runner that still has its console stops the same tree as before.
+  - **Rule 5.** No Python code reproduces `Stop-ProcessTree` yet, so this creates no divergence
+    between the implementations.
+  - **Rule 1.** The fix round asked for the fix to be folded into this task's commit, so it was.
+  - **For 3.9.** 3.9 ports the stall guard and the process launch. Its `Stop-ProcessTree` must
+    start taskkill the same way: no console needed, and a bounded wait before the walk.
