@@ -1,0 +1,8 @@
+[phasekit] phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)
+{"event":"init","conversation_id":"deadbeef-1111-4222-8333-444455556666","init":{"model":"gemini-3-pro-high","cwd":"C:\\work\\shop"}}
+{"event":"step_update","step_update":{"conversation_id":"deadbeef-1111-4222-8333-444455556666","step_index":0,"state":"DONE","step_type":"user_input","text_delta":"Read AGENT-RULES.md, then execute task A.3 of PLAN.md."}}
+warning: model quota is running low
+error: request failed: RESOURCE_EXHAUSTED
+AGY_ERROR: {"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Your quota will reset after 2h14m."}
+{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED: You have exhausted your capacity on this model.","num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}}
+[phasekit] Usage limit reached for agy:gemini-3-pro-high. Resets at 12:44.

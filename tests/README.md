@@ -213,7 +213,7 @@ is green.
 | `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
 
 Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
-and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` and `PHASEKIT_DETACHED` unset, and none of the
+and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR`, `PHASEKIT_DETACHED` and `PHASEKIT_NOW` unset, and none of the
 fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
 "approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
 and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
@@ -257,3 +257,32 @@ user could reach, maps to the behaviour it serves. Its unit check stays in the p
 | stall | a runner that lost its console mid-run | `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark` (`PK_STALL=killhost`) |
 | stall | this repository, after both sequences | every contract test runs in its own temporary repository, and the fakes refuse any other (`killhost` checks the repository and the runner before acting) |
 | stall | settings | `test_config::test_every_validation_error` and `test_values_that_are_accepted` (their `stallMinutes` rows), `test_stall_minutes_0_waits_for_the_agent_as_before`. The 45-minute default shows only after 45 silent minutes, so it stays in `stall.tests.ps1` |
+
+### Rendering: golden files and a frozen clock (2.7)
+
+`test_rendering.py` pins what a user reads, character for character: `phasekit logs` and
+`logs -Full` over four recorded streams, and `phasekit dashboard` mid-sequence, stopped over a
+killed runner, and finished. It mirrors `stream.tests.ps1`, whose cases check pieces of a line;
+these check the whole screen.
+
+- **Inputs** are recorded logs, trimmed and anonymised, in `tests/contract/rendering/`:
+  `claude.log` and `claude-failed.log` (stream-json), `agy.log` and `agy-quota.log` (agy
+  events and the plain lines around them). **Expected screens** are in
+  `tests/contract/rendering/golden/`, UTF-8. After a deliberate change of rendering, rewrite
+  them and read the diff, which is the change a user will see:
+
+  ```powershell
+  $env:PK_UPDATE_GOLDEN = '1'; uv run --extra dev python -m pytest -q tests/contract/test_rendering.py; Remove-Item Env:PK_UPDATE_GOLDEN
+  ```
+
+- **`PHASEKIT_NOW`** (an ISO 8601 instant) freezes the clock that rendering reads: the age of
+  a log, an agy event's time, "today" for an account reading, the forecast. With an offset or
+  `Z` it is that instant; without one it is UTC. Unset, empty or unparseable, it is the real
+  clock. The harness unsets it for every call; a test sets it when it wants it.
+  `clock.tests.ps1` is its pwsh test.
+- **No dependence on the day or the time zone.** The clock is frozen at 2026-06-10 10:30 local
+  time, a fixture's UTC stamps are rewritten to the same wall-clock time in this machine's
+  zone, and log times are set from local times.
+- **No dependence on the code page.** pwsh writes a redirected stdout in the console's code
+  page (850, 437...), so its bytes are decoded with the code page it reports; the em dash,
+  missing from those code pages, comes out as `-`, so dashes are folded to `-` on both sides.

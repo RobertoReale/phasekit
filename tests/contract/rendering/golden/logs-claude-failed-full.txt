@@ -1,0 +1,11 @@
+
+  phase-A.1-20260610-102800.log
+  last written 10:28:01  (2 min ago)
+
+[phasekit] phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)
+[phasekit] account main
+[phasekit] resuming session 5e6fb40d-de60-4057-a589-2495874c0fae
+
+10:30:00  FAILED  error_during_execution  turns=0
+          No conversation found with session ID: 5e6fb40d-de60-4057-a589-2495874c0fae
+          The session may have been made on another machine.

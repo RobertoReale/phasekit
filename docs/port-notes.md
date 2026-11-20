@@ -491,3 +491,38 @@ newest comes last.
   - `resume` reports failure (exit 1) when the relaunched runner is slow to announce itself,
     though the runner then carries on.
 - **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 30 of 30 in 435.6 s; contract-coverage 42 of 42 keys; the contract gate went from 250 tests in about 626 s to 281 (280 passed, the git-lock test skipped) in 778 s. The resilience tests are the longest: each waits for a real guard, pause or resume. Run again inside the detached sequence, after the `PHASEKIT_DETACHED` fix: the pwsh suite 30 of 30 in 204.6 s, the contract gate 280 passed and 1 skipped in 641 s.
+
+## 2.7 Contract: rendering
+
+- **`PHASEKIT_NOW` freezes the clock that rendering reads, and nothing else.** Get-PhaseKitNow
+  (lib/PhaseKit.ps1) answers "what time is it" for what `logs`, `logs -Full`, `dashboard`,
+  `steps` and the forecast print: a log's age, the time of an agy event or of a claude line
+  with no stamp of its own, "today" for an account reading, the dashboard's clock and the
+  forecast's start. Timers, deadlines, the watchdog, the stall guard and the stamps in log
+  names keep the real clock: frozen, they would never fire or would all collide. The Python
+  port must honour the variable at the same reads.
+- **What the value means:** an ISO 8601 instant. With an offset or `Z`, that instant; without
+  one, UTC (so a value means the same instant on every machine). It is shown in local time.
+  Unset, empty, blank or unparseable: the real clock, silently, so a stray value can never stop
+  a run. tests/clock.tests.ps1 pins each case, and that unset changes nothing.
+- **The harness unsets it** (conftest.py, with `PHASEKIT_DETACHED`): a frozen clock is a test's
+  own choice, never one left in the caller's shell.
+- **Golden files, one test file.** test_rendering.py mirrors tests/stream.tests.ps1: eight
+  `logs` screens (four recorded streams, compact and full) and three dashboards (mid-sequence
+  on another machine's runner, stopped over a killed runner, finished). `PK_UPDATE_GOLDEN=1`
+  rewrites them.
+- **Time-zone independence:** the clock is frozen at a local wall-clock time, and the fixtures'
+  UTC stamps (`timestamp`, a rate limit's `resetsAt`) are rewritten to the same wall-clock time
+  in the zone the test runs in. A golden file therefore reads the same in any zone.
+- **Encoding.** pwsh writes a redirected stdout in the console's OEM code page (850 here), not
+  UTF-8, and writes the em dash, which that code page lacks, as "-". The test decodes pwsh's
+  bytes with the code page pwsh reports and folds dashes to "-" on both sides; the Python
+  port's output is read as UTF-8 and must match once folded. The dashboard's bar characters
+  (U+2588, U+2591) survive in every OEM code page.
+- **Noticed, not acted on:**
+  - Piped or redirected, pwsh's `dashboard` is not UTF-8: a reader that assumes UTF-8 (a log
+    viewer, Python's default on Windows) sees the bar as mojibake. Changing the CLI's output
+    encoding is a behaviour change outside a port task.
+- **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 31 of 31 in 283.0 s (clock.tests.ps1
+  new); contract-coverage 42 of 42 keys; the contract gate went from 281 tests to 293 (292
+  passed, the git-lock test skipped) in 639.7 s.

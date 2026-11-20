@@ -1,0 +1,23 @@
+
+  phasekit  repo                                               10/06 10:30
+
+  █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1 / 3   33%
+
+  now       A.2   totals with tax                             running 30m
+            on sonnet / effort medium   context 37k
+  so far    9 requests, 34 new in, 284k cache read, 23k cache write, 1.4k out
+  runner    marked as running on build-box, which is not this machine
+  next      A.3
+  model     sonnet / effort medium   except A.3 opus/high
+
+  pace      typical target 40m   quickest quarter 40m   (1 measured)
+            1h 15m per target as it has actually gone, waits included
+
+  left      2 targets   ~1h 20m of work   ~2h 30m at the observed pace
+  accounts   main   5h 31% (resets 12:00)   read 10:28
+  since     10/06 09:15   (1h 15m elapsed)
+
+  A █░░ 1/3
+
+            what each phase and target is:  phasekit steps
+

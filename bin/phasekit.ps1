@@ -1908,7 +1908,7 @@ function Invoke-Logs {
     $newest = Get-NewestLog -LogDir $cfg.logDir
     if (-not $newest) { Write-Host 'No logs yet.'; return 0 }
 
-    $age = [math]::Round(((Get-Date) - $newest.LastWriteTime).TotalMinutes)
+    $age = [math]::Round(((Get-PhaseKitNow) - $newest.LastWriteTime).TotalMinutes)
     Write-Host ''
     Write-Host "  $($newest.Name)" -ForegroundColor Cyan
     Write-Host "  last written $($newest.LastWriteTime.ToString('HH:mm:ss'))  ($age min ago)" -ForegroundColor DarkGray

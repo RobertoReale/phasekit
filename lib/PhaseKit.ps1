@@ -17,6 +17,29 @@ function Get-PhaseKitVersionLine {
     return "phasekit $script:PhaseKitVersion (pwsh $($PSVersionTable.PSVersion), $os)"
 }
 
+function Get-PhaseKitNow {
+    <#
+        The current instant, as this machine's local time: what `logs` and `dashboard` print
+        and compare file times against.
+
+        PHASEKIT_NOW, an ISO 8601 instant (2026-06-10T10:30:00+02:00, or ...Z), freezes it,
+        so a rendering test reads the same on whatever day it runs. An instant without an
+        offset is read as UTC. Unset, empty or unparseable, this is Get-Date.
+
+        Only "what time is it" reads go through here. Waits, deadlines, timeouts and the
+        stall guard keep the real clock: frozen, they would never end.
+    #>
+    $frozen = $env:PHASEKIT_NOW
+    if ($frozen) {
+        $at = [datetimeoffset]::MinValue
+        if ([datetimeoffset]::TryParse($frozen.Trim(), [cultureinfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref] $at)) {
+            return $at.LocalDateTime
+        }
+    }
+    return Get-Date
+}
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -1996,7 +2019,7 @@ function Write-StreamLine {
         try { $script:LastStreamTime = ([datetime] $ev.timestamp).ToLocalTime() } catch { }
     }
     $t = if ($script:LastStreamTime) { $script:LastStreamTime.ToString('HH:mm:ss') }
-         else { (Get-Date).ToString('HH:mm:ss') }
+         else { (Get-PhaseKitNow).ToString('HH:mm:ss') }
 
     if ($SessionFile -and $ev.session_id -and $ev.session_id -ne $script:SessionId) {
         $script:SessionId = $ev.session_id
@@ -2297,7 +2320,7 @@ function Write-AgyStreamEvent {
     #>
     param([Parameter(Mandatory)] $Event, [string] $SessionFile)
 
-    $t = (Get-Date).ToString('HH:mm:ss')
+    $t = (Get-PhaseKitNow).ToString('HH:mm:ss')
     $cid = Get-AgyConversationId -Event $Event
     if ($SessionFile -and $cid -and "agy:$cid" -ne $script:SessionId) {
         $script:SessionId = "agy:$cid"
@@ -4938,7 +4961,7 @@ function Get-AccountReadings {
     #>
     param(
         [Parameter(Mandatory)] [string] $LogDir,
-        [datetime] $Now = (Get-Date),
+        [datetime] $Now = (Get-PhaseKitNow),
         [int] $Days = 8
     )
     $out = @{}
@@ -5089,7 +5112,7 @@ function Format-AccountLines {
         [object[]] $Accounts = @(Get-ClaudeAccounts),
         [string] $Active = '',
         $Limits = (Read-AccountLimits),
-        [datetime] $Now = (Get-Date)
+        [datetime] $Now = (Get-PhaseKitNow)
     )
     $inv = [cultureinfo]::InvariantCulture
     $lines = @()
@@ -5714,7 +5737,7 @@ function Get-CompletionForecast {
     )
 
     # PowerShell unwraps a Nullable, so a given -At is already a [datetime] here.
-    $nowUtc = if ($null -ne $At) { ([datetime] $At).ToUniversalTime() } else { (Get-Date).ToUniversalTime() }
+    $nowUtc = if ($null -ne $At) { ([datetime] $At).ToUniversalTime() } else { (Get-PhaseKitNow).ToUniversalTime() }
     $now = ConvertTo-UnixSeconds $nowUtc
 
     $done = @($Frame.rows | Where-Object { $_.state -eq 'done' })
@@ -6494,7 +6517,7 @@ function Get-DashboardFrame {
     $stats = Get-TargetLogStats -LogDir $Config.logDir
     $labels = Get-LedgerLabels -PlanLines $snapshot.planLines
     $outline = Get-PlanOutline -PlanLines $snapshot.planLines
-    $now = Get-Date
+    $now = Get-PhaseKitNow
 
     $rows = @()
     foreach ($item in $sequence) {
