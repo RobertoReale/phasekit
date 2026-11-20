@@ -470,6 +470,11 @@ newest comes last.
 - **An em dash in the runner's output comes through either way.** In one gate run, the crash and
   network-error lines read back with "-", and in the next with "—", depending on the code page
   of the console the runner got. Those two tests fold "—" into "-" before comparing (`undashed`).
+- **The harness unsets `PHASEKIT_DETACHED`.** A detached runner sets it, and everything the
+  runner starts inherits it, the gates included. `phasekit auto -Detach` then stays in the
+  foreground, as it should inside a detached runner. Run by the 2.6 sequence itself, the gate
+  failed the five `-Detach` tests ("Detached: pid" never printed). stall.tests.ps1 already
+  cleared the variable for its own detached runs.
 - **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
   - **The watchdog cannot restart a runner.**
     - Cause: tools/watchdog.ps1 calls `& $phasekit @argv` with an array, and splatting an array
@@ -485,4 +490,4 @@ newest comes last.
     say) keeps every stale lock in place.
   - `resume` reports failure (exit 1) when the relaunched runner is slow to announce itself,
     though the runner then carries on.
-- **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 30 of 30 in 435.6 s; contract-coverage 42 of 42 keys; the contract gate went from 250 tests in about 626 s to 281 (280 passed, the git-lock test skipped) in 778 s. The resilience tests are the longest: each waits for a real guard, pause or resume.
+- **Gates:** lint 40 tasks, 0 warnings; the pwsh suite 30 of 30 in 435.6 s; contract-coverage 42 of 42 keys; the contract gate went from 250 tests in about 626 s to 281 (280 passed, the git-lock test skipped) in 778 s. The resilience tests are the longest: each waits for a real guard, pause or resume. Run again inside the detached sequence, after the `PHASEKIT_DETACHED` fix: the pwsh suite 30 of 30 in 204.6 s, the contract gate 280 passed and 1 skipped in 641 s.

@@ -213,7 +213,7 @@ is green.
 | `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
 
 Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
-and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` unset, and none of the
+and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR` and `PHASEKIT_DETACHED` unset, and none of the
 fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
 "approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
 and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
