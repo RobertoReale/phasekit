@@ -1,0 +1,278 @@
+"""
+The contract of what a user reads (PLAN.md 2.7): `phasekit logs`, `phasekit logs -Full` and
+`phasekit dashboard`, pinned character for character by golden files.
+
+Mirrors tests/stream.tests.ps1 (the compact and the detailed view of a stream), whose cases
+check pieces of a rendered line; these check the whole screen.
+
+The inputs are recorded stream logs, trimmed and anonymised, in tests/contract/rendering/:
+claude.log and claude-failed.log (Claude Code's stream-json), agy.log and agy-quota.log
+(Antigravity's events and the plain lines around them). The expected screens are in
+tests/contract/rendering/golden/. To rewrite them after a deliberate change of rendering:
+
+    PK_UPDATE_GOLDEN=1 uv run --extra dev python -m pytest -q tests/contract/test_rendering.py
+
+then read the diff: it is the change a user will see.
+
+Nothing here depends on the day or the time zone the tests run in:
+
+- PHASEKIT_NOW freezes the clock at 2026-06-10 10:30 on this machine's wall clock.
+- A fixture's "timestamp" (and a rate limit's "resetsAt") is written in UTC and stands for
+  the same wall-clock time here: the test rewrites it with this machine's offset, so the
+  times on screen are the fixture's own, in any zone.
+- Log times are set from local wall-clock times.
+- The sandbox's path is replaced with <repo> in the dashboard's one line that names a file.
+
+Nor on the code page. pwsh writes a redirected stdout in the console's code page (850, 437...),
+not UTF-8, so its bytes are decoded with the code page it reports itself, and the Python port's
+as UTF-8. The dashboard's bar (U+2588, U+2591) is in every OEM code page; its em dashes are not
+and pwsh writes them as "-", so dashes are folded to "-" on both sides. The golden files are
+UTF-8.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+import re
+import socket
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from conftest import git, guard_fakes, init_repo, run_bounded, write
+
+FIXTURES = Path(__file__).with_name("rendering")
+GOLDEN = FIXTURES / "golden"
+UPDATE = os.environ.get("PK_UPDATE_GOLDEN") == "1"
+
+# The frozen "now", as a wall-clock time on this machine. Far from any DST change.
+NOW = datetime(2026, 6, 10, 10, 30, 0)
+
+STAMP = re.compile(r'"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z"')
+RESETS = re.compile(r'"resetsAt":(\d+)')
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def local_iso(wall: datetime) -> str:
+    """A wall-clock time on this machine as an ISO 8601 instant with its offset."""
+    return wall.astimezone().isoformat()
+
+
+def localise(text: str) -> str:
+    """The fixture's UTC times, moved to the same wall-clock times in this machine's zone."""
+    def stamp(m: re.Match[str]) -> str:
+        wall = datetime.fromisoformat(m.group(1))
+        return f'"timestamp":"{local_iso(wall)}"'
+
+    def resets(m: re.Match[str]) -> str:
+        wall = datetime.fromtimestamp(int(m.group(1)), timezone.utc).replace(tzinfo=None)
+        return f'"resetsAt":{int(wall.timestamp())}'
+
+    return RESETS.sub(resets, STAMP.sub(stamp, text))
+
+
+def fixture(name: str) -> str:
+    return localise((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def put_log(path: Path, text: str, written: datetime) -> Path:
+    """A log as phasekit leaves it, last written at `written` (local wall clock)."""
+    write(path, text)
+    at = written.timestamp()
+    os.utime(path, (at, at))
+    return path
+
+
+def frozen(**extra: str | None) -> dict[str, str | None]:
+    return {"PHASEKIT_NOW": local_iso(NOW), **extra}
+
+
+@functools.lru_cache(maxsize=None)
+def pwsh_code_page() -> str:
+    """The encoding pwsh writes a redirected stdout in, asked of a pwsh started the same way."""
+    proc = subprocess.run(["pwsh", "-NoProfile", "-Command", "[Console]::OutputEncoding.CodePage"],
+                          stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    return f"cp{int(proc.stdout.decode('ascii').strip())}"
+
+
+def render(phasekit, *args: str, env: dict[str, str | None]) -> tuple[int, str]:
+    """
+    Runs phasekit as the `phasekit` fixture does, and decodes its stdout as the implementation
+    wrote it: the code page for pwsh, UTF-8 for Python. Dashes folded, LF line endings.
+    """
+    full_env = phasekit.environment(env)
+    guard_fakes(full_env)
+    code, out, _ = run_bounded(phasekit.command + list(args), cwd=phasekit.cwd, env=full_env, timeout=600)
+    encoding = pwsh_code_page() if phasekit.impl == "pwsh" else "utf-8"
+    text = out.decode(encoding, errors="replace").replace("\r\n", "\n")
+    return code, text.replace("—", "-").replace("–", "-")
+
+
+def check_golden(name: str, got: str) -> None:
+    assert not ANSI.search(got), f"{name}: the output carries terminal escapes"
+    path = GOLDEN / name
+    if UPDATE:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(got.encode("utf-8"))
+        return
+    assert path.exists(), f"no golden file {path.name}: run with PK_UPDATE_GOLDEN=1 to write it"
+    want = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert got == want, f"{name} differs from its golden file"
+
+
+def setup_logs_repo(repo: Path) -> Path:
+    write(repo / "phasekit.json", '{\n  "plan": "PLAN.md",\n  "notify": false\n}\n')
+    write(repo / ".gitignore", ".phasekit/\n")
+    return repo / ".phasekit" / "logs"
+
+
+# ---------------------------------------------------------------------------
+# logs and logs -Full
+# ---------------------------------------------------------------------------
+
+LOGS = [
+    # golden name stem, fixture, log name, last written (local wall clock)
+    ("claude", "claude.log", "phase-A.1-20260610-094500.log", datetime(2026, 6, 10, 9, 54, 16)),
+    ("claude-failed", "claude-failed.log", "phase-A.1-20260610-102800.log", datetime(2026, 6, 10, 10, 28, 1)),
+    ("agy", "agy.log", "phase-A.2-20260610-100000.log", datetime(2026, 6, 10, 10, 26, 40)),
+    ("agy-quota", "agy-quota.log", "phase-A.3-20260610-101500.log", datetime(2026, 6, 10, 10, 16, 5)),
+]
+
+
+@pytest.mark.area("streams")
+@pytest.mark.parametrize("full", [False, True], ids=["compact", "full"])
+@pytest.mark.parametrize("stem,source,log_name,written", LOGS, ids=[x[0] for x in LOGS])
+def test_logs_renders_a_recorded_stream(empty_repo, phasekit, stem, source, log_name, written, full):
+    logs = setup_logs_repo(empty_repo)
+    put_log(logs / log_name, fixture(source), written)
+
+    code, out = render(phasekit, "logs", *(["-Full"] if full else []), env=frozen())
+
+    assert code == 0, out
+    check_golden(f"logs-{stem}{'-full' if full else ''}.txt", out)
+
+
+@pytest.mark.area("streams")
+def test_logs_reads_the_same_whatever_the_day(empty_repo, phasekit):
+    # The same log, read with the clock frozen a year later: only the age moves.
+    logs = setup_logs_repo(empty_repo)
+    put_log(logs / "phase-A.2-20260610-100000.log", fixture("agy.log"), datetime(2026, 6, 10, 10, 26, 40))
+
+    now = render(phasekit, "logs", env=frozen())[1]
+    later = render(phasekit, "logs", env=frozen(PHASEKIT_NOW=local_iso(datetime(2027, 6, 10, 10, 30, 0))))[1]
+
+    def without_age(text: str) -> str:
+        return "\n".join(line for line in text.splitlines() if "min ago" not in line and "for a while" not in line)
+
+    assert "(3 min ago)" in now
+    assert "(525603 min ago)" in later
+    assert without_age(now) == without_age(later)
+
+
+# ---------------------------------------------------------------------------
+# dashboard
+# ---------------------------------------------------------------------------
+
+PLAN = """# Plan
+
+## 1. PHASE A - Checkout
+
+### A.1 - Cap the quantity
+
+**Problem.** A cart can hold any quantity of one item.
+
+**Done when.** add() never goes above MAX_QTY.
+
+### A.2 - Totals with tax
+
+**Problem.** The cart total leaves tax out.
+
+**Done when.** the total includes tax.
+
+### A.3 - Pay by card
+
+**Problem.** Only cash on delivery is offered.
+
+**Done when.** a card payment completes.
+
+## 2. Ledger
+
+- [x] A.1 cap the quantity
+- [ ] A.2 totals with tax
+- [ ] A.3 pay by card
+"""
+
+
+def dashboard_repo(sandbox: Path) -> tuple[Path, Path]:
+    repo = init_repo(sandbox / "repo")
+    write(repo / "PLAN.md", PLAN)
+    write(repo / "PROMPTS.md", "# Prompts\n\n## task\n\nDo {{TASK}}.\n")
+    write(repo / ".gitignore", ".phasekit/\n")
+    write(repo / "phasekit.json", (
+        '{\n  "plan": "PLAN.md",\n  "prompts": "PROMPTS.md",\n  "model": "sonnet",\n  "effort": "medium",\n'
+        '  "notify": false,\n  "lessons": false,\n  "handoff": false,\n'
+        '  "autoSequence": ["A.1", "A.2", { "target": "A.3", "model": "opus", "effort": "high" }]\n}\n'))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "plan")
+    logs = repo / ".phasekit" / "logs"
+    # A.1: done, one attempt of 40 minutes, priced.
+    put_log(logs / "phase-A.1-20260610-091500.log", fixture("claude.log"), datetime(2026, 6, 10, 9, 55, 0))
+    return repo, logs
+
+
+def in_progress(text: str) -> str:
+    """claude.log as a run still going: everything before its result."""
+    return "\n".join(line for line in text.splitlines() if '"type":"result"' not in line) + "\n"
+
+
+def check_dashboard(name: str, phasekit, repo: Path) -> None:
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    check_golden(name, out.replace(str(repo), "<repo>"))
+
+
+@pytest.mark.area("forecast", "runs")
+def test_dashboard_mid_sequence(sandbox, phasekit):
+    # A.1 landed, A.2 is being worked on by a runner on another machine, A.3 is queued.
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 28, 30))
+    write(logs / "auto-running.json", (
+        '{"pid":4242,"machine":"build-box","pidStart":"2026-06-10T09:14:58","target":"A.2",'
+        '"started":"2026-06-10T09:14:58"}\n'))
+
+    check_dashboard("dashboard-running.txt", phasekit, repo)
+
+
+@pytest.mark.area("forecast", "runs")
+def test_dashboard_stopped_and_killed(sandbox, phasekit):
+    # A.2 went quiet half an hour ago, the run says why it stopped, and the process that
+    # claimed the sequence on this machine is gone.
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-094000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 9, 58, 0))
+    write(logs / "auto-running.json", (
+        '{"pid":2147483644,"machine":"%s","pidStart":"2026-06-10T09:14:58","target":"A.2",'
+        '"started":"2026-06-10T09:14:58"}\n' % socket.gethostname()))
+    stop = logs / "auto-stopped.txt"
+    write(stop, "Stopped at A.2.\nWhy: the gates stayed red after 2 fix rounds.\n")
+    at = datetime(2026, 6, 10, 10, 0, 0).timestamp()
+    os.utime(stop, (at, at))
+
+    check_dashboard("dashboard-stopped.txt", phasekit, repo)
+
+
+@pytest.mark.area("forecast", "runs")
+def test_dashboard_finished(sandbox, phasekit):
+    # Every target landed: nothing left, nothing running, the finish note.
+    repo, logs = dashboard_repo(sandbox)
+    write(repo / "PLAN.md", PLAN.replace("- [ ] A.2", "- [x] A.2").replace("- [ ] A.3", "- [x] A.3"))
+    git(repo, "commit", "-q", "-am", "done")
+    put_log(logs / "phase-A.2-20260610-095600.log", fixture("claude.log"), datetime(2026, 6, 10, 10, 6, 0))
+    time.sleep(0.01)
+    put_log(logs / "phase-A.3-20260610-100700.log", fixture("agy.log"), datetime(2026, 6, 10, 10, 21, 0))
+    write(logs / "auto-finished.txt", "Finished: A.1, A.2, A.3.\n")
+
+    check_dashboard("dashboard-finished.txt", phasekit, repo)

@@ -1,0 +1,4 @@
+[phasekit] phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)
+[phasekit] account main
+[phasekit] resuming session 5e6fb40d-de60-4057-a589-2495874c0fae
+{"type":"result","subtype":"error_during_execution","duration_ms":0,"duration_api_ms":0,"is_error":true,"num_turns":0,"stop_reason":null,"session_id":"7a1b2c3d-0000-4000-8000-00000000abcd","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"modelUsage":{},"permission_denials":[],"uuid":"0c1d2e3f-0000-4000-8000-000000000099","errors":["No conversation found with session ID: 5e6fb40d-de60-4057-a589-2495874c0fae",{"message":"The session may have been made on another machine."}]}

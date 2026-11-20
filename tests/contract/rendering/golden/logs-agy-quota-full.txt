@@ -1,0 +1,14 @@
+
+  phase-A.3-20260610-101500.log
+  last written 10:16:05  (14 min ago)
+  Nothing has been written for a while - this run is finished, waiting out a usage limit, or dead.
+
+[phasekit] phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)
+10:30:00  session agy:deadbeef-1111-4222-8333-444455556666  model gemini-3-pro-high  cwd C:\work\shop
+warning: model quota is running low
+error: request failed: RESOURCE_EXHAUSTED
+AGY_ERROR: {"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Your quota will reset after 2h14m."}
+
+10:30:00  FAILED  ERROR
+          RESOURCE_EXHAUSTED: You have exhausted your capacity on this model.
+[phasekit] Usage limit reached for agy:gemini-3-pro-high. Resets at 12:44.

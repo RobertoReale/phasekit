@@ -288,9 +288,10 @@ class PhaseKit:
     def environment(self, env: Mapping[str, str | None] | None = None) -> dict[str, str]:
         base = {k: v for k, v in os.environ.items() if k not in FAKE_VARS}
         # PHASEKIT_DETACHED: set when the gate runs inside a detached sequence, where it would
-        # keep every test's -Detach in the foreground.
+        # keep every test's -Detach in the foreground. PHASEKIT_NOW: a frozen clock is a test's
+        # own choice (test_rendering.py), never one left in the caller's shell.
         for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
-                  "PHASEKIT_DETACHED", "PK_CONTRACT_TIMEOUT"):
+                  "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PK_CONTRACT_TIMEOUT"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)

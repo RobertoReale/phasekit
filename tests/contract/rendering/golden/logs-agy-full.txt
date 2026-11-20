@@ -1,0 +1,36 @@
+
+  phase-A.2-20260610-100000.log
+  last written 10:26:40  (3 min ago)
+
+[phasekit] phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)
+10:30:00  session agy:c0ffee00-1111-4222-8333-444455556666  model gemini-3-pro-high  cwd C:\work\shop
+10:30:00  I'll look at the plan section first.
+10:30:00  -> view_file
+      C:\work\shop\PLAN.md
+      1
+      40
+      | # Plan
+      | 
+      | ## A.2 Checkout
+      | 
+      | The cart totals include tax.
+10:30:00  -> run_command
+      npm test -- --reporter dot --coverage --coverageReporters text-summary && npm run lint -- --max-warnings 0
+      C:\work\shop
+      | > shop@1.4.0 test
+      | > vitest run --reporter dot
+      | 
+      | ...............................
+      | 
+      |  Test Files  9 passed (9)
+      |       Tests  31 passed (31)
+      |    Duration  4.40s
+      | 
+      | Statements   : 91.4% ( 415/454 )
+      | Branches     : 84.2% ( 128/152 )
+      | Functions    : 95.1% ( 78/82 )
+      | ... 4 more line(s)
+10:30:00  Totals now include tax; the gates are green and A.2 is committed.
+
+10:30:00  DONE  turns=5
+Totals now include tax; the gates are green and A.2 is committed.
