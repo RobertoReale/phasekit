@@ -853,3 +853,54 @@ newest comes last.
 - **Not selected yet:** the prompt tests that carry `gates`, `test_verify.py` (`gates`,
   `sequence`) and `test_merge.py` still wait for their other areas. With `gates` in `ported.txt`,
   `test_gates.py` and the `gates` tests of `test_lint.py` and `test_doctor.py` run against Python.
+
+## 3.6 Lessons store
+
+- **`src/phasekit/lessons.py`** ports `Get-LessonsFile`, `New-LessonStore`, `Read-LessonStore`,
+  `Save-LessonStore`, `Invoke-WithLessonLock`, `Remove-LessonsBlock`, `ConvertFrom-LessonOps`,
+  `Get-LessonKey`, `Update-LessonStore`, `Update-LessonsFromLog`, `Format-Lesson`,
+  `Get-LessonsNote` and `Invoke-Lessons`. The `lessons` command (list, `add -Text|-File`,
+  `drop <id> [-Text why]`) is ported whole.
+- **One lock for both implementations.** pwsh opens `lessons.json.lock` with `FileShare.None`.
+  Python opens the same file and takes a non-blocking lock on its first byte: `msvcrt.locking`
+  on Windows, `fcntl.flock(LOCK_EX | LOCK_NB)` elsewhere, which is what .NET uses for
+  `FileShare.None` on Unix. On Windows, a Python open that fails because pwsh holds the file
+  counts as "locked", and pwsh's exclusive open fails while Python has the file open. Both retry
+  every 200 ms and give up after 10 s with `the lessons file is locked by another process
+  (<lock>)`. Two contract tests cover this: pwsh and Python writers at once lose no lesson and
+  leave no gap in the ids, and a writer waits while a pwsh process holds the lock.
+- **The store on disk** is byte-identical to pwsh's. I checked this with the same adds, a
+  duplicate, a refusal and a drop in both, with Greek, U+2028, U+0085, `<&'>` and an emoji in a
+  lesson; only the minute stamps differed.
+  - The file is pretty JSON with 2-space indentation, without a BOM. Every line ends with the
+    system line ending, the last one included.
+  - Non-ASCII is written as is, except U+0085, U+2028 and U+2029, which Newtonsoft escapes as
+    `\u` escapes; Python escapes the same three.
+  - The file is written to `<file>.<pid>.tmp` and moved into place, with the same 5 tries.
+- **.NET string semantics, kept:**
+  - Lengths (the caps of 200 characters for `when`, 400 for the lesson, 300 for the evidence)
+    count UTF-16 code units, so an emoji counts as 2.
+  - `Trim()` strips .NET whitespace (`\t`–`\r`, U+0085, and the Zs/Zl/Zp categories), not
+    Python's set: `\x1c`–`\x1f` stay.
+  - `ToLowerInvariant` uses the simple mapping: `İ` becomes `i`, and there is no final sigma.
+  - In `Get-LessonKey`, a character outside the BMP is a non-letter, as `\p{L}` sees one UTF-16
+    surrogate at a time.
+  - `-eq`, `-ne` and `-contains` compare case-insensitively.
+  - `[int]` rounds half to even.
+- **Ranking.** `Sort-Object score, added -Descending` makes no promise between equal keys; Python
+  sorts stably, so equals keep the store's order. `added` compares as text: pwsh compares
+  culture-sensitively and Python ordinally, which can differ only for an `added` that is not a
+  `yyyy-MM-dd HH:mm` stamp (a hand edit).
+- **Reading a hand-edited store.** `ConvertFrom-Json` accepts comments and single quotes;
+  `json.loads` does not, so such a file is "could not be read (...); it was left untouched" in
+  Python only. The frame of that message is pwsh's, but the parser's reason inside it is
+  Python's own. A hand-edited entry that is not an object (a number, a string) has no fields:
+  Python reads its `id`, `score` and the rest as missing, as pwsh does, instead of failing.
+- **Ported but not wired yet:** `update_lessons_from_log` serves runs and takes the agent's last
+  words as a callable, because `Get-AgentLastWords` belongs to the streams area; `lessons_note`
+  is part of the prompt (3.7). Both are wired with their callers.
+- **Now selected:** with `lessons` in `ported.txt`, `test_lessons.py` (except the tests that also
+  need runs, prompt or draft) and `test_config.py`'s log-folder test run against Python.
+- **Noticed, not changed:** `save_green_gates` (3.5) writes U+0085, U+2028 and U+2029 unescaped,
+  where `Save-GreenGates` escapes them. `gates-green.json` holds only gate names and a tree hash,
+  so it does not show in practice; it is left for a fix with its own test.

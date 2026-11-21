@@ -33,6 +33,7 @@ from phasekit import accounts as accounts_module
 from phasekit import config as config_module
 from phasekit import gates as gates_module
 from phasekit import git as git_module
+from phasekit import lessons as lessons_module
 from phasekit import plan as plan_module
 from phasekit.helptext import HELP_TEXT
 
@@ -541,6 +542,18 @@ def run_gates(args: argparse.Namespace) -> int:
     return 1
 
 
+def run_lessons(args: argparse.Namespace) -> int:
+    """`lessons` (list), `lessons add -Text|-File`, `lessons drop <id> [-Text why]` (Invoke-Lessons)."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    try:
+        return lessons_module.run_lessons(cfg, args.phase, args.item, args.text, args.file)
+    except (lessons_module.LessonsError, OSError) as exc:
+        throw(str(exc))
+        return 1
+
+
 def newest_log(log_dir: str) -> tuple[str, datetime] | None:
     """The `*.log` in the log folder written last, and when: its name and its local time."""
     try:
@@ -555,7 +568,7 @@ def newest_log(log_dir: str) -> tuple[str, datetime] | None:
 
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
-                 "status": run_status, "check": run_check, "gates": run_gates})
+                 "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

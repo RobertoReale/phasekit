@@ -3,3 +3,4 @@ config
 plan
 git
 gates
+lessons
