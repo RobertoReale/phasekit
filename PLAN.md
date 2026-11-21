@@ -813,8 +813,8 @@ Reference: `Read-PhasePrompt`, `Get-PlanSectionText`, `Get-TextFingerprint`,
   draw comes from `Get-DashboardFrame` (3.11), and their tests are also marked `sequence`.
 - `doctor` gives its verdict only when the sequence or the lint finds an error. 3.10 completes it.
 
-`auto_sequence` and the agy lookup, which the lint needs, live in `plan.py` until 3.8 moves
-them. Details are in `docs/port-notes.md`, 3.3.
+`auto_sequence` and the agy lookup, which the lint needs, lived in `plan.py` until 3.8 moved
+them to `models.py`. Details are in `docs/port-notes.md`, 3.3.
 
 ### 3.4 Git layer
 
@@ -902,6 +902,13 @@ for read-only runs, `useG1Credits`), model specs, tiers, autoTier and `models`. 
 
 **Done when.** Every contract test marked `models` passes with `--impl python`, including the
 recorded agy argv for a reviewer (invariant 7) and a run without credits (invariant 6).
+
+**As done (2026-11-21).** The `test_models.py` tests that record the agy argv drive `phasekit
+auto`, so they also need `streams`, `runs` and `sequence` (and `review`). They are marked with
+those areas and wait for 3.14. The two invariants are pinned under `--impl python` by four new
+`doctor -Live` tests against the fake agy instead. `-Live` is wired in this task and goes
+through the same translation. `models` and `doctor -Live` are ported. Details are in
+`docs/port-notes.md`, 3.8.
 
 ### 3.9 Agent invocation and streams
 
@@ -1211,7 +1218,7 @@ Ticked only when the commit exists.
 - [x] 3.5 Gates
 - [x] 3.6 Lessons store
 - [x] 3.7 Prompt building
-- [ ] 3.8 Models
+- [x] 3.8 Models
 - [ ] 3.9 Agent invocation and streams
 - [ ] 3.10 Limits and accounts
 - [ ] 3.11 Usage and forecast

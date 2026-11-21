@@ -23,7 +23,8 @@ from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.gates import _field, gate_plan, green_gates_note, is_slow_gate, join_path, write_host
 from phasekit.git import main_branch, safe_name
 from phasekit.lessons import _log_tail, ieq, lessons_note, net_len, net_trim, remove_lessons_block
-from phasekit.plan import agent_backend, auto_sequence, plan_section_text, read_phase_prompt
+from phasekit.models import agent_backend, auto_sequence
+from phasekit.plan import plan_section_text, read_phase_prompt
 
 _I = re.IGNORECASE
 

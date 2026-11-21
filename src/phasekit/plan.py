@@ -18,13 +18,13 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 from collections.abc import Iterable, Iterator, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from phasekit.config import Config, _is_rooted, ps_str, ps_truthy
+from phasekit.models import SequenceEntry, SequenceError, agent_backend, agy_executable, auto_sequence
 
 V = TypeVar("V")
 
@@ -258,89 +258,6 @@ def plan_section_text(config: Config, phase: str) -> str:
     t = outline.targets[phase]
     head = f"### {phase} - {t.title}" if t.title else f"### {phase}"
     return "\n".join([head, *t.body])
-
-
-# ---------------------------------------------------------------------------
-# What lint needs from the sequence and the models (PLAN.md 3.8 owns them)
-# ---------------------------------------------------------------------------
-
-NOTHING_TO_RUN = 'Nothing to run. Add "autoSequence" to phasekit.json, or pass -Targets 4.2,4.3'
-
-
-class SequenceError(Exception):
-    """An autoSequence that Get-AutoSequence refuses, with its message."""
-
-
-@dataclass
-class SequenceEntry:
-    """One entry of Get-AutoSequence."""
-
-    target: str
-    model: Any = None
-    effort: Any = None
-    note: Any = None
-    allow_no_commits: bool = False
-    checkpoint: bool = False
-    review: bool | None = None
-    tier: str | None = None
-
-
-def _entry_tier(entry: dict[str, Any]) -> str | None:
-    """Get-EntryTier."""
-    if not ps_truthy(entry.get("tier")):
-        return None
-    tier = ps_str(entry["tier"]).strip().lower()
-    if tier not in ("mechanical", "standard", "hard"):
-        raise SequenceError(f"autoSequence entry {ps_str(entry.get('target'))} has tier '{ps_str(entry['tier'])}'. "
-                            "The tiers are mechanical, standard and hard.")
-    return tier
-
-
-def _optional_bool(entry: dict[str, Any], name: str) -> bool | None:
-    """ConvertTo-OptionalBool: absent or null is None, anything else its truthiness."""
-    return None if entry.get(name) is None else ps_truthy(entry[name])
-
-
-def auto_sequence(config: Config) -> list[SequenceEntry]:
-    """Get-AutoSequence without -Targets: the configured sequence, each entry checked."""
-    if not ps_truthy(config.auto_sequence):
-        raise SequenceError(NOTHING_TO_RUN)
-    out: list[SequenceEntry] = []
-    for i, e in enumerate(config.auto_sequence):
-        if isinstance(e, str):
-            out.append(SequenceEntry(target=e))
-            continue
-        given = e if isinstance(e, dict) else {}
-        if not ps_truthy(given.get("target")):
-            raise SequenceError(f'autoSequence entry {i} has no "target". It has: {", ".join(given)}. '
-                                'Each entry is either a bare string ("4.2") or an object with a '
-                                '"target" key ({ "target": "4.2", "note": "..." }).')
-        out.append(SequenceEntry(
-            target=ps_str(given["target"]), model=given.get("model"), effort=given.get("effort"),
-            note=given.get("note"), allow_no_commits=ps_truthy(given.get("allowNoCommits")),
-            checkpoint=ps_truthy(given.get("checkpoint")), review=_optional_bool(given, "review"),
-            tier=_entry_tier(given),
-        ))
-    return out
-
-
-def agent_backend(model: str) -> str:
-    """Get-AgentBackend."""
-    return "agy" if re.search(r"^agy:", model, _I) else "claude"
-
-
-def agy_executable() -> str | None:
-    """Get-AgyExecutable: PATH first, then the installer's default places."""
-    found = shutil.which("agy")
-    if found:
-        return found
-    candidates: list[str] = []
-    if os.environ.get("LOCALAPPDATA"):
-        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "agy", "bin", "agy.exe"))
-    home = os.path.expanduser("~")
-    if home and home != "~":
-        candidates += [os.path.join(home, ".local", "bin", "agy"), os.path.join(home, ".agy", "bin", "agy")]
-    return next((p for p in candidates if os.path.exists(p)), None)
 
 
 # ---------------------------------------------------------------------------

@@ -753,7 +753,7 @@ newest comes last.
   of them runs against Python yet. The handler is wired when both areas are in.
 - **Borrowed from 3.8.** The lint checks the sequence and the agy models, so `auto_sequence`
   (Get-AutoSequence without `-Targets`), `agent_backend` and `agy_executable` live in `plan.py`
-  for now; 3.8 should move them to `models.py`. `agy_executable` asks `shutil.which("agy")`,
+  for now; 3.8 moved them to `models.py`. `agy_executable` asks `shutil.which("agy")`,
   which finds `agy.exe` / `agy.cmd` on PATH but not a `.ps1`-only agy that `Get-Command` would.
 - **Smaller edges, not pinned by any test:** `Substring` counts UTF-16 units where Python counts
   code points (truncation of text outside the BMP); .NET's `\b` and `\w` differ from Python's on
@@ -789,7 +789,8 @@ newest comes last.
 - **`doctor` is complete** apart from `-Live`: the named models, the Claude CLI and logins (every
   account when `switchAccounts` is on), agy and its model list, the gates' `cwd`, the plan lint and
   git. `-Live` with an agy model to try needs the Antigravity run of 3.8, so it still says "not
-  ported yet" and exits 2. With no agy model it prints the `OK -Live` line, as pwsh does.
+  ported yet" and exits 2. With no agy model it prints the `OK -Live` line, as pwsh does. (3.8
+  wired `-Live`.)
 - **Line endings:** stdout is LF in Python and CRLF in pwsh, as for every command since 3.2.
 - **Not selected yet:** `test_merge.py` (areas `runs`, `git`, `plan`) and the prompt test marked
   `prompt`, `lessons`, `gates`, `git` carry `git` but run against Python only once their other
@@ -984,3 +985,54 @@ newest comes last.
   also need `runs` or `models`. With those areas listed by hand, the `runs` tests of
   `test_prompt.py` pass too; `test_config.py`'s defaults test waits for the `models` command
   (3.8).
+
+## 3.8 Models
+
+- **`src/phasekit/models.py`** ports `Get-AutoSequence` (with `-Targets`: a comma-separated
+  string or a list, each name looked up case-insensitively among the configured entries, a later
+  entry replacing an earlier one as in the pwsh hashtable), `Get-EntryTier`,
+  `ConvertTo-OptionalBool`, `Get-AgentBackend`, `Get-AgyExecutable`, `ConvertTo-AgentCommand`,
+  `$AgyReadOnlyRegex` and `Get-AgyReadOnlyNote`, `Get-AgyDenial`, `Format-ModelLabel`,
+  `ConvertFrom-ModelSpec`, `$TierSignals`, `Get-TaskTier`, `Get-TierSpec` and
+  `Resolve-TargetModel`. The sequence and the backend lookup borrowed by 3.3 moved here from
+  `plan.py`; `plan`, `gates`, `prompt` and the CLI import them from `models`. `task_tier` imports
+  `plan_section_text` inside the function, because `plan` imports `models`.
+- **`models` is wired.** It prints the table of targets, then the review, fix-round, fallback
+  and arbiter lines, byte for byte. pwsh greys the targets already done (`Test-TargetDone`). The
+  port prints no colour, so it does not ask; a repository on which `Test-TargetDone` would throw
+  therefore does not fail `models` in Python. No test pins that case.
+- **`doctor -Live` is wired**, which is how the agy translation is exercised under
+  `--impl python` now. It picks the agy `reviewModel` first (else the first agy model named),
+  translates the reviewer's claude flags with `convert_to_agent_command` (`--mode plan`, the one
+  git allow rule, `useG1Credits` from `agyCredits`) and reads the answer, the denial or the exit
+  code as pwsh does. Four new contract tests in `test_doctor.py` (marked `models`, `config`) run
+  it against the fake agy on both implementations: the recorded `agy-review <model> plan` and the
+  `--settings` JSON (invariants 6 and 7), `agyCredits`, a refused command (`PK_AGY_DENY`), and no
+  agy model at all. pwsh never had a test of `-Live`. One difference, not pinned by any test: a
+  `codeDir` that does not exist makes pwsh's `Push-Location` throw, uncaught; Python reports it as
+  the run failing (exit 1, the OS error as the last line).
+- **Deviation: the five `auto` tests of `test_models.py` are re-marked.** They drive `phasekit
+  auto`, which needs the agent runs, the stream readers and the sequence, so with only `models`
+  they could never pass against Python. They now also carry `streams`, `runs`, `sequence` (and
+  `review` for the agy reviewer and the agy fix round), and run against Python once 3.14 lands.
+  The task's Done-when (the reviewer's recorded argv, a run without credits) is met through
+  `doctor -Live` above, which goes through the same `ConvertTo-AgentCommand` translation and the
+  same fake agy.
+- **The `.cmd` command line.** On Windows `shutil.which("agy")` finds `tests/fakes/agy.cmd` (a
+  real install may be an `.exe` or a `.cmd` shim). `subprocess` hands a `.cmd` to cmd.exe through
+  `list2cmdline`, which escapes a `"` as `\"`, and the read-only `--settings` JSON carries `|`,
+  `<`, `>`, `&` and quotes. Probed before relying on it: the JSON reached the fake agy byte for
+  byte, equal to what pwsh sends. `command_line()` is the single place to change should a real
+  `.cmd` agy need other quoting.
+- **JSON spacing.** `--settings` is `json.dumps(..., separators=(",", ":"), ensure_ascii=False)`,
+  identical to pwsh's `ConvertTo-Json -Compress` for these values (checked against pwsh output,
+  the allow rule included).
+- **PowerShell semantics kept:** `-eq`, `-in` and `-contains` compare strings
+  case-insensitively, so the flag translation lower-cases flag names (the original spelling is
+  passed on); `[array]::IndexOf` is case-sensitive, so a flag's value is found case-sensitively,
+  as in pwsh. `Get-AgyDenial` counts a `denied_actions` of `null` as one item (`@($null).Count` is
+  1) and `[]` as none; a non-object `result` has no `denied_actions`.
+- **Now selected:** with `models` in `ported.txt`, every test marked only with ported areas runs
+  against Python: the tier, entry-override and refusal tests of `test_models.py`, the `models`
+  output tests of `test_config.py`, the model tests of `test_doctor.py` (the `limits` one waits
+  for 3.10) and the `-Live` tests.

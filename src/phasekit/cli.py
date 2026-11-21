@@ -35,6 +35,7 @@ from phasekit import config as config_module
 from phasekit import gates as gates_module
 from phasekit import git as git_module
 from phasekit import lessons as lessons_module
+from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
 from phasekit.helptext import HELP_TEXT
@@ -237,7 +238,7 @@ def _login_fix(directory: str) -> str:
     return f"$env:CLAUDE_CONFIG_DIR = '{directory}'; claude auth login"
 
 
-def _named_models(cfg: config_module.Config, seq: list[plan_module.SequenceEntry]) -> list[NamedModel]:
+def _named_models(cfg: config_module.Config, seq: list[models_module.SequenceEntry]) -> list[NamedModel]:
     """The models a run may use, and the setting that names each: Get-DoctorFindings' $named."""
     named: list[NamedModel] = []
 
@@ -323,10 +324,10 @@ def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], lis
     returns the agy models and the agy executable, which -Live would run.
     """
     findings: list[DoctorFinding] = []
-    seq: list[plan_module.SequenceEntry] = []
+    seq: list[models_module.SequenceEntry] = []
     try:
-        seq = plan_module.auto_sequence(cfg)
-    except plan_module.SequenceError as exc:
+        seq = models_module.auto_sequence(cfg)
+    except models_module.SequenceError as exc:
         findings.append(DoctorFinding("error", "autoSequence", str(exc),
                                       "phasekit lint   says what is wrong with the sequence"))
 
@@ -338,10 +339,10 @@ def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], lis
                 "error", m.key, f"'{m.spec}' is not a model name",
                 'write a model ("sonnet"), a model and effort ("opus/xhigh") or "agy:<id>" (agy models lists the ids)'))
             continue
-        (agy_models if plan_module.agent_backend(m.spec) == "agy" else claude_models).append(m)
+        (agy_models if models_module.agent_backend(m.spec) == "agy" else claude_models).append(m)
 
     findings += _claude_findings(cfg, claude_models)
-    agy_exe = plan_module.agy_executable() if agy_models else None
+    agy_exe = models_module.agy_executable() if agy_models else None
     findings += _agy_findings(agy_models, agy_exe)
 
     for g in cfg.gates:
@@ -373,22 +374,61 @@ def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], lis
     return findings, agy_models, agy_exe
 
 
+def _live_finding(cfg: config_module.Config, agy_models: list[NamedModel], agy_exe: str | None) -> DoctorFinding:
+    """
+    `doctor -Live`: one read-only Antigravity run, as the reviewer runs - plan mode, and one git
+    command, which the allow rule must let through. What no free check can see.
+    """
+    pick = next((m for m in agy_models if m.key == "reviewModel"), agy_models[0] if agy_models else None)
+    if pick is None or not agy_exe:
+        return DoctorFinding("info", "-Live", "no agy: model in use, so there is no Antigravity run to try", "")
+    prompt = (models_module.agy_read_only_note() + "\n\nThis is a check that you can run one git command. "
+              "Run exactly  git log --oneline -1  and reply with its output and nothing else.")
+    claude_args = ["-p", prompt, "--model", pick.spec, "--effort", cfg.review_effort, "--output-format",
+                   "stream-json", "--verbose", "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)",
+                   "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", "Bash(git blame:*)",
+                   "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
+    try:
+        cmd = models_module.convert_to_agent_command(claude_args, config_module.ps_truthy(cfg.agy_credits))
+        done = subprocess.run(models_module.command_line(cmd.exe, cmd.args), cwd=cfg.code_dir,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
+        lines, code = done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
+    except (OSError, RuntimeError) as exc:
+        lines, code = [str(exc)], 1
+    tail = "\n".join(lines)
+    response = ""
+    for d in models_module._json_lines(tail):
+        if models_module._eq(d["event"], "result") and config_module.ps_truthy(d.get("result")):
+            result = d["result"]
+            response = config_module.ps_str(result.get("response") if isinstance(result, dict) else None)
+    denial = models_module.agy_denial(tail)
+    last = ([line for line in lines if line.strip()] or [""])[-1]
+    where = f"-Live {pick.spec}"
+    if denial.denied:
+        return DoctorFinding("error", where, f"the read-only run was refused a command: {denial.command}",
+                             "agy --version: a new agy may read the allow rule differently "
+                             "(AgyReadOnlyRegex in lib/PhaseKit.ps1)")
+    if code != 0:
+        return DoctorFinding("error", where, f"the read-only run failed (exit {code}): {last}",
+                             "run agy yourself with that model: it may need a login or quota")
+    if not response.strip():
+        return DoctorFinding("error", where, "the read-only run ended with no answer",
+                             "run agy yourself with that model and see what it says")
+    first = re.split(r"\r?\n", response.strip())[0]
+    return DoctorFinding("info", where, f"a read-only run answered: {first}", "")
+
+
 def run_doctor(args: argparse.Namespace) -> int:
     """
     Invoke-Doctor: what a sequence needs, checked before it starts and without spending quota.
-    Exit 1 on an error, 0 otherwise. -Live with an agy model to try needs the Antigravity run
-    of PLAN.md 3.8 and says "not ported yet"; without one it reports that there is none.
+    Exit 1 on an error, 0 otherwise. -Live spends one short read-only Antigravity run.
     """
     cfg = load_or_report(args)
     if cfg is None:
         return 1
     findings, agy_models, agy_exe = doctor_findings(cfg)
     if args.live:
-        if not agy_models or not agy_exe:
-            findings.append(DoctorFinding("info", "-Live",
-                                          "no agy: model in use, so there is no Antigravity run to try", ""))
-        else:
-            return not_ported(args)
+        findings.append(_live_finding(cfg, agy_models, agy_exe))
     errors = sum(1 for f in findings if f.level == "error")
     warnings = sum(1 for f in findings if f.level == "warning")
     out = [""]
@@ -554,6 +594,39 @@ def run_lessons(args: argparse.Namespace) -> int:
     except (lessons_module.LessonsError, OSError) as exc:
         throw(str(exc))
         return 1
+
+
+def run_models(args: argparse.Namespace) -> int:
+    """
+    `models`: which model and effort each target of the sequence runs on, and why, then the
+    review, fix-round, fallback and arbiter settings. pwsh greys the targets already done
+    (Test-TargetDone); the port prints no colour, so it does not ask.
+    """
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    try:
+        sequence = models_module.auto_sequence(cfg)
+    except models_module.SequenceError as exc:
+        throw(str(exc))
+        return 1
+    label = models_module.format_model_label
+    out = [""]
+    for entry in sequence:
+        p = models_module.resolve_target_model(cfg, entry)
+        out.append(f"  {entry.target:<8} {label(p.model, p.effort):<34} {p.source}")
+    out.append("")
+    reviewers = ", ".join(label(m, cfg.review_effort) for m in cfg.review_models)
+    out.append("  review: {}   fixRounds: {}   switchAccounts: {}   limitFallback: {}".format(
+        reviewers if cfg.review else "off",
+        ", ".join(cfg.fix_rounds) if cfg.fix_rounds else "none",
+        "on" if cfg.switch_accounts else "off",
+        ", ".join(cfg.limit_fallback) if cfg.limit_fallback else "none (wait for the reset)"))
+    out.append("  arbiter: {}".format(
+        label(cfg.arbiter_model, cfg.arbiter_effort) if cfg.arbiter else "off (questions wait for a person)"))
+    out.append("")
+    write_stdout("\n".join(out) + "\n")
+    return 0
 
 
 def initialize_run(args: argparse.Namespace) -> config_module.Config:
@@ -723,7 +796,8 @@ def newest_log(log_dir: str) -> tuple[str, datetime] | None:
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
-                 "run": run_agent, "reply": run_agent, "continue": run_agent, "finish": run_agent})
+                 "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
+                 "finish": run_agent})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
