@@ -189,7 +189,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.13 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.14 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -263,7 +263,10 @@ quota features; the rest of the original phase served a public launch and was re
 Scope). 1.7 to 1.12 (added 2026-11-18) fix the weaknesses the first day of this very sequence
 measured: a slow gate, Antigravity reviewers that end without a verdict, problems found hours
 late, and a plan error the lint did not see. 1.13 (added 2026-11-19, run right after 2.4)
-fixes a stall guard that killed the runner's own console. The others run right after 2.1 and **before** the
+fixes a stall guard that killed the runner's own console. 1.14 (added 2026-11-21, run right
+after 3.11) fixes a fallback CLI whose expired login left the runner silent for 16 hours; it
+fixes both implementations, since the port of that area was already under way. The others
+run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
 copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
 tasks; these are not port tasks.
@@ -547,6 +550,49 @@ parent (a reused parent id). The test's fake agent finds the runner through the 
 in its temporary repository, acts only once that process's command line names the
 repository, and runs every git command as `git -C` on it: an earlier draft that walked up
 from itself and inherited the suite's working directory committed into this repository.
+
+### 1.14 A fallback CLI whose login is gone never stalls the run
+
+**Problem.** Measured in this sequence on 2026-11-19 (log `phase-2.6-20261119-162600.log`).
+At 16:25 Claude account b was spent, so `limitFallback` handed 2.6 to `agy`. agy answered
+first with "Individual quota reached ... Resets in 4h34m50s" (`RESOURCE_EXHAUSTED`, 429), and
+phasekit waited its fixed 20 minutes rather than the reset agy had named. The next attempt
+found agy's Google login expired. agy printed an OAuth URL, "Waiting for authentication
+(timeout 60s)... Or, paste the authorization code here", then "authentication failed or timed
+out", and exited. After that the runner printed nothing more and started nothing: it was alive
+with no children for 16 hours, until a person killed it. Nobody was told. `$script:AuthPattern`
+only knows Claude's wording, so agy's lost login was not recognised as `auth`. `doctor` checks
+agy with `agy models`, which does not show whether the Google login is still valid.
+
+**Change.**
+- Find, with a fake `agy` that prints the lines above and exits, where the runner stops
+  without a word after agy's failed login, and fix that. No path through the limit and
+  fallback logic may wait without an end time and a line in the journal and the log.
+- agy's lost or expired login (`Authentication required`, `authentication failed or timed
+  out`, an OAuth URL in its output) counts as `auth` for that CLI. That fallback model is
+  skipped for the rest of the run, with one journal line and a notification that says
+  how to log in again. The run goes on with the next fallback, or waits for the earliest
+  Claude reset as it would with no fallback.
+- agy is started with standard input closed, so it can never wait for a code that no one
+  can type.
+- agy's "Resets in 4h34m50s" (and the same in minutes or seconds) sets the wait, the
+  way Claude's reset time does. The fixed `waitMinutes` is used only when no time is given.
+- `doctor` checks that each agy model in use can still log in. It uses a command that
+  costs nothing, measured on the installed agy, and gives the fix (`agy` in a terminal,
+  then log in) as an error when agy is the only fallback.
+- Port: the same behaviour in the Python version for the parts already ported (`limits.py`,
+  `agent.py`, the doctor). The parts not yet ported copy the fixed pwsh code.
+- Tests: pwsh tests with the fake agy, covering a lost login, a quota with a reset time, and
+  the runner going on afterwards. Add a contract test in the limits area, so `--impl python`
+  holds the same.
+
+**Blast radius.** The limit and fallback handling in `PhaseKit.ps1` and `phasekit.ps1`
+(`$script:AuthPattern`, the agy limit pattern, the wait), how agy is started, `doctor`, the
+same places in `src/phasekit/`, tests, `docs/port-notes.md`.
+
+**Done when.** With the fake agy, a lost login skips that fallback and the run goes on within
+a minute. A quota with a reset time waits until that time. The runner never stays silent. The
+new tests and the contract test are green under both implementations, and the gates are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -1159,7 +1205,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.13 fixed
+measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.14 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1193,6 +1239,8 @@ its date:
      (1.12);
    - a silent agent is stopped by the stall guard and the runner, started with `-Detach`,
      carries on with a working console instead of stopping with "could not start" (1.13);
+   - a fallback CLI whose login is gone is skipped with a notice and the run goes on, an agy
+     quota with a reset time waits until that time, and the runner never stays silent (1.14);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1210,7 +1258,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 7 fixes (1.7–1.13), about a day and a half.
+- **Phases 0–1:** 4 tasks done, and 8 fixes (1.7–1.14), about a day and a half.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1260,5 +1308,6 @@ Ticked only when the commit exists.
 - [x] 1.11 Long prompts, and one failed reviewer does not erase the others
 - [x] 1.12 Read both allowance windows from every reading
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
+- [ ] 1.14 A fallback CLI whose login is gone never stalls the run
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed
