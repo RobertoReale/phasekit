@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -32,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import add_plan, decode_stdout, guard_fakes, run_bounded, write
+from conftest import PhaseKit, add_plan, decode_stdout, guard_fakes, run_bounded, write
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MINUTE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
@@ -438,6 +440,56 @@ def test_writers_at_once_lose_no_lesson(repo, phasekit, state):
     assert sorted(x["id"] for x in store["lessons"]) == ["L1", "L2", "L3", "L4"]
     assert sorted(x["lesson"] for x in store["lessons"]) == [f"it adds lesson {n}" for n in range(4)]
     assert len(store["applied"]) == 4
+
+
+@pytest.mark.area(*LESSONS)
+def test_a_pwsh_and_a_python_writer_at_once_lose_no_lesson(repo, phasekit, sandbox, state):
+    """
+    The store is shared by both implementations, so their lock must be one lock: writers of
+    both kinds at once leave every lesson, numbered without a gap. Run under either --impl,
+    the other implementation is the second writer.
+    """
+    other = PhaseKit("python" if phasekit.impl == "pwsh" else "pwsh", phasekit.cwd, sandbox)
+
+    def add(n: int):
+        writer = phasekit if n % 2 else other
+        return writer("lessons", "add", "-Text", f"when writer {n} runs | it adds lesson {n} | evidence: writer {n}")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(add, range(6)))
+    for r in results:
+        assert r.code == 0, r.output
+        assert re.fullmatch(r"  L[1-6] added", r.stdout.strip("\n")), r.output
+    store = state.lessons()
+    assert store["nextId"] == 7
+    assert sorted(x["id"] for x in store["lessons"]) == [f"L{n}" for n in range(1, 7)]
+    assert sorted(x["lesson"] for x in store["lessons"]) == [f"it adds lesson {n}" for n in range(6)]
+    assert len(store["applied"]) == 6
+
+
+@pytest.mark.area(*LESSONS)
+def test_a_writer_waits_for_the_lock_pwsh_holds(repo, phasekit, sandbox, state):
+    """lessons.json.lock as pwsh holds it ([IO.File]::Open, FileShare.None) also stops a writer."""
+    lock = state.log_dir / "lessons.json.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    ready = sandbox / "held.txt"
+    script = (f"$s = [IO.File]::Open('{lock}', 'OpenOrCreate', 'ReadWrite', 'None'); "
+              f"Set-Content -LiteralPath '{ready}' -Value held; Start-Sleep -Seconds 3; $s.Dispose()")
+    holder = subprocess.Popen([shutil.which("pwsh") or "pwsh", "-NoProfile", "-Command", script])
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.exists():
+            assert holder.poll() is None and time.monotonic() < deadline, "pwsh did not take the lock"
+            time.sleep(0.05)
+        started = time.monotonic()
+        r = phasekit("lessons", "add", "-Text", "when a | b | evidence: c")
+        waited = time.monotonic() - started
+    finally:
+        holder.wait(timeout=60)
+    assert r.code == 0, r.output
+    assert r.lines == ["  L1 added"]
+    assert waited >= 1.5
+    assert [x["id"] for x in state.lessons()["lessons"]] == ["L1"]
 
 
 class HeldLock:
