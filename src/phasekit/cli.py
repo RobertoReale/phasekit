@@ -31,6 +31,7 @@ from typing import Literal
 
 from phasekit import accounts as accounts_module
 from phasekit import config as config_module
+from phasekit import gates as gates_module
 from phasekit import git as git_module
 from phasekit import plan as plan_module
 from phasekit.helptext import HELP_TEXT
@@ -463,24 +464,8 @@ def pause_state(cfg: config_module.Config) -> PauseState | None:
         p = None
     if not isinstance(p, dict) or not p:
         return PauseState(None, "", "")
-    return PauseState(parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
+    return PauseState(config_module.parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
                       config_module.ps_str(p.get("command")))
-
-
-def parse_datetime(value: object) -> datetime | None:
-    """
-    `[datetime]` of a date ConvertFrom-Json read: an ISO 8601 date with an offset becomes local
-    time, one without stays as written. Anything else is None.
-    """
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = re.sub(r"[Zz]$", "+00:00", value.strip())
-    text = re.sub(r"(\.\d{6})\d+", r"\1", text)  # 'o' writes seven digits; Python 3.10 reads six
-    try:
-        when = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return when.astimezone() if when.tzinfo else when
 
 
 def run_status(args: argparse.Namespace) -> int:
@@ -541,6 +526,21 @@ def run_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_gates(args: argparse.Namespace) -> int:
+    """`gates`: every gate, without an agent, then the verdict. Exit 0 when all of them passed."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    write_stdout("\n")
+    failed = gates_module.run_gates(cfg)
+    write_stdout("\n")
+    if failed == 0:
+        write_stdout("All gates green.\n")
+        return 0
+    write_stdout(f"{failed} gate(s) failing.\n")
+    return 1
+
+
 def newest_log(log_dir: str) -> tuple[str, datetime] | None:
     """The `*.log` in the log folder written last, and when: its name and its local time."""
     try:
@@ -555,7 +555,7 @@ def newest_log(log_dir: str) -> tuple[str, datetime] | None:
 
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
-                 "status": run_status, "check": run_check})
+                 "status": run_status, "check": run_check, "gates": run_gates})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

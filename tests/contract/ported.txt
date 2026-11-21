@@ -2,3 +2,4 @@
 config
 plan
 git
+gates

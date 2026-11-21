@@ -1,0 +1,525 @@
+"""
+The gates: the Python counterpart of the gate functions of lib/PhaseKit.ps1 (PLAN.md 3.5).
+
+`Invoke-Gates` runs each gate's command with `Invoke-Expression`, inside the pwsh process. A gate
+is written in PowerShell syntax (`$global:LASTEXITCODE = 3`, `Test-Path`, `if (...) {...}`), so
+Python hands it to a `pwsh` child when pwsh is on PATH: a small wrapper script that does exactly
+what the body of the pwsh loop does (reset `$LASTEXITCODE`, `Invoke-Expression ... 2>&1`, read
+`$?` and `$LASTEXITCODE`, catch a terminating error) and leaves the exit code and the captured
+output in a temporary file. Without pwsh the command goes to the platform shell (`cmd.exe` on
+Windows, `/bin/sh` elsewhere) and its exit code is the gate's. docs/port-notes.md, "3.5 Gates".
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from phasekit.config import Config, parse_datetime, ps_str, ps_truthy
+from phasekit.git import git
+from phasekit.plan import SequenceError, auto_sequence, gate_fingerprint, gates_fingerprint
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+def write_host(text: str) -> None:
+    """Write-Host: one line on stdout, as UTF-8 whatever the console's code page."""
+    sys.stdout.flush()
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+# The journal of a running sequence (`$script:AutoJournal`). None outside a sequence, which is
+# what keeps a hand-run `phasekit gates` from writing into the record of a run that is not
+# happening. The sequence commands set it when they are ported.
+AUTO_JOURNAL: str | None = None
+
+
+def write_auto_progress(message: str) -> None:
+    """Write-AutoProgress: one `HH:mm:ss  message` line into the journal, silent without one."""
+    if not AUTO_JOURNAL:
+        return
+    try:
+        with open(AUTO_JOURNAL, "a", encoding="utf-8", newline="") as f:
+            f.write(f"{datetime.now():%H:%M:%S}  {message}{os.linesep}")
+    except OSError:
+        # The journal is a convenience for whoever is watching. A locked file must not be
+        # able to stop the sequence it is describing.
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Failure lines
+# ---------------------------------------------------------------------------
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The vocabulary of the runners the gates are pointed at (Select-FailureLines).
+_FAILURE_MARKER = re.compile("|".join((
+    r"^\s*(FAIL|FAILED)\b",
+    r"^\s*[0-9]+\)\s",
+    r"^\s*E\s{2,}",
+    r"^\s*(x|×)\s+\S",  # noqa: RUF001 - the multiplication sign, as in the original
+    r"AssertionError",
+    r"^\s*Error:",
+    r"\berror\s+TS[0-9]+",
+    r"-\s+error:",
+    r"^\s*Found [0-9]+ error",
+    r"Traceback \(most recent call last\)",
+    r"^\s*(-\s+Expected|\+\s+Received)",
+    r"^\s*Unhandled [Ee]rror",
+)), re.IGNORECASE)
+
+
+def select_failure_lines(output: list[Any] | str | None, tail: int = 8, before: int = 1,
+                         after: int = 6, max_lines: int = 40) -> str:
+    """
+    Select-FailureLines: the lines of a gate's output that say what went wrong (each failure
+    marker with a little context), plus the last `tail` lines, colour codes removed.
+    """
+    items = [output] if isinstance(output, str) else list(output or [])
+    lines = [ps_str(x) for x in items if x is not None]
+    if not lines:
+        return ""
+    plain = [_ANSI.sub("", line) for line in lines]
+    hits = [i for i, line in enumerate(plain) if _FAILURE_MARKER.search(line)]
+    if not hits:
+        return "\n".join(plain[-tail:] if tail > 0 else [])
+    keep: set[int] = set()
+    for i in hits:
+        keep.update(range(max(0, i - before), min(len(plain) - 1, i + after) + 1))
+    keep.update(range(max(0, len(plain) - tail), len(plain)))
+    out: list[str] = []
+    prev = -1
+    for i in sorted(keep):
+        if len(out) >= max_lines:
+            out.append("  ... (more above)")
+            break
+        if prev >= 0 and i > prev + 1:
+            out.append("  ...")
+        out.append(plain[i])
+        prev = i
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Running one command
+# ---------------------------------------------------------------------------
+
+# The body of the pwsh loop of Invoke-Gates, run in a pwsh child. The command and the result
+# file come in environment variables, which are removed before the command runs; the result
+# file holds the exit code, then each captured output item as `[string]`, NUL-separated.
+# `$ErrorActionPreference = 'Stop'` is the one bin/phasekit.ps1 and lib/PhaseKit.ps1 set: a
+# cmdlet's non-terminating error then lands in the catch, as it does in the original.
+_WRAPPER = r"""
+$__pkRun = $env:PHASEKIT_GATE_RUN
+$__pkResult = $env:PHASEKIT_GATE_RESULT
+Remove-Item -LiteralPath Env:PHASEKIT_GATE_RUN, Env:PHASEKIT_GATE_RESULT -ErrorAction SilentlyContinue
+$ErrorActionPreference = 'Stop'
+$__pkPrior = $null
+try {
+    $__pkPrior = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+catch { $__pkPrior = $null }
+try {
+    $global:LASTEXITCODE = 0
+    $__pkOut = Invoke-Expression $__pkRun 2>&1
+    $__pkOk = $?
+    $__pkCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($__pkOk) { 0 } else { 1 }
+} catch {
+    $__pkOut = $_.Exception.Message
+    $__pkCode = 1
+}
+$__pkLines = @(@("$__pkCode") + @($__pkOut | Where-Object { $null -ne $_ } | ForEach-Object { [string] $_ }))
+[System.IO.File]::WriteAllText($__pkResult, ($__pkLines -join [char] 0), [System.Text.UTF8Encoding]::new($false))
+if ($__pkPrior) { try { [Console]::OutputEncoding = $__pkPrior } catch { } }
+exit 0
+"""
+
+
+def _encoded(script: str) -> str:
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def pwsh_executable() -> str | None:
+    """The pwsh a gate runs in, or None: the gate then goes to the platform shell."""
+    return shutil.which("pwsh")
+
+
+def _signed(code: int) -> int:
+    """A Windows exit code as pwsh reads it: 32-bit signed."""
+    return code - 2**32 if code >= 2**31 else code
+
+
+def run_command(run: Any, cwd: str) -> tuple[int, list[str]]:
+    """
+    One attempt of a gate: (exit code, output items). Through pwsh, as Invoke-Expression runs
+    it, when pwsh is on PATH; through the platform shell otherwise.
+    """
+    sys.stdout.flush()
+    pwsh = pwsh_executable()
+    if pwsh is None:
+        unbound = _unbindable(run)
+        if unbound:
+            return 1, [unbound]
+        return _run_in_shell(ps_str(run), cwd)
+    fd, result = tempfile.mkstemp(prefix="phasekit-gate-", suffix=".txt")
+    os.close(fd)
+    try:
+        env = dict(os.environ)
+        env["PHASEKIT_GATE_RESULT"] = result
+        env.pop("PHASEKIT_GATE_RUN", None)
+        if run is not None:
+            env["PHASEKIT_GATE_RUN"] = ps_str(run)
+        try:
+            # -OutputFormat Text: with redirected streams pwsh would otherwise send the
+            # host and error streams as CLIXML.
+            args = [pwsh, "-NoProfile", "-NonInteractive", "-OutputFormat", "Text",
+                    "-EncodedCommand", _encoded(_WRAPPER)]
+            done = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, check=False)
+        except OSError as exc:
+            return 1, [str(exc)]
+        try:
+            with open(result, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        if not text:
+            # The wrapper never got to write: pwsh itself failed.
+            return (_signed(done.returncode) or 1), []
+        parts = text.split("\0")
+        try:
+            code = int(parts[0])
+        except ValueError:
+            code = 1
+        return code, parts[1:]
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(result)
+
+
+def _unbindable(run: Any) -> str | None:
+    """
+    The message `Invoke-Expression` throws for a `run` it cannot bind, which the catch of
+    Invoke-Gates turns into exit 1; None when the command can run. A shell would run an empty
+    command and exit 0, so the platform-shell path checks first.
+    """
+    if run is None:
+        return "Cannot bind argument to parameter 'Command' because it is null."
+    if ps_str(run) == "":
+        return "Cannot bind argument to parameter 'Command' because it is an empty string."
+    return None
+
+
+def _run_in_shell(run: str, cwd: str) -> tuple[int, list[str]]:
+    try:
+        done = subprocess.run(run, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, check=False)
+    except OSError as exc:
+        return 1, [str(exc)]
+    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+
+
+# ---------------------------------------------------------------------------
+# Invoke-Gates
+# ---------------------------------------------------------------------------
+
+@dataclass
+class GateFailure:
+    """One entry of `$script:LastGateFailures`."""
+
+    name: Any
+    code: int
+    tail: str
+
+
+# What the last run_gates found, kept so a caller can say WHICH gate failed.
+LAST_GATE_FAILURES: list[GateFailure] = []
+
+
+def _field(gate: Any, name: str) -> Any:
+    return gate.get(name) if isinstance(gate, dict) else None
+
+
+def join_path(parent: str, child: str) -> str:
+    """Join-Path: the child is appended even when it is rooted; on Windows `/` becomes `\\`."""
+    if os.sep == "\\":
+        parent, child = parent.replace("/", "\\"), child.replace("/", "\\")
+    seps = "\\/" if os.sep == "\\" else "/"
+    return parent.rstrip(seps) + os.sep + child.lstrip(seps)
+
+
+def _test_path(path: str) -> str | None:
+    """`Test-Path $path` (wildcards honoured): the folder it names, or None when there is none."""
+    if any(c in path for c in "*?["):
+        hits = sorted(glob.glob(path))
+        return hits[0] if hits else None
+    return path if os.path.exists(path) else None
+
+
+def _retries(gate: Any) -> int:
+    """`if ($g.retries -gt 0) { [int] $g.retries }`, else 0."""
+    value = _field(gate, "retries")
+    if value is None or isinstance(value, (list, dict)):
+        return 0
+    try:
+        number = float(value) if not isinstance(value, bool) else float(int(value))
+    except (TypeError, ValueError):
+        return 0
+    return round(number) if number > 0 else 0
+
+
+def run_gates(config: Config, gates: list[Any] | None = None) -> int:
+    """
+    Invoke-Gates: runs the project's gates (or `gates`, the subset fast verify mode picked) and
+    returns how many failed. The failures are left in LAST_GATE_FAILURES.
+    """
+    LAST_GATE_FAILURES.clear()
+    chosen = gates if gates is not None else config.gates
+    todo = [g for g in chosen if ps_truthy(g)]
+    if not todo:
+        write_host("No gates to run for this target." if gates is not None else "No gates defined in phasekit.json.")
+        return 0
+
+    failed = 0
+    write_auto_progress(f"gates: {len(todo)} to run")
+    for g in todo:
+        name = ps_str(_field(g, "name"))
+        run = _field(g, "run")
+        cwd_given = _field(g, "cwd")
+        cwd = join_path(config.config_dir, ps_str(cwd_given)) if ps_truthy(cwd_given) else config.working_dir
+        where = _test_path(cwd)
+        if where is None:
+            write_host(f"  FAIL  {name:<22} directory not found: {cwd}")
+            failed += 1
+            LAST_GATE_FAILURES.append(GateFailure(name, -1, f"directory not found: {cwd}"))
+            continue
+
+        # Opt-in: a failing test is not worth retrying blindly, and every retry is printed.
+        attempts = 1 + _retries(g)
+        attempt = 1
+        code, out = 0, list[str]()
+        while attempt <= attempts:
+            code, out = run_command(run, where)
+            if code == 0:
+                break
+            if attempt < attempts:
+                write_host(f"  FLAKY {name:<22} exit {code} on attempt {attempt} of {attempts} - running it again")
+                write_auto_progress(f"  FLAKY {name} (exit {code} on attempt {attempt} of {attempts})")
+                last = select_failure_lines(out)
+                if last.strip():
+                    write_host(last)
+            attempt += 1
+
+        if code == 0:
+            note = f"  (passed on attempt {attempt} of {attempts})" if attempt > 1 else ""
+            write_host(f"  PASS  {name:<22} {ps_str(run)}{note}")
+            write_auto_progress(f"  PASS  {name}{note}")
+        else:
+            failed += 1
+            write_auto_progress(f"  FAIL  {name} (exit {code})")
+            write_host(f"  FAIL  {name:<22} {ps_str(run)}  (exit {code})")
+            last = select_failure_lines(out)
+            if last.strip():
+                write_host(last)
+            LAST_GATE_FAILURES.append(GateFailure(name, code, last))
+    return failed
+
+
+def last_gate_failures() -> list[GateFailure]:
+    """Get-LastGateFailures: the failures the last run_gates found, in the order they ran."""
+    return list(LAST_GATE_FAILURES)
+
+
+def format_gate_failures(failures: list[GateFailure] | None) -> str:
+    """Format-GateFailures: the failing gates as one line, for a stop note."""
+    f = [x for x in (failures or []) if x]
+    if not f:
+        return "the merge preconditions failed on the branch"
+    named = ", ".join(f"{ps_str(x.name)} (exit {x.code})" for x in f)
+    return f"{len(f)} gate(s) failing on the branch: {named}"
+
+
+# ---------------------------------------------------------------------------
+# Slow gates, milestones, checkpoints
+# ---------------------------------------------------------------------------
+
+def is_slow_gate(gate: Any) -> bool:
+    """Test-SlowGate."""
+    return isinstance(gate, dict) and "slow" in gate and ps_truthy(gate["slow"])
+
+
+_MILESTONE = re.compile(r"^(.+)\.[^.]+$", re.DOTALL)
+
+
+def milestone(target: str) -> str:
+    """Get-Milestone: the target without its last dot-separated part; no dot, the target itself."""
+    m = _MILESTONE.match(target)
+    return m.group(1) if m else target
+
+
+def _same(a: str, b: str) -> bool:
+    return a.casefold() == b.casefold()
+
+
+@dataclass
+class CheckpointInfo:
+    checkpoint: bool
+    next: str
+
+
+def checkpoint_info(config: Config, phase: str) -> CheckpointInfo:
+    """
+    Get-CheckpointInfo: whether this target is a checkpoint (every gate runs, slow ones
+    included), and which target is the next checkpoint when it is not.
+    """
+    yes = CheckpointInfo(True, phase)
+    if config.verify != "fast":
+        return yes
+    try:
+        sequence = auto_sequence(config)
+    except SequenceError:
+        return yes
+    index = next((i for i, e in enumerate(sequence) if _same(e.target, phase)), -1)
+    if index < 0:
+        return yes
+    for i in range(index, len(sequence)):
+        here = sequence[i]
+        last = i == len(sequence) - 1
+        closes = last or here.checkpoint or not _same(milestone(here.target), milestone(sequence[i + 1].target))
+        if closes:
+            return CheckpointInfo(i == index, here.target)
+    return yes
+
+
+@dataclass
+class GatePlan:
+    run: list[Any]
+    deferred: list[Any]
+    checkpoint: bool
+    next: str
+
+
+def gate_plan(config: Config, phase: str) -> GatePlan:
+    """Get-GatePlan: the gates this target merges on, and the ones it leaves to the next checkpoint."""
+    every = [g for g in config.gates if ps_truthy(g)]
+    info = checkpoint_info(config, phase)
+    if info.checkpoint:
+        return GatePlan(every, [], True, info.next)
+    return GatePlan([g for g in every if not is_slow_gate(g)], [g for g in every if is_slow_gate(g)],
+                    False, info.next)
+
+
+# ---------------------------------------------------------------------------
+# The green-gates record
+# ---------------------------------------------------------------------------
+
+def green_gates_file(config: Config) -> str:
+    """Get-GreenGatesFile."""
+    return os.path.join(config.log_dir, "gates-green.json")
+
+
+def _tree(config: Config) -> str:
+    return git(config.code_dir, "rev-parse", "HEAD^{tree}", quiet=True).text.strip()
+
+
+def _dirty(config: Config) -> bool:
+    return any(line for line in git(config.code_dir, "status", "--porcelain", quiet=True).lines)
+
+
+def round_trip_now() -> str:
+    """`(Get-Date).ToString('o')`: local time, seven fractional digits and the offset."""
+    now = datetime.now().astimezone()
+    offset = now.strftime("%z")
+    return f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond:06d}0{offset[:3]}:{offset[3:]}"
+
+
+def save_green_gates(config: Config, gates: list[Any] | None = None) -> None:
+    """
+    Save-GreenGates: records which gates passed on the tree checked out now (all of them unless
+    `gates` names fewer). Nothing is written without a tree or with a dirty one.
+    """
+    if gates is None:
+        gates = list(config.gates)
+    tree = _tree(config)
+    if not tree:
+        return
+    if _dirty(config):
+        return
+    os.makedirs(config.log_dir, exist_ok=True)
+    record = {
+        "tree": tree,
+        "gates": gates_fingerprint(config),
+        "each": [gate_fingerprint(g) for g in gates if ps_truthy(g)],
+        "at": round_trip_now(),
+    }
+    # ConvertTo-Json breaks its lines with the system newline, and Set-Content ends the file with
+    # one. json.dumps escapes every newline inside a string, so each "\n" left is a line break.
+    text = json.dumps(record, indent=2, ensure_ascii=False).replace("\n", os.linesep)
+    with open(green_gates_file(config), "w", encoding="utf-8", newline="") as f:
+        f.write(text + os.linesep)
+
+
+def _local_time(value: Any) -> str:
+    """`([datetime] $green.at).ToString('yyyy-MM-dd HH:mm')`, or the value as written."""
+    when = parse_datetime(value)
+    return f"{when:%Y-%m-%d %H:%M}" if when else ps_str(value)
+
+
+def green_gates_note(config: Config, phase: str | None = None) -> str:
+    """
+    Get-GreenGatesNote: the prompt paragraph that spares an agent the gate run before it starts,
+    only when the gates passed on exactly this tree, with exactly this gate list, and nothing
+    has changed since. Anything else is ''.
+    """
+    if not config.skip_verified_gates:
+        return ""
+    path = green_gates_file(config)
+    if not os.path.exists(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            green = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(green, dict):
+        return ""
+    tree = _tree(config)
+    if not tree or not _same(ps_str(green.get("tree")), tree):
+        return ""
+    plan = gate_plan(config, phase) if phase else None
+    needed = list(plan.run) if plan else [g for g in config.gates if ps_truthy(g)]
+    partial = bool(plan and plan.deferred)
+    if "each" in green and ps_truthy(green["each"]):
+        each = green["each"] if isinstance(green["each"], list) else [green["each"]]
+        passed = {ps_str(x).casefold() for x in each}
+        if any(gate_fingerprint(g).casefold() not in passed for g in needed):
+            return ""
+    elif not _same(ps_str(green.get("gates")), gates_fingerprint(config)):
+        return ""
+    if _dirty(config):
+        return ""
+    when = _local_time(green.get("at"))
+    short = tree[:10]
+    if partial:
+        which = "every gate this target needs (" + ", ".join(ps_str(_field(g, "name")) for g in needed) + ")"
+    else:
+        which = "every gate in phasekit.json"
+    return (f"ALREADY VERIFIED: phasekit ran {which} at {when} on exactly the tree "
+            f"you start from (tree {short}), as the last step before merging the previous target, and "
+            "all of them passed. Nothing has changed since. Wherever the instructions below tell you "
+            "to run the gates BEFORE you start work (a CHECK FIRST item, for example), report that "
+            "item as passed by this note and do not run them. Every instruction to run the gates "
+            "before you COMMIT still applies in full.\n\n")

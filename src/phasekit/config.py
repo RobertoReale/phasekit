@@ -14,6 +14,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,22 @@ def ps_truthy(value: Any) -> bool:
 def ps_bool(value: Any) -> bool:
     """[bool] $value."""
     return ps_truthy(value)
+
+
+def parse_datetime(value: object) -> datetime | None:
+    """
+    `[datetime]` of a date ConvertFrom-Json read: an ISO 8601 date with an offset becomes local
+    time, one without stays as written. Anything else is None.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = re.sub(r"[Zz]$", "+00:00", value.strip())
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)  # 'o' writes seven digits; Python 3.10 reads six
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when.astimezone() if when.tzinfo else when
 
 
 def _as_list(value: Any) -> list[Any]:
