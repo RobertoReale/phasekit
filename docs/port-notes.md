@@ -758,3 +758,39 @@ newest comes last.
 - **Smaller edges, not pinned by any test:** `Substring` counts UTF-16 units where Python counts
   code points (truncation of text outside the BMP); .NET's `\b` and `\w` differ from Python's on
   a few Unicode categories.
+
+## 3.4 Git layer
+
+- **`src/phasekit/git.py`** ports `Get-MainBranch`, `New-RepoSnapshot`, `Get-NotesRepo`,
+  `Test-PhaseReady`, `Invoke-GitPushWithRetry`, `Remove-StaleGitLock` and `Test-TargetDone`, plus
+  the CLI's `Assert-CleanTreeAndBranch` and `Restore-PhaseBranch`. Branch and ref comparisons are
+  case-insensitive, as `-eq` and the hashtables are in pwsh; the snapshot's maps are
+  `CaseInsensitiveDict`s. The problem messages of `Test-PhaseReady` keep pwsh's wording and em
+  dashes.
+- **Ported but not wired yet:** `assert_clean_tree_and_branch`, `restore_phase_branch`,
+  `push_with_retry`, `remove_stale_git_lock`, `repo_snapshot` and `target_done` serve `run`,
+  `continue`, `merge` and `auto`. Their handlers come with 3.5 to 3.9, and they are wired then.
+  `push_with_retry` takes the sleep as a parameter, so a test can call it without waiting.
+- **The `.base` file** is written with `os.linesep` and no BOM, which is what `Set-Content` writes.
+- **Borrowed from 3.10:** `src/phasekit/accounts.py` holds the read-only account readers
+  (`Get-ClaudeAccounts`, `Get-ChosenAccountName`, `Get-ActiveAccount`) and `Test-ClaudeLogin`,
+  because `status` and `doctor` read them. Choosing an account, switching and the session copy
+  stay with 3.10.
+- **`check`** is ported whole. A config that cannot be loaded, a missing phase and a `GitError`
+  go to stderr with exit 1, as pwsh's uncaught `throw` does.
+- **`status`** is ported whole, with three decisions:
+  - **Last log.** pwsh prints the log's time with `[datetime]`'s default format, which follows the
+    culture. Python prints it in the invariant culture's format, `MM/dd/yyyy HH:mm:ss`.
+  - **Since.** The `since` of `auto-paused.json` is read as ISO 8601. A time with an offset becomes
+    local time; seven fractional digits are cut to six, for Python 3.10. A marker that cannot be
+    read still shows `PAUSED`.
+  - **Process count.** "how many claude processes" asks `tasklist` on Windows and `ps -A` elsewhere,
+    where pwsh asks `Get-Process`.
+- **`doctor` is complete** apart from `-Live`: the named models, the Claude CLI and logins (every
+  account when `switchAccounts` is on), agy and its model list, the gates' `cwd`, the plan lint and
+  git. `-Live` with an agy model to try needs the Antigravity run of 3.8, so it still says "not
+  ported yet" and exits 2. With no agy model it prints the `OK -Live` line, as pwsh does.
+- **Line endings:** stdout is LF in Python and CRLF in pwsh, as for every command since 3.2.
+- **Not selected yet:** `test_merge.py` (areas `runs`, `git`, `plan`) and the prompt test marked
+  `prompt`, `lessons`, `gates`, `git` carry `git` but run against Python only once their other
+  areas are ported.
