@@ -597,7 +597,7 @@ implementation it drives.
   sequence, resilience, draft — the areas of Phase 3). With `--impl python`, a test runs only
   when all its areas are listed in `tests/contract/ported.txt`; the others are deselected, and
   an empty selection counts as green.
-- `tests/contract/ported.txt`, one area per line. It is empty for now.
+- `tests/contract/ported.txt`, one area per line. `config` is in it since 3.2.
 - Every contract test works in its own temporary repository, so the suite runs in parallel
   with pytest-xdist (a dev tool, https://pytest-xdist.readthedocs.io; `-n auto`), for the same
   reason as 1.7. The contract gates use it.
@@ -786,6 +786,11 @@ messages, and the `version` command. Reference: `Find-PhaseKitConfig`, `Get-Phas
 
 **Done when.** Every contract test marked `config` passes with `--impl python`.
 
+**As done (2026-11-21).** One change outside the blast radius: a pwsh fix in `Stop-ProcessTree`
+for the stall guard on a runner that has lost its console. Without it, the merge gates failed,
+as they already did at `486086b`. The cause, the change and why it is in this commit are in
+`docs/port-notes.md`, 3.2.
+
 ### 3.3 Plan
 
 Tier: S.
@@ -902,6 +907,9 @@ stall guard, stream rendering and `logs [-Follow] [-Full]`. Reference: `Invoke-A
 `Write-StreamToolUse`, `Write-StreamToolResult`, `Write-StreamLine`, `Write-TargetSoFar`,
 `Write-AgyStreamEvent`, `Get-AgyConversationId`, `Get-AgentLastWords`, `Add-LogLine`, and in the
 CLI `New-LogPath`, `Write-LogHeader`, `Get-NewestLog`, `Watch-Logs`, `Invoke-Logs`.
+`Stop-ProcessTree` has started `taskkill` without the call operator since 3.2: no window,
+redirected output, a bounded wait, then the walk. A runner that has lost its console hangs on
+`&` from the guard's thread. The port does the same (`docs/port-notes.md`, 3.2).
 
 **Blast radius.** `src/phasekit/agent.py`, `src/phasekit/streams.py`, the CLI, `ported.txt`
 (`streams`).
@@ -1189,7 +1197,7 @@ Ticked only when the commit exists.
 - [x] 2.7 Contract: rendering
 - [x] 2.8 Contract: lessons and draft
 - [x] 3.1 Package skeleton
-- [ ] 3.2 Config
+- [x] 3.2 Config
 - [ ] 3.3 Plan
 - [ ] 3.4 Git layer
 - [ ] 3.5 Gates

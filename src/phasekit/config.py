@@ -1,0 +1,332 @@
+"""
+phasekit.json: discovery, loading, defaults and validation.
+
+The port of Find-PhaseKitConfig and Get-PhaseKitConfig (lib/PhaseKit.ps1). It reproduces what
+they do with the values a JSON file can hold, PowerShell's reading of them included: a key
+whose value is false, 0 or "" is "not set" for the keys read with a truthiness test, and a
+number is parsed from its text. The error messages are the same, word for word.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# The same value as $script:PhaseKitVersion in lib/PhaseKit.ps1 and `version` in pyproject.toml.
+VERSION = "1.0.0"
+
+CONFIG_NAME = "phasekit.json"
+
+NO_CONFIG_MESSAGE = "No phasekit.json found here or in any parent directory. Run: phasekit init"
+
+# A model: "opus", "opus/xhigh", "agy:gemini-4-hydrogen-high".
+_SPEC = re.compile(r"^(agy:)?[\w.-]+(/[\w-]+)?$")
+_FLOAT = re.compile(r"^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$")
+_INT = re.compile(r"^\s*[+-]?\d+\s*$")
+
+
+class ConfigError(Exception):
+    """A phasekit.json that cannot be used. str() is the message pwsh throws."""
+
+
+def _fail(message: str) -> ConfigError:
+    return ConfigError(f"phasekit.json: {message}")
+
+
+@dataclass
+class Config:
+    """What Get-PhaseKitConfig returns. Field names are its keys in snake_case."""
+
+    config_path: str
+    config_dir: str
+    working_dir: str
+    code_dir: str
+    plan: str = "PLAN.md"
+    prompts: str = "PROMPTS.md"
+    log_dir: str = ".phasekit/logs"
+    model: Any = "opus"
+    effort: Any = "high"
+    branch_prefix: Any = "plan/phase-"
+    # Empty on purpose: the main branch is detected from the repository.
+    main_branch: Any = ""
+    require_clean_tree: bool = True
+    max_retries: int = 6
+    wait_minutes: int = 20
+    max_context_restarts: int = 2
+    stall_minutes: float = 45
+    auto_compact: Any = 150000
+    strict_mcp: bool = False
+    skip_verified_gates: bool = True
+    handoff: bool = True
+    notify: bool = True
+    verify: str = "full"
+    lessons: bool = True
+    lessons_max: int = 30
+    lessons_max_chars: int = 6000
+    review: bool = False
+    review_model: str | None = "opus"
+    review_effort: str = "high"
+    fix_rounds: list[str] = field(default_factory=list)
+    plan_sections: list[str] = field(default_factory=lambda: ["Done when"])
+    plan_reference_label: str = "Reference"
+    lint_before_auto: bool = True
+    preflight: bool = True
+    agy_credits: bool = False
+    tiers: dict[str, str] | None = None
+    auto_tier: bool = False
+    limit_fallback: list[str] = field(default_factory=list)
+    switch_accounts: bool = False
+    arbiter: bool = False
+    arbiter_model: str = "opus"
+    arbiter_effort: str = "high"
+    review_models: list[str] = field(default_factory=lambda: ["opus"])
+    gates: list[Any] = field(default_factory=list)
+    auto_sequence: list[Any] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# PowerShell's reading of a JSON value
+# ---------------------------------------------------------------------------
+
+def ps_str(value: Any) -> str:
+    """[string] $value, as far as a JSON value goes: null is "", a whole number has no ".0"."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, float) and math.isfinite(value) and value == int(value):
+        return str(int(value))
+    if isinstance(value, list):
+        return " ".join(ps_str(v) for v in value)
+    return str(value)
+
+
+def ps_truthy(value: Any) -> bool:
+    """`if ($value)`: false, 0, "", null and an empty array are false; an object is true.
+
+    A one-element array takes the truthiness of its element (`[""]`, `[0]`, `[false]` are
+    false); an array of two or more is true.
+    """
+    if isinstance(value, dict):
+        return True
+    if isinstance(value, list):
+        return ps_truthy(value[0]) if len(value) == 1 else len(value) > 1
+    return bool(value)
+
+
+def ps_bool(value: Any) -> bool:
+    """[bool] $value."""
+    return ps_truthy(value)
+
+
+def _as_list(value: Any) -> list[Any]:
+    """@($value): a list stays one, anything else becomes the one element."""
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _trimmed(value: Any) -> list[str]:
+    """@($value | % { ([string] $_).Trim() } | ? { $_ })."""
+    return [s for s in (ps_str(v).strip() for v in _as_list(value)) if s]
+
+
+def _parse_int(text: str) -> int | None:
+    """[int]::TryParse: an optional sign and digits, in the 32-bit range."""
+    if not _INT.match(text):
+        return None
+    n = int(text)
+    return n if -(2**31) <= n < 2**31 else None
+
+
+def _to_int(value: Any) -> int:
+    """
+    [int] $value, for a number or a string of one (a fraction rounds to even). What PowerShell
+    cannot convert throws there, and here raises ConfigError with the same message.
+    """
+    if isinstance(value, bool):
+        return int(value)
+    text = ps_str(value)
+    if isinstance(value, (list, dict)):
+        raise ConfigError(
+            'Cannot convert the "System.Object[]" value of type "System.Object[]" to type "System.Int32".'
+        )
+    number: float | None = None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif _FLOAT.match(text):
+        number = float(text)
+    if number is None:
+        raise ConfigError(
+            f'Cannot convert value "{text}" to type "System.Int32". '
+            f"Error: \"The input string '{text}' was not in a correct format.\""
+        )
+    if not -(2**31) - 0.5 <= number < 2**31 - 0.5:
+        raise ConfigError(
+            f'Cannot convert value "{text}" to type "System.Int32". '
+            'Error: "Value was either too large or too small for an Int32."'
+        )
+    return round(number)
+
+
+def _is_rooted(path: str) -> bool:
+    """[System.IO.Path]::IsPathRooted."""
+    if path.startswith(("/", "\\")):
+        return True
+    return os.name == "nt" and len(path) >= 2 and path[1] == ":"
+
+
+# ---------------------------------------------------------------------------
+# Discovery and loading
+# ---------------------------------------------------------------------------
+
+def find_config(start: str | os.PathLike[str] | None = None) -> str | None:
+    """Walks up from a directory (the current one) looking for phasekit.json."""
+    directory = os.path.abspath(os.getcwd() if start is None else os.fspath(start))
+    while directory:
+        candidate = os.path.join(directory, CONFIG_NAME)
+        if os.path.exists(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def load_config(path: str | os.PathLike[str] | None = None) -> Config:
+    """Reads phasekit.json (the one found from here, when no path is given), validated."""
+    given = os.fspath(path) if path else find_config()
+    if not given:
+        raise ConfigError(NO_CONFIG_MESSAGE)
+    try:
+        raw = json.loads(Path(given).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise _fail(f"cannot read {given}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise _fail("it must hold a JSON object.")
+    return config_from_dict(raw, given)
+
+
+def config_from_dict(raw: dict[str, Any], path: str) -> Config:
+    config_dir = os.path.dirname(os.path.abspath(path))
+    cfg = Config(config_path=path, config_dir=config_dir, working_dir=config_dir, code_dir=config_dir)
+
+    for key in ("workingDir", "codeDir", "plan", "prompts", "logDir", "model", "effort", "branchPrefix", "mainBranch"):
+        if key in raw and ps_truthy(raw[key]):
+            setattr(cfg, _snake(key), raw[key])
+    if "requireCleanTree" in raw:
+        cfg.require_clean_tree = ps_bool(raw["requireCleanTree"])
+    if "notify" in raw:
+        cfg.notify = ps_bool(raw["notify"])
+    if "strictMcp" in raw:
+        cfg.strict_mcp = ps_bool(raw["strictMcp"])
+    if "verify" in raw and ps_truthy(raw["verify"]):
+        mode = ps_str(raw["verify"]).strip().lower()
+        # A typo must not quietly mean either mode.
+        if mode not in ("full", "fast"):
+            raise _fail(f"\"verify\" is '{ps_str(raw['verify'])}'. It must be \"full\" or \"fast\".")
+        cfg.verify = mode
+    if "stallMinutes" in raw and raw["stallMinutes"] is not None:
+        text = ps_str(raw["stallMinutes"])
+        minutes = float(text) if _FLOAT.match(text) else -1.0
+        if minutes < 0:
+            raise _fail(f"\"stallMinutes\" is '{text}'. It must be a number of minutes, 0 to turn the guard off.")
+        cfg.stall_minutes = minutes
+    for key in ("lessonsMax", "lessonsMaxChars"):
+        if key in raw and raw[key] is not None:
+            text = ps_str(raw[key])
+            n = _parse_int(text)
+            if n is None or n < 1:
+                raise _fail(f"\"{key}\" is '{text}'. It must be a whole number above 0.")
+            setattr(cfg, _snake(key), n)
+
+    if "reviewModel" in raw and ps_truthy(raw["reviewModel"]):
+        # One reviewer or several.
+        models = _trimmed(raw["reviewModel"])
+        for m in models:
+            if not _SPEC.search(m):
+                raise _fail(f"\"reviewModel\" has '{m}', which is not a model name.")
+        cfg.review_models = models
+        cfg.review_model = models[0] if models else None
+    else:
+        cfg.review_models = [cfg.review_model] if cfg.review_model else []
+    if "reviewEffort" in raw and ps_truthy(raw["reviewEffort"]):
+        cfg.review_effort = ps_str(raw["reviewEffort"])
+    if "arbiterModel" in raw and ps_truthy(raw["arbiterModel"]):
+        m = ps_str(raw["arbiterModel"]).strip()
+        if not _SPEC.search(m):
+            raise _fail(f"\"arbiterModel\" is '{m}', which is not a model name.")
+        cfg.arbiter_model = m
+    if "arbiterEffort" in raw and ps_truthy(raw["arbiterEffort"]):
+        cfg.arbiter_effort = ps_str(raw["arbiterEffort"])
+    if "tiers" in raw and ps_truthy(raw["tiers"]):
+        tiers: dict[str, str] = {}
+        given = raw["tiers"]
+        for name, value in (given.items() if isinstance(given, dict) else ()):
+            if name not in ("mechanical", "standard", "hard"):
+                raise _fail(f"\"tiers\" has '{name}'. The tiers are mechanical, standard and hard.")
+            if not _SPEC.search(ps_str(value)):
+                raise _fail(
+                    f"tier '{name}' is '{ps_str(value)}'. Write a model (\"sonnet\"), a model and effort "
+                    "(\"opus/xhigh\") or \"agy:<id>\"."
+                )
+            tiers[name] = ps_str(value)
+        cfg.tiers = tiers
+    if "limitFallback" in raw and raw["limitFallback"] is not None:
+        fallback = _trimmed(raw["limitFallback"])
+        for m in fallback:
+            if not _SPEC.search(m):
+                raise _fail(f"\"limitFallback\" has '{m}', which is not a model name.")
+        cfg.limit_fallback = fallback
+    if "fixRounds" in raw and raw["fixRounds"] is not None:
+        rounds = [ps_str(v).strip() for v in _as_list(raw["fixRounds"])]
+        for r in rounds:
+            # A typo must not become a model name that fails hours later, when the round is needed.
+            if r != "same" and not _SPEC.search(r):
+                raise _fail(
+                    f"\"fixRounds\" has '{r}'. Each entry is \"same\", a model (\"opus\"), a model and "
+                    "effort (\"opus/xhigh\") or an Antigravity model (\"agy:gemini-4-hydrogen-high\")."
+                )
+        cfg.fix_rounds = rounds
+    if "planSections" in raw and raw["planSections"] is not None:
+        cfg.plan_sections = _trimmed(raw["planSections"])
+    if "planReferenceLabel" in raw:
+        # With or without its colon; "" or null turns the check off.
+        cfg.plan_reference_label = ps_str(raw["planReferenceLabel"]).strip().rstrip(":").strip()
+    for key in ("skipVerifiedGates", "handoff", "lessons", "review", "lintBeforeAuto", "preflight",
+                "agyCredits", "autoTier", "switchAccounts", "arbiter"):
+        if key in raw:
+            setattr(cfg, _snake(key), ps_bool(raw[key]))
+    usage = raw.get("usageLimit")
+    if ps_truthy(usage) and isinstance(usage, dict):
+        if ps_truthy(usage.get("maxRetries")):
+            cfg.max_retries = _to_int(usage["maxRetries"])
+        if ps_truthy(usage.get("waitMinutes")):
+            cfg.wait_minutes = _to_int(usage["waitMinutes"])
+        if usage.get("maxContextRestarts") is not None:
+            cfg.max_context_restarts = _to_int(usage["maxContextRestarts"])
+    if "autoCompact" in raw and ps_truthy(raw["autoCompact"]):
+        cfg.auto_compact = raw["autoCompact"]
+    if ps_truthy(raw.get("gates")):
+        cfg.gates = _as_list(raw["gates"])
+    if ps_truthy(raw.get("autoSequence")):
+        cfg.auto_sequence = _as_list(raw["autoSequence"])
+
+    # Relative paths are relative to the config file, never to the current directory, with the
+    # "." and ".." segments collapsed.
+    for attr in ("working_dir", "code_dir", "log_dir", "plan", "prompts"):
+        value = ps_str(getattr(cfg, attr))
+        if not _is_rooted(value):
+            value = os.path.join(config_dir, value)
+        setattr(cfg, attr, os.path.abspath(value))
+    return cfg
+
+
+def _snake(key: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()

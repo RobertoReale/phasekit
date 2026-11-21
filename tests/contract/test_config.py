@@ -159,6 +159,15 @@ def test_a_single_review_model_and_the_review_defaults(repo, phasekit):
     assert "  arbiter: opus/high" in r.lines, r.output
 
 
+@pytest.mark.area("config", "models", "review")
+@pytest.mark.parametrize("empty", [[""], [0], [False], []])
+def test_a_one_element_array_takes_its_elements_truthiness(repo, phasekit, empty):
+    # `if ($raw.reviewModel)` is false for @(""), @(0), @($false): the default reviewer stays.
+    configure(repo, **{"review": True, "reviewModel": empty})
+    r = phasekit("models")
+    assert any(l.startswith("  review: opus/high   ") for l in r.lines), r.output
+
+
 @pytest.mark.area("config", "models")
 def test_tiers_and_auto_tier(repo, phasekit):
     configure(repo, **{"tiers": {"mechanical": "haiku/low", "standard": "sonnet/high", "hard": "opus/max"},
@@ -172,7 +181,7 @@ def test_tiers_and_auto_tier(repo, phasekit):
     assert model_row("A.1", "sonnet/medium", "default") in phasekit("models").lines
 
 
-@pytest.mark.area("config")
+@pytest.mark.area("config", "plan", "prompt")
 def test_a_config_with_every_key_is_accepted(repo, sandbox, phasekit):
     configure(repo, **{
         "workingDir": ".", "codeDir": ".", "plan": "PLAN.md", "prompts": "PROMPTS.md", "logDir": ".phasekit/logs",
@@ -229,7 +238,7 @@ def test_every_validation_error(repo, phasekit, settings, message):
     assert [l for l in r.lines if l.strip()] == [config_error(message)], r.output
 
 
-@pytest.mark.area("config")
+@pytest.mark.area("config", "plan")
 @pytest.mark.parametrize("settings", [
     {"stallMinutes": 0},
     {"stallMinutes": 2.5},
@@ -243,3 +252,17 @@ def test_values_that_are_accepted(repo, phasekit, settings):
     configure(repo, **settings)
     r = phasekit("lint")
     assert r.code == 0, r.output
+
+
+@pytest.mark.area("config")
+@pytest.mark.parametrize("key", ["maxRetries", "waitMinutes", "maxContextRestarts"])
+def test_usage_limit_that_is_not_a_number(repo, phasekit, key):
+    configure(repo, usageLimit={key: "lots"})
+    r = phasekit("lint")
+    assert r.code == 1, r.output
+    assert [l for l in r.lines if l.strip()] == [
+        "  {0:<7}  {1:<24} {2}".format(
+            "ERROR", "phasekit.json",
+            'Cannot convert value "lots" to type "System.Int32". '
+            "Error: \"The input string 'lots' was not in a correct format.\""),
+    ], r.output

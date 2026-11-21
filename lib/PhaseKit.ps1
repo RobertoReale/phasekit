@@ -4318,15 +4318,32 @@ function Stop-ProcessTree {
     param([Parameter(Mandatory)] [int] $Id)
 
     if ($IsWindows) {
-        # taskkill is a native command, and a process that has lost its console cannot
-        # start one: then the walk below, which needs none, does the job. 128 is "not
-        # found", which leaves nothing to do either.
+        # taskkill is a native command, and a process that has lost its console host cannot
+        # start one with the call operator: on the main thread that throws (0xE9), but from
+        # the stall guard's thread it hangs - taskkill.exe starts and never ends, so the
+        # agent is never stopped and the runner waits on it (measured 2026-11-21, pwsh
+        # 7.6.10 on Windows 10.0.26300). Started directly, without a window and with its
+        # output redirected, it needs no console, and the wait is bounded: when it cannot
+        # start or does not end, the walk below, which needs no native command, does the
+        # job. 128 is "not found", which leaves nothing to do either.
         $ran = $false
+        $kill = $null
         try {
-            & taskkill.exe /PID $Id /T /F 2>&1 | Out-Null
-            $ran = $LASTEXITCODE -in @(0, 128)
+            $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'))
+            foreach ($a in @('/PID', "$Id", '/T', '/F')) { $psi.ArgumentList.Add($a) }
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $kill = [Diagnostics.Process]::Start($psi)
+            # Drained as it comes, so a long list of stopped processes cannot fill the pipe.
+            $null = $kill.StandardOutput.ReadToEndAsync()
+            $null = $kill.StandardError.ReadToEndAsync()
+            if ($kill.WaitForExit(30000)) { $ran = $kill.ExitCode -in @(0, 128) }
+            else { try { $kill.Kill() } catch { } }
         }
         catch { }
+        finally { if ($kill) { $kill.Dispose() } }
         if ($ran) { return }
     }
     $self = Get-Process -Id $Id -ErrorAction SilentlyContinue

@@ -101,7 +101,7 @@ def test_status_follows_the_tree_and_the_branch(repo, phasekit):
     assert not any(l.startswith("  Tree      : clean") for l in r.lines), r.output
 
 
-@pytest.mark.area("config")
+@pytest.mark.area("plan", "git", "config")
 def test_status_names_the_code_dir(repo, sandbox, phasekit):
     code = init_repo(sandbox / "code")
     set_config(repo, codeDir="../code")
@@ -223,7 +223,7 @@ def test_version_is_one_line_on_stdout(repo, phasekit):
     r = phasekit("version")
     assert r.code == 0, r.output
     assert r.stdout.count("\n") == 1, r.output
-    assert re.match(r"^phasekit \d+\.\d+\.\d+ \(pwsh ", r.stdout), r.output
+    assert re.match(r"^phasekit \d+\.\d+\.\d+ \((pwsh|python) ", r.stdout), r.output
 
 
 @pytest.mark.area("config")

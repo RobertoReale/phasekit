@@ -16,11 +16,15 @@ each port task of PLAN.md Phase 3 replaces its entries in HANDLERS.
 from __future__ import annotations
 
 import argparse
+import platform
 import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
+
+from phasekit import config as config_module
+from phasekit.helptext import HELP_TEXT
 
 # The commands of Show-Help in bin/phasekit.ps1, in its order.
 COMMANDS: tuple[str, ...] = (
@@ -142,7 +146,44 @@ def not_ported(args: argparse.Namespace) -> int:
     return 2
 
 
+def write_stdout(text: str) -> None:
+    """Text on stdout as UTF-8, whatever the console's code page: the help has an em dash."""
+    sys.stdout.flush()
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def version_line() -> str:
+    """Get-PhaseKitVersionLine: "phasekit 1.0.0 (python 3.13.1, Windows-11-10.0.26100-SP0)"."""
+    return f"phasekit {config_module.VERSION} (python {platform.python_version()}, {platform.platform()})"
+
+
+def run_help(args: argparse.Namespace) -> int:
+    write_stdout(HELP_TEXT)
+    return 0
+
+
+def run_version(args: argparse.Namespace) -> int:
+    write_stdout(version_line() + "\n")
+    return 0
+
+
+def run_checked(args: argparse.Namespace) -> int:
+    """
+    Invoke-Lint and Invoke-Doctor, as far as they go: a config that cannot be used is reported
+    as they report it; the checks after it (the plan lint, the doctor findings) are ported with
+    their own areas.
+    """
+    try:
+        config_module.load_config(args.config)
+    except config_module.ConfigError as exc:
+        write_stdout(f"\n  ERROR    phasekit.json            {exc}\n\n")
+        return 1
+    return not_ported(args)
+
+
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
+HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_checked, "doctor": run_checked})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
