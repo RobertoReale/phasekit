@@ -7,3 +7,4 @@ lessons
 prompt
 models
 streams
+limits

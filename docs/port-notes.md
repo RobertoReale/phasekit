@@ -775,7 +775,7 @@ newest comes last.
 - **Borrowed from 3.10:** `src/phasekit/accounts.py` holds the read-only account readers
   (`Get-ClaudeAccounts`, `Get-ChosenAccountName`, `Get-ActiveAccount`) and `Test-ClaudeLogin`,
   because `status` and `doctor` read them. Choosing an account, switching and the session copy
-  stay with 3.10.
+  stay with 3.10 (done there).
 - **`check`** is ported whole. A config that cannot be loaded, a missing phase and a `GitError`
   go to stderr with exit 1, as pwsh's uncaught `throw` does.
 - **`status`** is ported whole, with three decisions:
@@ -918,7 +918,7 @@ newest comes last.
 - **Only `-DryRun` is ported.** `run`, `reply`, `continue` and `finish` with `-DryRun` print the
   prompt and the command, byte for byte as pwsh does. Without `-DryRun`, or with `-Detach`, they
   still answer "not ported yet": starting an agent is 3.9 and 3.13.
-- **`Set-MachineAwake` is ported** (`set_machine_awake`), because pwsh calls it around every
+- **`Set-MachineAwake` is ported** (`set_machine_awake`, moved to `limits.py` in 3.10), because pwsh calls it around every
   `run`, `reply`, `continue` and `finish`, a dry run included, before anything else is checked.
   On Windows it sets the thread execution state through `ctypes` and is silent unless the call
   itself fails; on macOS and Linux it holds the request in `caffeinate -s -w <pid>` or
@@ -1086,6 +1086,7 @@ newest comes last.
   accounts. `invoke_agent` prints the account line and sets `CLAUDE_CONFIG_DIR` for a chosen
   account, but does not yet copy a resumed conversation across, and so never says "conversation
   <id> not found in any account". The place is marked in the code. Unreachable until 3.13.
+  Done in 3.10: see there.
 - **PowerShell semantics kept (rule 5):**
   - `$ErrorActionPreference = 'Stop'`: a `.Trim()` on a null or non-string value in an event ends
     the command. The port raises `StreamError` with pwsh's message, and `logs` reports it as pwsh
@@ -1134,3 +1135,126 @@ newest comes last.
   writes a replacement character.
 - **Now selected:** with `streams` in `ported.txt`, the nine rendering tests run against Python.
   The five `auto` tests of `test_models.py` still wait for `runs` and `sequence` (3.13, 3.14).
+
+## 3.10 Limits and accounts
+
+- **`src/phasekit/limits.py`** (new) ports `Get-LimitSignal`, `Get-LastAttemptTail`,
+  `Get-StopReason`, `Get-ResetWaitMinutes`, `Wait-UntilDeadline`, `ConvertTo-AppleScriptLiteral`,
+  `Send-PhaseKitNotice`, `Set-MachineAwake`, `Invoke-AgentRetries` and
+  `Invoke-AgentWithLimitRetry`. It also ports `Get-PromptFilePrompt` and
+  `ConvertTo-PromptFileArgs`, because the retry loop calls them on every run.
+  - **`src/phasekit/accounts.py`** gains `Set-ActiveAccount`, `Copy-SessionToAccount`,
+    `Get-AccountLimitsFile`, `Get-AccountLogin`, `Read-AccountLimitRecords`, `Read-AccountLimits`,
+    `Set-AccountLimited` and `Select-FreeAccount`.
+  - **`account`** (`Invoke-Account`) is wired in `cli.py`: the list, `account <name>` and
+    `account next`.
+  - D1 holds: `account`, `switchAccounts`, `limitFallback` and `agyCredits` are unchanged.
+- **Selected under `--impl python`, all passing.** With `limits` in `ported.txt` these run:
+  - `test_limits.py::test_the_accounts_are_the_claude_directories_with_a_login_or_a_conversation`
+  - `test_limits.py::test_an_account_is_chosen_by_name_and_remembered`
+  - `test_limits.py::test_next_cycles_through_the_accounts`
+  - `test_limits.py::test_an_unknown_account_is_refused_and_the_choice_left_alone`
+  - `test_limits.py::test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record`
+  - `test_doctor.py::test_doctor_checks_every_account_with_switch_accounts`. 1.9's doctor has
+    been complete since 3.4. This test only waited for the `limits` area.
+  - They mirror `tests/accounts.tests.ps1` and the account cases of `tests/models.tests.ps1`.
+  - 156 of the 343 contract tests are now collected under python.
+  - `test_config.py::test_the_models_summary_reads_every_switch` is also marked `limits`, but
+    it waits for `review` (3.12).
+- **Deviation: eight `test_limits.py` tests re-marked.** These eight drive `auto`:
+  - `test_a_usage_limit_is_waited_out_until_another_account_is_chosen`
+  - `test_switch_accounts_carries_the_same_conversation_on_to_another_account`
+  - `test_with_every_account_spent_the_target_goes_to_the_fallback`
+  - `test_without_switch_accounts_a_limit_goes_straight_to_the_fallback`
+  - `test_an_expired_login_on_the_next_account_is_passed_over`
+  - `test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in`
+  - `test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why`
+  - `test_a_limit_in_a_fix_round_hands_over_what_the_reviewer_said`
+
+  Their only area was `limits`, so once `limits` was in `ported.txt` they would have run against
+  a python `auto` that is not there yet. They are now marked `streams`, `runs` and `sequence`,
+  and the fix-round one also `review`, as 3.8 did for the `auto` tests of `test_models.py`. They
+  still run, and pass, under pwsh. They become python tests with 3.13 and 3.14.
+- **The retry loop is not reachable from the CLI yet.** Only `run`, `reply`, `continue`, `finish`
+  and the sequence call it (3.13, 3.14). It was compared with pwsh's `Invoke-AgentRetries`,
+  branch by branch, by reading. It was also smoke-tested once by hand, from a scratch repository
+  (L16), against the fake claude:
+  - setup: `switchAccounts` on, accounts `.claude` and `.claude-b`, and
+    `PK_CLAUDE_LIMIT_ACCOUNTS=.claude`;
+  - calls: `run` on `.claude`, then `resume` on `.claude-b`;
+  - account file: `b`;
+  - `.claude` was recorded as limited until the reset the message names;
+  - exit 0.
+- **Deviation: `src/phasekit/agent.py`, outside the blast radius.** This is the place 3.9 marked.
+  For a chosen account, `invoke_agent` now copies a `--resume`d conversation into that account
+  with `copy_session_to_account`. When the conversation is in no account, it says "conversation
+  <id> not found in any account - the resume will fail", as `Invoke-Agent` does.
+- **`set_machine_awake` moved** from `cli.py` (3.7) to `limits.py`, which the plan names for
+  keep-awake. `cli.py` imports it from there, and its behaviour is unchanged.
+- **Fixed from 3.4: the order of the accounts.** `claude_accounts` sorted the names ordinally.
+  pwsh's `Sort-Object { $_.name -ne 'main' }, name` follows the culture: `_` before `-` before
+  `.` before digits before letters, case-insensitive. So `.claude-_x` came after `.claude-1` in
+  the port and before it in pwsh. `accounts._culture_key` approximates that order for names made
+  of ASCII. It is also the order of `account next` and of the free-account search.
+- **Notices, as close as the stdlib allows:**
+  - **The Windows sounds.** pwsh plays `SystemSounds.Exclamation` or `Asterisk`. The port calls
+    `winsound.MessageBeep` with `MB_ICONEXCLAMATION` or `MB_ICONASTERISK`, the same system
+    sounds. There are three, 0.8 s apart, as in pwsh.
+  - **The Windows balloon.** pwsh draws the tray balloon with `System.Windows.Forms` in-process.
+    Python cannot load those assemblies. A child `powershell` (or `pwsh`) runs the same lines
+    instead, with the title, text and icon passed in environment variables
+    (`PHASEKIT_NOTICE_TITLE`, `PHASEKIT_NOTICE_TEXT`, `PHASEKIT_NOTICE_ICON`), so no text is
+    parsed as source. It waits the same 12 s.
+  - **macOS and Linux** match pwsh: `afplay`, then `osascript` with `apple_script_literal`, or
+    `notify-send --urgency=... --expire-time=30000 --`, with the bell as the last resort.
+  - Every part is best-effort, as pwsh's bare `catch` makes it.
+- **PowerShell semantics kept (rule 5):**
+  - **Duplicate keys.** pwsh 7.6's `ConvertFrom-Json` takes the very same key twice, the last one
+    winning. It refuses two keys that differ only in case, and an empty key.
+    `accounts.from_json_object` does the same at every depth. Two places use it: `limit_signal`
+    (one JSON line of the stream) and `read_account_limit_records` (`account-limits.json`). A
+    refused line is not a signal. A refused file reads as no records.
+  - **`[string]` of a value.** A non-string `result`, `error` or text in a stream line goes
+    through `streams._s`, so an object reads `@{k=v}` and is matched as pwsh matches it.
+  - **Case.** `-match` and `-eq` are case-insensitive. `[array]::IndexOf` (the `-p` and
+    `--resume` lookups) is case-sensitive.
+  - **Zoneless times.** A time in `account-limits.json` with no zone is read as UTC and shown in
+    local time, as `ConvertFrom-Json` makes it.
+  - **Writes.** `account-limits.json` is written by `ConvertTo-Json`'s rules. Its bytes matched
+    pwsh's in the hand check. The countdown lines are appended like `Add-Content`: UTF-8 with no
+    BOM, each ending in `os.linesep`.
+- **Passed explicitly instead of script state:**
+  - `allow_credits` (`agyCredits`) and the stall guard are read from the `Config` given to the
+    loop. pwsh keeps them in `$script:` variables. `stall_minutes` is always
+    `float(cfg.stall_minutes)`. pwsh checks for null first, but the config always holds a number.
+  - The loop's own flags live in `limits.LIMITS`: `AllowLimitFallback`, `LimitFallbackPending`,
+    `LimitFallbackList` and `LastStopReason`.
+- **Not ported, by choice (no test pins them):**
+  - In `account`'s list, a spent account's "back ~`ddd HH:mm`" uses the culture's day name in
+    pwsh. `%a %H:%M` in the port is English.
+  - `Read-AccountLimits` reads an ISO time. A date only `[datetime]` would parse is skipped.
+    So is a record whose value is a list.
+  - `Copy-SessionToAccount`'s `Test-Path` would expand wildcards in a session id. The port tests
+    the literal path. Session ids are UUIDs.
+  - `Copy-SessionToAccount` lists an account's project folders with `Get-ChildItem` and no
+    `-Force`, which skips hidden ones. `os.scandir` in the port lists them too. Claude never makes
+    a project folder hidden. The account list itself uses `-Force` in pwsh, and matches.
+- **Hand checks (not contract tests), each pwsh against python, from scratch folders:**
+  - **The pure functions.** 43 log tails, each compared for the signal with and without
+    `-RuntimeOnly` and for the stop reason. 14 reset messages, 6 line lists for the last attempt
+    and 4 AppleScript strings. The tails include empty and odd JSON (`{}`, `[]`, lists, numbers,
+    `null`, nested objects, keys that differ in case, an empty key and a repeated key).
+    0 differences.
+  - **The accounts.** Each side got the same claude home: `.claude`, `.claude-b`, `.claude-c`
+    with two sessions (one with a side folder, one with a side file), `.claude-_x`, `.claude-1`,
+    `.claude-Zed`, `.claude-bad name` and a folder that is not an account. The steps were:
+    - `Set-AccountLimited` for eight names, case variants and an unknown one included;
+    - `Select-FreeAccount` for nine excludes, then again after a login change;
+    - old-shape and mixed records read back;
+    - `Copy-SessionToAccount` in seven cases.
+
+    0 differences in 68 output lines and 44 files and folders, after the sort fix above. The
+    `account-limits.json` bytes were identical.
+  - **The record reader.** Six `account-limits.json` files: exact duplicates at the top and
+    nested, case-different keys at the top and nested, an empty key, and a bare time repeated as
+    an object. 0 differences.

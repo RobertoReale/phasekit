@@ -963,6 +963,20 @@ Whatever D1 decided about these features applies to the Python version too.
 
 **Done when.** Every contract test marked `limits` passes with `--impl python`.
 
+**As done (2026-11-21).** `limits` and the rest of `accounts` are ported, the retry loop included,
+and `account` is wired. Six tests now run under `--impl python` and pass: the five account tests
+of `test_limits.py` and the doctor's `switchAccounts` test. The premise did not fully hold.
+- Eight `test_limits.py` tests drive `auto`, which arrives with the runs and the sequence (3.13,
+  3.14). Like the `auto` tests of 3.8, they are re-marked to wait for those areas.
+- `test_the_models_summary_reads_every_switch` also needs `review` (3.12).
+
+The retry loop has no command until 3.13. It was compared with pwsh by reading, and smoke-tested
+by hand against the fake claude: an account switch, a resume and a recorded limit. The session
+copy is wired into `invoke_agent`, the place 3.9 marked. That puts `src/phasekit/agent.py`
+outside the blast radius. `set_machine_awake` moved from `cli.py` to `limits.py`. A 3.4 bug is
+fixed: the account order now follows pwsh's culture sort. Details are in `docs/port-notes.md`,
+3.10.
+
 ### 3.11 Usage and forecast
 
 Tier: H.
@@ -1229,7 +1243,7 @@ Ticked only when the commit exists.
 - [x] 3.7 Prompt building
 - [x] 3.8 Models
 - [x] 3.9 Agent invocation and streams
-- [ ] 3.10 Limits and accounts
+- [x] 3.10 Limits and accounts
 - [ ] 3.11 Usage and forecast
 - [ ] 3.12 Review, fix rounds and the arbiter
 - [ ] 3.13 Single runs

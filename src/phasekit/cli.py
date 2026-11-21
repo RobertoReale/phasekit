@@ -27,7 +27,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from phasekit import accounts as accounts_module
@@ -40,6 +40,7 @@ from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
 from phasekit import streams as streams_module
 from phasekit.helptext import HELP_TEXT
+from phasekit.limits import set_machine_awake
 
 # The commands of Show-Help in bin/phasekit.ps1, in its order.
 COMMANDS: tuple[str, ...] = (
@@ -666,78 +667,56 @@ def initialize_run(args: argparse.Namespace) -> config_module.Config:
     return cfg
 
 
-@dataclass
-class _Awake:
-    depth: int = 0
-    process: subprocess.Popen[bytes] | None = None
-    warned: bool = False
-
-
-_AWAKE = _Awake()
-_ES_CONTINUOUS = 0x80000000
-_ES_SYSTEM_REQUIRED = 0x00000001
-
-
-def set_machine_awake(off: bool = False) -> None:
+def run_account(args: argparse.Namespace) -> int:
     """
-    Set-MachineAwake: asks the system, not the display, to stay up while a run is in flight,
-    counting nested callers. Windows takes a thread execution state; macOS and Linux hold the
-    request in an idle child (`caffeinate`, `systemd-inhibit`). A machine with no way to ask
-    is said once, and the run goes on.
+    `account` (Invoke-Account): lists the accounts; `account <name>` or `account next` switches
+    the one runs use. Needs no phasekit.json: accounts belong to the machine, not to a project.
     """
-    if off:
-        _AWAKE.depth = max(0, _AWAKE.depth - 1)
-        if _AWAKE.depth > 0:
-            return
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
-            except Exception:  # pwsh's bare catch
-                pass
-        elif _AWAKE.process is not None:
-            try:
-                _AWAKE.process.kill()
-                _AWAKE.process.wait()
-            except OSError:
-                pass
-            _AWAKE.process = None
-        return
-
-    _AWAKE.depth += 1
-    if _AWAKE.depth > 1:
-        return
-
-    if sys.platform == "win32":
+    write_host = gates_module.write_host
+    if args.phase:
         try:
-            import ctypes
-            # [void], as pwsh: a refused request returns 0 and is not reported, only a failure to call.
-            ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
-        except Exception:  # pwsh's bare catch
-            gates_module.write_host("  Could not ask Windows to stay awake - a long wait may be cut short by sleep.")
-        return
+            picked = accounts_module.set_active_account(args.phase)
+        except accounts_module.AccountError as exc:
+            throw(str(exc))
+            return 1
+        # Choosing an account by hand vouches for it: a login renewed, or a limit known to be
+        # over. Its record no longer keeps automatic switches away from it.
+        if picked.name in accounts_module.read_account_limits():
+            accounts_module.set_account_limited(picked.name, datetime.now() - timedelta(minutes=1))
+        write_host("")
+        write_host(f"  Runs now use account {picked.name}  ({picked.dir})")
+        if sys.platform == "win32" and not os.path.exists(os.path.join(picked.dir, ".credentials.json")):
+            write_host(f"  No login found there. Log in once:  $env:CLAUDE_CONFIG_DIR='{picked.dir}'; claude   "
+                       "then /login")
+        write_host("  A run waiting out a usage limit resumes within a minute; a conversation already")
+        write_host("  working keeps its account until it stops. Interactive sessions are not affected.")
+        write_host("")
+        return 0
 
-    if sys.platform == "darwin":
-        holder: tuple[str, list[str]] | None = ("caffeinate", ["-s", "-w", str(os.getpid())])
-    elif sys.platform.startswith("linux"):
-        holder = ("systemd-inhibit", ["--what=idle:sleep", "--who=phasekit", "--why=unattended run",
-                                      "--mode=block", "sleep", "infinity"])
-    else:
-        holder = None
-
-    if holder is None or shutil.which(holder[0]) is None:
-        if not _AWAKE.warned:
-            what = f"{holder[0]} is not installed" if holder else "this platform offers no way to ask"
-            gates_module.write_host(f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.")
-            _AWAKE.warned = True
-        return
-
-    try:
-        # The holder prints nothing; its streams are detached so it cannot hold our stdout open.
-        _AWAKE.process = subprocess.Popen([holder[0], *holder[1]], stdin=subprocess.DEVNULL,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        gates_module.write_host(f"  {holder[0]} would not start - a long wait may be cut short by sleep.")
+    active = accounts_module.active_account()
+    accounts = accounts_module.claude_accounts()
+    limits = accounts_module.read_account_limits()
+    write_host("")
+    if not accounts:
+        write_host(f"  No Claude account found in {accounts_module.accounts_home()} (.claude, .claude-<name>).")
+    now = datetime.now()
+    for a in accounts:
+        is_active = accounts_module._trim_dir(a.dir) == accounts_module._trim_dir(active.dir)
+        mark = "*" if is_active else " "
+        if not is_active:
+            how = ""
+        elif active.chosen:
+            how = "   <- runs use this (chosen with phasekit account)"
+        else:
+            how = "   <- runs use this (CLAUDE_CONFIG_DIR)"
+        spent = ""
+        if a.name in limits and limits[a.name] > now:
+            spent = f"   (allowance spent, back ~{limits[a.name]:%a %H:%M})"
+        write_host(f"  {mark} {a.name.ljust(8)} {a.dir}{how}{spent}")
+    write_host("")
+    write_host("  Switch:  phasekit account <name>    or    phasekit account next")
+    write_host("")
+    return 0
 
 
 def run_agent(args: argparse.Namespace) -> int:
@@ -810,7 +789,7 @@ HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
-                 "finish": run_agent, "logs": run_logs})
+                 "finish": run_agent, "logs": run_logs, "account": run_account})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
