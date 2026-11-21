@@ -586,6 +586,17 @@ agy with `agy models`, which does not show whether the Google login is still val
   can type.
 - agy's "Resets in 4h34m50s" (and the same in minutes or seconds) sets the wait, the
   way Claude's reset time does. The fixed `waitMinutes` is used only when no time is given.
+- A wait on a spent Claude account also ends when another account becomes usable. Measured on
+  2026-11-21: for some hours both account directories held the same login, so both were
+  recorded as spent until 21:12. At 20:06 account b's directory was logged into its own
+  subscription again. Its record, made under the old login, no longer applied, but the
+  runner kept waiting on main, because the wait looks only at the account it is waiting on.
+  It resumed only when a person ran `phasekit account b`. Each minute of the wait now checks
+  every account. If one has no record that applies (its time has passed, or its directory
+  holds another login), the wait switches to it with `switchAccounts` on, and writes a line
+  in the journal saying so.
+- `doctor` warns when two account directories hold the same login, since they share one
+  allowance and switching between them gains nothing.
 - `doctor` checks that each agy model in use can still log in. It uses a command that
   costs nothing, measured on the installed agy, and gives the fix (`agy` in a terminal,
   then log in) as an error when agy is the only fallback.
@@ -600,7 +611,8 @@ agy with `agy models`, which does not show whether the Google login is still val
 same places in `src/phasekit/`, tests, `docs/port-notes.md`.
 
 **Done when.** With the fake agy, a lost login skips that fallback and the run goes on within
-a minute. A quota with a reset time waits until that time. The runner never stays silent. The
+a minute. A wait on one spent account ends within a minute of another account's directory
+getting a new login. A quota with a reset time waits until that time. The runner never stays silent. The
 new tests and the contract test are green under both implementations, and the gates are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
@@ -1249,7 +1261,8 @@ its date:
    - a silent agent is stopped by the stall guard and the runner, started with `-Detach`,
      carries on with a working console instead of stopping with "could not start" (1.13);
    - a fallback CLI whose login is gone is skipped with a notice and the run goes on, an agy
-     quota with a reset time waits until that time, and the runner never stays silent (1.14);
+     quota with a reset time waits until that time, the runner never stays silent, and a
+     wait on a spent account ends when another account becomes usable (1.14);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
