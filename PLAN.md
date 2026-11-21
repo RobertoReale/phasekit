@@ -597,7 +597,7 @@ implementation it drives.
   sequence, resilience, draft — the areas of Phase 3). With `--impl python`, a test runs only
   when all its areas are listed in `tests/contract/ported.txt`; the others are deselected, and
   an empty selection counts as green.
-- `tests/contract/ported.txt`, one area per line. `config` is in it since 3.2.
+- `tests/contract/ported.txt`, one area per line. `config` is in it since 3.2, `plan` since 3.3.
 - Every contract test works in its own temporary repository, so the suite runs in parallel
   with pytest-xdist (a dev tool, https://pytest-xdist.readthedocs.io; `-n auto`), for the same
   reason as 1.7. The contract gates use it.
@@ -807,6 +807,14 @@ Reference: `Read-PhasePrompt`, `Get-PlanSectionText`, `Get-TextFingerprint`,
 
 **Done when.** Every contract test marked `plan` (with its other areas ported) passes with
 `--impl python`.
+
+**As done (2026-11-21).** `lint` is ported whole. Two parts are not wired yet:
+- `steps` and `plan` still say "not ported yet". Their renderers are ported, but the frame they
+  draw comes from `Get-DashboardFrame` (3.11), and their tests are also marked `sequence`.
+- `doctor` gives its verdict only when the sequence or the lint finds an error. 3.10 completes it.
+
+`auto_sequence` and the agy lookup, which the lint needs, live in `plan.py` until 3.8 moves
+them. Details are in `docs/port-notes.md`, 3.3.
 
 ### 3.4 Git layer
 
@@ -1198,7 +1206,7 @@ Ticked only when the commit exists.
 - [x] 2.8 Contract: lessons and draft
 - [x] 3.1 Package skeleton
 - [x] 3.2 Config
-- [ ] 3.3 Plan
+- [x] 3.3 Plan
 - [ ] 3.4 Git layer
 - [ ] 3.5 Gates
 - [ ] 3.6 Lessons store

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from phasekit import config as config_module
+from phasekit import plan as plan_module
 from phasekit.helptext import HELP_TEXT
 
 # The commands of Show-Help in bin/phasekit.ps1, in its order.
@@ -168,22 +169,81 @@ def run_version(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_checked(args: argparse.Namespace) -> int:
-    """
-    Invoke-Lint and Invoke-Doctor, as far as they go: a config that cannot be used is reported
-    as they report it; the checks after it (the plan lint, the doctor findings) are ported with
-    their own areas.
-    """
+def load_or_report(args: argparse.Namespace) -> config_module.Config | None:
+    """The config, or None once a config that cannot be used is reported as Invoke-Lint does."""
     try:
-        config_module.load_config(args.config)
+        return config_module.load_config(args.config)
     except config_module.ConfigError as exc:
         write_stdout(f"\n  ERROR    phasekit.json            {exc}\n\n")
+        return None
+
+
+def run_lint(args: argparse.Namespace) -> int:
+    """Invoke-Lint: the plan checked mechanically, no model, nothing changed. Exit 1 on an error."""
+    cfg = load_or_report(args)
+    if cfg is None:
         return 1
-    return not_ported(args)
+    findings = plan_module.lint_plan(cfg)
+    errors = sum(1 for f in findings if f.level == "error")
+    warnings = sum(1 for f in findings if f.level == "warning")
+    out = [""] + [plan_module.format_finding(f.level.upper(), f.where, f.message) for f in findings]
+    if findings:
+        out.append("")
+    if errors:
+        out += [f"  {errors} error(s), {warnings} warning(s). Fix the errors before running the plan.", ""]
+        write_stdout("\n".join(out) + "\n")
+        return 1
+    tasks = plan_module.count_ledger_tasks(cfg.plan)
+    out += [f"  The plan checks out: {tasks} task(s), {warnings} warning(s).", ""]
+    write_stdout("\n".join(out) + "\n")
+    return 0
+
+
+@dataclass
+class DoctorFinding:
+    level: str
+    where: str
+    message: str
+    fix: str
+
+
+def run_doctor(args: argparse.Namespace) -> int:
+    """
+    Invoke-Doctor, as far as PLAN.md 3.3 takes it: the sequence and the plan lint of
+    Get-DoctorFindings. An error among them refuses as pwsh refuses; with none, the checks
+    still to port (models, logins, agy, gates, git: PLAN.md 3.10) leave no verdict to give.
+    """
+    cfg = load_or_report(args)
+    if cfg is None:
+        return 1
+    findings: list[DoctorFinding] = []
+    try:
+        plan_module.auto_sequence(cfg)
+    except plan_module.SequenceError as exc:
+        findings.append(DoctorFinding("error", "autoSequence", str(exc),
+                                      "phasekit lint   says what is wrong with the sequence"))
+    lint = plan_module.lint_plan(cfg)
+    findings += [DoctorFinding("error", f.where, f.message, "phasekit lint   shows every finding; fix the plan")
+                 for f in lint if f.level == "error"]
+    lint_warnings = sum(1 for f in lint if f.level == "warning")
+    if lint_warnings:
+        findings.append(DoctorFinding("warning", "the plan", f"{lint_warnings} lint warning(s)",
+                                      "phasekit lint   shows them"))
+    errors = sum(1 for f in findings if f.level == "error")
+    if not errors:
+        return not_ported(args)
+    warnings = sum(1 for f in findings if f.level == "warning")
+    out = [""]
+    for f in findings:
+        out.append(plan_module.format_finding(f.level.upper(), f.where, f.message))
+        out.append(plan_module.format_finding("", "", f"fix: {f.fix}"))
+    out += ["", f"  {errors} error(s), {warnings} warning(s). phasekit auto would refuse to start.", ""]
+    write_stdout("\n".join(out) + "\n")
+    return 1
 
 
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
-HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_checked, "doctor": run_checked})
+HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
