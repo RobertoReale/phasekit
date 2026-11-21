@@ -1208,7 +1208,7 @@ Ticked only when the commit exists.
 - [x] 3.2 Config
 - [x] 3.3 Plan
 - [x] 3.4 Git layer
-- [ ] 3.5 Gates
+- [x] 3.5 Gates
 - [ ] 3.6 Lessons store
 - [ ] 3.7 Prompt building
 - [ ] 3.8 Models

@@ -65,6 +65,17 @@ def test_every_gate_runs_and_each_failure_counts(repo, phasekit):
     assert "2 gate(s) failing." in r.lines
 
 
+def test_a_gate_with_no_command_fails(repo, phasekit):
+    # Invoke-Expression cannot bind a missing or empty command and throws; the catch makes it
+    # exit 1. A shell would run an empty command and exit 0.
+    set_config(repo, gates=[{"name": "norun", "cwd": "."}, {"name": "emptyrun", "cwd": ".", "run": ""}])
+    r = phasekit("gates")
+    assert r.code == 1, r.output
+    assert gate_line("FAIL", "norun", "  (exit 1)") in r.lines, r.output
+    assert gate_line("FAIL", "emptyrun", "  (exit 1)") in r.lines, r.output
+    assert "2 gate(s) failing." in r.lines
+
+
 def test_a_gate_runs_in_its_cwd(repo, phasekit):
     write(repo / "sub" / "marker.txt", "x\n")
     set_config(repo, gates=[{"name": "here", "cwd": "sub",

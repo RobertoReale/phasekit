@@ -794,3 +794,62 @@ newest comes last.
 - **Not selected yet:** `test_merge.py` (areas `runs`, `git`, `plan`) and the prompt test marked
   `prompt`, `lessons`, `gates`, `git` carry `git` but run against Python only once their other
   areas are ported.
+
+## 3.5 Gates
+
+- **`src/phasekit/gates.py`** ports `Invoke-Gates` (with `retries`), `Select-FailureLines`,
+  `Get-LastGateFailures`, `Format-GateFailures`, `Test-SlowGate`, `Get-Milestone`,
+  `Get-CheckpointInfo`, `Get-GatePlan`, `Get-GreenGatesFile`, `Save-GreenGates` and
+  `Get-GreenGatesNote`. The `gates` command is ported whole.
+- **How a gate command runs.** A gate's `run` is PowerShell syntax, which pwsh hands to
+  `Invoke-Expression`. Python runs it through `pwsh -Command` semantics when `pwsh` is on `PATH`,
+  and through the platform shell otherwise:
+  - **With pwsh** the command goes to `pwsh -NoProfile -NonInteractive -OutputFormat Text
+    -EncodedCommand <wrapper>`, in the gate's `cwd`. The wrapper is the body of the pwsh loop:
+    `$global:LASTEXITCODE = 0`, `Invoke-Expression $run 2>&1`, `$?`, the same exit-code rule and
+    the same `catch`, under `$ErrorActionPreference = 'Stop'` as `bin/phasekit.ps1` sets it, so a
+    cmdlet's non-terminating error fails the gate with exit 1 in both.
+  - The command and the result file travel in the environment variables `PHASEKIT_GATE_RUN` and
+    `PHASEKIT_GATE_RESULT`, which the wrapper removes before the command runs. The wrapper writes
+    the exit code, then every captured item as `[string]`, NUL-separated, to the result file as
+    UTF-8; it sets the console's output encoding to UTF-8 so a native command's non-ASCII output
+    survives.
+  - What the command writes to the host (`Write-Host`, a native command's console) passes
+    through to the terminal, as in pwsh. `-OutputFormat Text` is needed: with its streams
+    redirected, pwsh otherwise sends the host and error streams as CLIXML.
+  - **Without pwsh** the command runs with `shell=True` (`cmd.exe` on Windows, `/bin/sh`
+    elsewhere), output and errors merged and captured. PowerShell-only syntax then fails, as it
+    would in that shell; a plain command line (`pytest -q`, `npm test`) runs the same.
+  - **A missing or empty `run`** fails with exit 1 on both paths, as in pwsh: `Invoke-Expression`
+    cannot bind it and throws (`Cannot bind argument to parameter 'Command' because it is null.`
+    or `... is an empty string.`), and the catch of `Invoke-Gates` turns that into exit 1. A shell
+    would run an empty command and exit 0, so the shell path checks for it first and gives the
+    same message. A `run` of only spaces passes in pwsh, and in both shells.
+  - Each attempt costs one pwsh start, about half a second, where pwsh runs the gates inside its
+    own process. A gate's command also no longer sees the functions and variables of
+    `lib/PhaseKit.ps1`; a gate that relied on them would be a gate that relied on internals.
+- **Exit codes** are read as 32-bit signed, as `$LASTEXITCODE` is: `cmd /c exit -1` is `exit -1`.
+- **`cwd`** is joined the way `Join-Path` joins: the child is appended even when it is rooted, and
+  `/` becomes `\` on Windows. A gate with `"cwd": "C:/Windows"` therefore reports `directory not
+  found: <configDir>\C:\Windows` in both. This looks like a bug of the original (an absolute
+  `cwd` cannot be used); it is kept, as the no-behaviour-change rule asks.
+- **The existence check** is `Test-Path`, which expands wildcards: a `cwd` with `*` or `?` passes
+  when any path matches, and Python checks it with `glob`.
+- **Output lines** keep pwsh's formats: `PASS`, `FAIL`, `FLAKY` and the name padded to 22, the
+  `(passed on attempt x of n)` note, and the failure lines with the `  ...` gap marker and the
+  `  ... (more above)` cap. Line endings are LF in Python, as for every command since 3.2.
+- **The green-gates record** (`gates-green.json`) is written as pretty JSON without a BOM, keys
+  `tree`, `gates`, `each`, `at`. Every line ends with the system line ending, the last one
+  included, as `ConvertTo-Json` and `Set-Content` write it: CRLF throughout on Windows. Checked
+  byte for byte against `Save-GreenGates`; only `at` differs. `at` is the round-trip time with
+  seven fractional digits and the offset, as `(Get-Date).ToString('o')`. Reading it back, the time
+  is parsed with `parse_datetime`, which moved from `cli.py` to `config.py` so the two modules
+  share it.
+- **Ported but not wired yet:** `save_green_gates`, `green_gates_note`, `gate_plan`,
+  `checkpoint_info`, `milestone`, `is_slow_gate` and `format_gate_failures` serve `merge`, the
+  prompt and `auto`, and are wired with them. `write_auto_progress` writes only while
+  `AUTO_JOURNAL` is set, as `Write-AutoProgress` does; `auto` sets it, so a hand-run `gates` writes
+  no journal.
+- **Not selected yet:** the prompt tests that carry `gates`, `test_verify.py` (`gates`,
+  `sequence`) and `test_merge.py` still wait for their other areas. With `gates` in `ported.txt`,
+  `test_gates.py` and the `gates` tests of `test_lint.py` and `test_doctor.py` run against Python.
