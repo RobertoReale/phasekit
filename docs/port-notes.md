@@ -1036,3 +1036,101 @@ newest comes last.
   against Python: the tier, entry-override and refusal tests of `test_models.py`, the `models`
   output tests of `test_config.py`, the model tests of `test_doctor.py` (the `limits` one waits
   for 3.10) and the `-Live` tests.
+
+## 3.9 Agent invocation and streams
+
+- **`src/phasekit/streams.py`** ports `Reset-StreamClock`, `Format-StreamBlock`,
+  `Write-StreamToolUse`, `Write-StreamToolResult`, `Write-StreamLine`, `Write-TargetSoFar`,
+  `Write-AgyStreamEvent`, `Get-AgyConversationId` and `Add-LogLine` from `lib/PhaseKit.ps1`, and
+  `New-LogPath`, `Get-AutoJournalFile`, `Write-LogHeader`, `Get-NewestLog`, `Watch-Logs` and
+  `Invoke-Logs` from `bin/phasekit.ps1`. `logs [-Follow] [-Full]` is wired. The nine `streams`
+  tests of `test_rendering.py` pass under `--impl python`. Eight are the golden files of 2.7
+  (`test_logs_renders_a_recorded_stream`: the claude, claude-failed, agy and agy-quota logs, each
+  plain and `-Full`). The ninth is `test_logs_reads_the_same_whatever_the_day`, the age line.
+- **`-Follow` has no contract test.** No test in `tests/contract` runs `logs -Follow`, so
+  `Watch-Logs` and the journal it follows are not pinned. It was checked by hand once, from
+  scratch repos, against pwsh. The run covered the journal's last six lines, a journal line
+  written while following, a roll-over to a newer log, and `auto-finished.txt` ending it. Both
+  printed the same 50 lines and exited 0. A contract test for it is still to be written.
+- **`src/phasekit/agent.py`** ports `Invoke-Agent`, `Start-StallGuard`, `Select-AgentProcess`,
+  `Stop-StallGuard` and `Stop-ProcessTree`. No command calls `invoke_agent` yet: `run`, `reply`,
+  `continue` and `finish` still answer "not ported yet" without `-DryRun`, and the runs and the
+  sequence (3.13, 3.14) wire it. No contract test reaches it until then. It was smoke-tested by
+  hand against the fake claude: the version line opens the log, the stream is rendered, and
+  `CLAUDE_CONFIG_DIR` is put back. A stall guard of 0.02 min stopped a silent child. The tree
+  stop took a child and its grandchild down through taskkill. With taskkill disabled, the walk
+  alone did the same in 0.55 s, and the child's exit code read -1. Drive the fakes
+  from a scratch repository, never from this one. A plain run of the fake claude writes
+  `work.txt`, runs `git add -A` and commits `feat: A.1` in its working directory. Here it swept
+  the uncommitted port into a stray commit, which was undone before the real one.
+- **`Stop-ProcessTree` as 3.2 left it.** On Windows `taskkill.exe /PID <id> /T /F` is started
+  directly from the system directory: `CREATE_NO_WINDOW`, stdin from DEVNULL, both outputs
+  captured (drained as they come), and a 30 s bound, after which it is killed. Exit 0 or 128 ends
+  it. Otherwise the walk runs, which needs no native command. It reads the processes from a
+  toolhelp snapshot and the start times from `GetProcessTimes` (both through `ctypes`), skips a
+  child older than its parent, and stops with `TerminateProcess` (exit code -1, as .NET's
+  `Kill`). On Linux and macOS there is no taskkill: the walk reads `ps -A -o
+  pid=,ppid=,lstart=,comm=` (with `LC_ALL=C`) and stops with SIGKILL, as `Stop-Process -Force`
+  does.
+- **Deviation: `src/phasekit/usage.py`, outside the blast radius.** `Write-TargetSoFar` prints the
+  "so far" line under every DONE in `logs`, which the golden files pin. That line is made of
+  `Get-LogSpend`, `Get-CostIncrement`, `Get-TargetSpend`, `Format-TokenCount` and
+  `Format-SpendLine`, which belong to the usage area (3.11). Only those five are ported, into
+  `usage.py`, which 3.11 extends. `net_double` is pwsh's `[string]` of a double (15 significant
+  digits); `json_double` is `ConvertTo-Json`'s (the shortest round trip). They differ, and each
+  is used where pwsh uses its own.
+- **`Get-AgentLastWords` was ported in 3.7** (`prompt.agent_last_words`). Every caller is a
+  command or a stop of a later task (`run`, `reply`, `continue`, the stops, the sequence), so
+  nothing more is wired here.
+- **`Copy-SessionToAccount` is left to 3.10.** `accounts.py` says the session copy belongs to the
+  accounts. `invoke_agent` prints the account line and sets `CLAUDE_CONFIG_DIR` for a chosen
+  account, but does not yet copy a resumed conversation across, and so never says "conversation
+  <id> not found in any account". The place is marked in the code. Unreachable until 3.13.
+- **PowerShell semantics kept (rule 5):**
+  - `$ErrorActionPreference = 'Stop'`: a `.Trim()` on a null or non-string value in an event ends
+    the command. The port raises `StreamError` with pwsh's message, and `logs` reports it as pwsh
+    does.
+  - `$null | % { }` runs once and `foreach ($x in $null)` never does: a tool result whose `text`
+    is null renders one empty part; an empty list renders none.
+  - `switch` and `-eq` compare case-insensitively.
+  - `Watch-Logs` reads `$parts[0..($parts.Count - 2)]`. With one part, `0..-1` is `0, -1`, so the
+    same part prints twice. Kept.
+  - `ConvertTo-Json -Depth 4 -Compress` for a tool's input under `-Full`: past the depth a
+    container becomes its `[string]` form (`@{k=v}`, `System.Object[]`) with pwsh's warning line;
+    an empty list prints nothing and a one-element list prints its element.
+  - `logs`' age is `[math]::Round` (half to even) of the minutes, and `N0` groups with ",".
+  - `PHASEKIT_NOW` freezes the clock (`streams.now`) as `Get-PhaseKitNow` does; a stamp without a
+    zone is UTC.
+  - `$LASTEXITCODE` is an Int32: a Windows exit code past 0x7FFFFFFF reads negative, as in pwsh.
+- **Not ported, by choice (no test pins them):**
+  - A timestamp that is a number (ticks), or a date string only `[datetime]` would parse rather
+    than ISO 8601, renders with no stamp.
+  - `ConvertFrom-Json` turns ISO-looking strings into `DateTime` values; the port keeps strings
+    as strings. The renderer only reads them back as instants, so nothing shown differs.
+  - A non-object agy `parameters` value: a string counts as its length, as pwsh's
+    `.PSObject.Properties` sees it; a list's .NET properties are not replicated.
+  - A `switch` on a list-valued event name runs once per element in pwsh; the port reads it as
+    one value.
+  - pwsh's depth warning is yellow; the port prints it plain, like every other line.
+- **The agent's pipe.** pwsh switches the console to UTF-8 so the native command's output decodes
+  right. The port reads the pipe as UTF-8 directly (`errors="replace"`), and merges standard
+  error into standard output at the OS level (`2>&1`). Lines split on `\r\n`, `\r` and `\n`, as
+  .NET's `ReadLine`. stdin is inherited, as `&` does.
+- **When the rendering throws mid-stream** (or on Ctrl+C), the port stops the agent's tree before
+  the error leaves `invoke_agent`, rather than leave it writing to a closed pipe. pwsh stops the
+  native command with its pipeline.
+- **The stall guard is a daemon thread** with an `Event` for `$state.stop`, and the tail is read
+  from the end of the log (`Get-Content -Tail 2`), not the whole file. `Select-AgentProcess` takes
+  the runner's children started at or after the launch, as pwsh must: its call operator gives no
+  PID. On Linux and macOS `ps`'s `lstart` has whole seconds, so a start is taken as the end of its
+  second, and `ps` itself is never picked.
+- **Log files.** `Add-LogLine` retries what .NET reports as an `IOException` (a sharing violation,
+  Windows error 32 or 33, or a missing folder) 50 times, 0.2 s apart, then counts the line as
+  lost, as pwsh does. An access denial ends the command. `Get-NewestLog` orders by creation time
+  where the system keeps one (`st_birthtime` on macOS and Windows); on Linux it takes the earlier
+  of the change and modification times, as .NET does.
+- **Write-Host** writes UTF-8 whatever the code page. A lone surrogate that claude's JSON can
+  carry (`\ud83d` cut from its pair) is replaced with U+FFFD before writing, where pwsh's console
+  writes a replacement character.
+- **Now selected:** with `streams` in `ported.txt`, the nine rendering tests run against Python.
+  The five `auto` tests of `test_models.py` still wait for `runs` and `sequence` (3.13, 3.14).

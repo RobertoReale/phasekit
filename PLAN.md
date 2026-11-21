@@ -932,6 +932,15 @@ redirected output, a bounded wait, then the walk. A runner that has lost its con
 **Done when.** Every contract test marked `streams` passes with `--impl python`, including the
 golden files of 2.7.
 
+**As done (2026-11-21).** `streams` and `agent` are ported and `logs [-Follow] [-Full]` is
+wired. The nine `streams` tests pass under `--impl python`, golden files included. No contract
+test runs `-Follow`; it was checked by hand against pwsh, with the same output. The "so far"
+line under every DONE needs five usage functions of 3.11. Only those five were ported early, into
+`src/phasekit/usage.py`, outside the blast radius. `Copy-SessionToAccount` waits for 3.10. No
+command calls `invoke_agent` until the runs and the sequence wire it (3.13, 3.14). It was
+smoke-tested against the fake claude, including the stall guard and the `taskkill`-then-walk tree
+stop. Details are in `docs/port-notes.md`, 3.9.
+
 ### 3.10 Limits and accounts
 
 Tier: H.
@@ -1219,7 +1228,7 @@ Ticked only when the commit exists.
 - [x] 3.6 Lessons store
 - [x] 3.7 Prompt building
 - [x] 3.8 Models
-- [ ] 3.9 Agent invocation and streams
+- [x] 3.9 Agent invocation and streams
 - [ ] 3.10 Limits and accounts
 - [ ] 3.11 Usage and forecast
 - [ ] 3.12 Review, fix rounds and the arbiter

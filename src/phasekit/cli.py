@@ -38,6 +38,7 @@ from phasekit import lessons as lessons_module
 from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
+from phasekit import streams as streams_module
 from phasekit.helptext import HELP_TEXT
 
 # The commands of Show-Help in bin/phasekit.ps1, in its order.
@@ -596,6 +597,18 @@ def run_lessons(args: argparse.Namespace) -> int:
         return 1
 
 
+def run_logs(args: argparse.Namespace) -> int:
+    """`logs [-Follow] [-Full]`: the newest log as a person reads it, or followed live (Invoke-Logs)."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    try:
+        return streams_module.invoke_logs(cfg, follow=bool(args.follow), full=bool(args.full))
+    except (streams_module.StreamError, OSError) as exc:
+        throw(str(exc))
+        return 1
+
+
 def run_models(args: argparse.Namespace) -> int:
     """
     `models`: which model and effort each target of the sequence runs on, and why, then the
@@ -797,7 +810,7 @@ HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
-                 "finish": run_agent})
+                 "finish": run_agent, "logs": run_logs})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
