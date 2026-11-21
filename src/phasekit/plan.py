@@ -1,0 +1,767 @@
+"""
+The plan, the ledger and the prompts: what phasekit reads out of PLAN.md and PROMPTS.md, and
+the lint that checks them.
+
+The port of Read-PhasePrompt, Get-PlanSectionText, Get-TextFingerprint, Get-GatesFingerprint,
+Get-GateFingerprint, Get-LedgerLabels, Get-PlanOutline, Get-PlanReferenceFindings and
+Test-PlanLint (lib/PhaseKit.ps1), and of the renderers behind `phasekit steps` (Show-Steps,
+Get-StepMark, Split-Wrapped, Limit-Text in bin/phasekit.ps1).
+
+PowerShell's reading is kept where it shows: `-match` and `-eq` are case-insensitive, and so is
+a hashtable's key (`### a.1` and `### A.1` are one target), which CaseInsensitiveDict mirrors.
+"""
+
+from __future__ import annotations
+
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Iterable, Iterator, MutableMapping
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
+
+from phasekit.config import Config, _is_rooted, ps_str, ps_truthy
+
+V = TypeVar("V")
+
+_I = re.IGNORECASE
+
+
+class CaseInsensitiveDict(MutableMapping[str, V]):
+    """A PowerShell hashtable with string keys: case-insensitive, the first spelling kept."""
+
+    def __init__(self) -> None:
+        self._data: dict[str, tuple[str, V]] = {}
+
+    def __getitem__(self, key: str) -> V:
+        return self._data[key.upper()][1]
+
+    def __setitem__(self, key: str, value: V) -> None:
+        folded = key.upper()
+        old = self._data.get(folded)
+        self._data[folded] = (old[0] if old else key, value)
+
+    def __delitem__(self, key: str) -> None:
+        del self._data[key.upper()]
+
+    def __iter__(self) -> Iterator[str]:
+        return (spelled for spelled, _ in self._data.values())
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and key.upper() in self._data
+
+
+# ---------------------------------------------------------------------------
+# Reading files as Get-Content does
+# ---------------------------------------------------------------------------
+
+def read_lines(path: str | os.PathLike[str]) -> list[str]:
+    """
+    Get-Content -LiteralPath: the lines of a text file, without their line ends and without
+    an empty last line after a final newline. UTF-8 unless a byte-order mark says otherwise.
+    """
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data.startswith(b"\xef\xbb\xbf"):
+        text = data[3:].decode("utf-8", errors="replace")
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+    else:
+        text = data.decode("utf-8", errors="replace")
+    if not text:
+        return []
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+
+def read_phase_prompt(prompts_file: str, phase: str) -> str | None:
+    """
+    Read-PhasePrompt: the first fenced block after `## Phase <phase>` (or `## <phase>`),
+    trimmed; None when there is no heading or no block before the next `##` heading.
+    """
+    if not os.path.exists(prompts_file):
+        raise FileNotFoundError(f"Prompts file not found: {prompts_file}")
+    lines = read_lines(prompts_file)
+
+    heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"\b", _I)
+    start = next((i for i, line in enumerate(lines) if heading.search(line)), -1)
+    if start < 0:
+        return None
+
+    in_fence = False
+    body: list[str] = []
+    for line in lines[start + 1:]:
+        if not in_fence and re.search(r"^##\s", line):
+            break
+        if re.search(r"^\s*```", line):
+            if in_fence:
+                break
+            in_fence = True
+            continue
+        if in_fence:
+            body.append(line)
+    if not body:
+        return None
+    return "\n".join(body).strip()
+
+
+# ---------------------------------------------------------------------------
+# Fingerprints
+# ---------------------------------------------------------------------------
+
+def to_json_compressed(value: Any) -> str:
+    """ConvertTo-Json -Compress of a value read from JSON: keys in order, non-ASCII kept."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def text_fingerprint(text: str | None) -> str:
+    """Get-TextFingerprint: the first 8 bytes of the text's SHA-256, in hex."""
+    return hashlib.sha256((text or "").encode("utf-8")).digest()[:8].hex()
+
+
+def gates_fingerprint(config: Config) -> str:
+    """
+    Get-GatesFingerprint. `@($gates) | ConvertTo-Json` takes the gates one by one off the
+    pipeline: no gates is no text at all, one gate is that gate, two or more are an array.
+    """
+    gates = list(config.gates)
+    if not gates:
+        return text_fingerprint("")
+    return text_fingerprint(to_json_compressed(gates[0] if len(gates) == 1 else gates))
+
+
+def gate_fingerprint(gate: Any) -> str:
+    """Get-GateFingerprint: one gate, as it is written."""
+    return text_fingerprint(to_json_compressed(gate))
+
+
+# ---------------------------------------------------------------------------
+# The ledger and the outline
+# ---------------------------------------------------------------------------
+
+# The dashes a heading may put between its key and its title: em, en and hyphen.
+_DASHES = chr(0x2014) + chr(0x2013) + "-"
+_LEDGER_LABEL = re.compile(r"^\s*- \[( |x)\]\s+(?P<target>\S+)\s+(?P<label>.+?)\s*$", _I)
+_PHASE_HEADING = re.compile(
+    rf"^##\s+(?:[\w]+\.\s*)?PHASE\s+(?P<keys>[^{_DASHES}]+?)\s*[{_DASHES}]+\s*(?P<title>.+?)\s*$", _I)
+_TARGET_HEADING = re.compile(rf"^###\s+(?P<target>[A-Za-z0-9]+\.\d+)\s*[{_DASHES}]*\s*(?P<title>.*?)\s*$", _I)
+_LEDGER_ROW = re.compile(r"^\s*- \[( |x|X)\]\s+(?P<id>[A-Za-z0-9]+\.\d+)\b", _I)
+_SKIPPED_PARAGRAPH = (
+    re.compile(r"^(\*\*)?(Files|Vincolo|Constraint|Acceptance|Scope)\b", _I),
+    re.compile(r"^(?:[-+>|#]\s|\*\s|\|)", _I),
+)
+
+
+def ledger_labels(plan_lines: Iterable[str]) -> CaseInsensitiveDict[str]:
+    """Get-LedgerLabels: target -> the label of its first ledger row."""
+    labels: CaseInsensitiveDict[str] = CaseInsensitiveDict()
+    for line in plan_lines:
+        m = _LEDGER_LABEL.search(line)
+        if m and m["target"] not in labels:
+            labels[m["target"]] = m["label"]
+    return labels
+
+
+@dataclass
+class Target:
+    """One `### <target> - <title>` section: line is 0-based, body runs to the next heading."""
+
+    target: str
+    title: str
+    summary: str = ""
+    line: int = 0
+    body: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Outline:
+    """Get-PlanOutline: phase key -> title, target -> Target (in the order of the plan)."""
+
+    phases: CaseInsensitiveDict[str]
+    targets: CaseInsensitiveDict[Target]
+
+
+def _summary(body: list[str]) -> str:
+    """The opening paragraph of a section that is prose, as one line of up to 170 characters."""
+    para: list[str] = []
+    current: list[str] = []
+    skip = False
+    for b in [*body, ""]:
+        trim = b.strip()
+        if not trim:
+            if not skip and current:
+                para = list(current)
+                break
+            current.clear()
+            skip = False
+            continue
+        if not current and any(p.search(trim) for p in _SKIPPED_PARAGRAPH):
+            skip = True
+        current.append(trim)
+    if not para:
+        return ""
+    text = re.sub(r"\s+", " ", " ".join(para))
+    text = text.replace("`", "").replace("**", "").replace("*", "")
+    if len(text) <= 170:
+        return text
+    cuts = list(re.finditer(r"[.:;]\s", text[:170]))
+    return text[:cuts[-1].start() + 1] if cuts else text[:170]
+
+
+def plan_outline(plan_lines: Iterable[str]) -> Outline:
+    """Get-PlanOutline: the plan read as a table of contents."""
+    lines = list(plan_lines)
+    phases: CaseInsensitiveDict[str] = CaseInsensitiveDict()
+    targets: CaseInsensitiveDict[Target] = CaseInsensitiveDict()
+
+    for i, line in enumerate(lines):
+        m = _PHASE_HEADING.search(line)
+        if m:
+            for key in re.split(r"(?:\s+and\s+|\s*,\s*|\s*/\s*)", m["keys"], flags=_I):
+                k = key.strip()
+                if k:
+                    phases[k] = m["title"]
+            continue
+        m = _TARGET_HEADING.search(line)
+        if m and m["target"] not in targets:
+            targets[m["target"]] = Target(target=m["target"], title=m["title"], line=i)
+
+    for t in targets.values():
+        start = t.line + 1
+        end = next((j for j in range(start, len(lines)) if re.search(r"^#{1,3}\s", lines[j])), len(lines))
+        t.body = lines[start:end]
+        t.summary = _summary(t.body)
+
+    return Outline(phases=phases, targets=targets)
+
+
+def plan_section_text(config: Config, phase: str) -> str:
+    """Get-PlanSectionText: one target's section, its heading included; "" when there is none."""
+    if not os.path.exists(config.plan):
+        return ""
+    outline = plan_outline(read_lines(config.plan))
+    if phase not in outline.targets:
+        return ""
+    t = outline.targets[phase]
+    head = f"### {phase} - {t.title}" if t.title else f"### {phase}"
+    return "\n".join([head, *t.body])
+
+
+# ---------------------------------------------------------------------------
+# What lint needs from the sequence and the models (PLAN.md 3.8 owns them)
+# ---------------------------------------------------------------------------
+
+NOTHING_TO_RUN = 'Nothing to run. Add "autoSequence" to phasekit.json, or pass -Targets 4.2,4.3'
+
+
+class SequenceError(Exception):
+    """An autoSequence that Get-AutoSequence refuses, with its message."""
+
+
+@dataclass
+class SequenceEntry:
+    """One entry of Get-AutoSequence."""
+
+    target: str
+    model: Any = None
+    effort: Any = None
+    note: Any = None
+    allow_no_commits: bool = False
+    checkpoint: bool = False
+    review: bool | None = None
+    tier: str | None = None
+
+
+def _entry_tier(entry: dict[str, Any]) -> str | None:
+    """Get-EntryTier."""
+    if not ps_truthy(entry.get("tier")):
+        return None
+    tier = ps_str(entry["tier"]).strip().lower()
+    if tier not in ("mechanical", "standard", "hard"):
+        raise SequenceError(f"autoSequence entry {ps_str(entry.get('target'))} has tier '{ps_str(entry['tier'])}'. "
+                            "The tiers are mechanical, standard and hard.")
+    return tier
+
+
+def _optional_bool(entry: dict[str, Any], name: str) -> bool | None:
+    """ConvertTo-OptionalBool: absent or null is None, anything else its truthiness."""
+    return None if entry.get(name) is None else ps_truthy(entry[name])
+
+
+def auto_sequence(config: Config) -> list[SequenceEntry]:
+    """Get-AutoSequence without -Targets: the configured sequence, each entry checked."""
+    if not ps_truthy(config.auto_sequence):
+        raise SequenceError(NOTHING_TO_RUN)
+    out: list[SequenceEntry] = []
+    for i, e in enumerate(config.auto_sequence):
+        if isinstance(e, str):
+            out.append(SequenceEntry(target=e))
+            continue
+        given = e if isinstance(e, dict) else {}
+        if not ps_truthy(given.get("target")):
+            raise SequenceError(f'autoSequence entry {i} has no "target". It has: {", ".join(given)}. '
+                                'Each entry is either a bare string ("4.2") or an object with a '
+                                '"target" key ({ "target": "4.2", "note": "..." }).')
+        out.append(SequenceEntry(
+            target=ps_str(given["target"]), model=given.get("model"), effort=given.get("effort"),
+            note=given.get("note"), allow_no_commits=ps_truthy(given.get("allowNoCommits")),
+            checkpoint=ps_truthy(given.get("checkpoint")), review=_optional_bool(given, "review"),
+            tier=_entry_tier(given),
+        ))
+    return out
+
+
+def agent_backend(model: str) -> str:
+    """Get-AgentBackend."""
+    return "agy" if re.search(r"^agy:", model, _I) else "claude"
+
+
+def agy_executable() -> str | None:
+    """Get-AgyExecutable: PATH first, then the installer's default places."""
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidates: list[str] = []
+    if os.environ.get("LOCALAPPDATA"):
+        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "agy", "bin", "agy.exe"))
+    home = os.path.expanduser("~")
+    if home and home != "~":
+        candidates += [os.path.join(home, ".local", "bin", "agy"), os.path.join(home, ".agy", "bin", "agy")]
+    return next((p for p in candidates if os.path.exists(p)), None)
+
+
+# ---------------------------------------------------------------------------
+# The lint
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Finding:
+    """One lint finding: level is "error" or "warning"."""
+
+    level: str
+    where: str
+    message: str
+
+
+def _error(where: str, message: str) -> Finding:
+    return Finding("error", where, message)
+
+
+def _warning(where: str, message: str) -> Finding:
+    return Finding("warning", where, message)
+
+
+CONFIG_WHERE = "phasekit.json"
+
+
+def format_finding(level: str, where: str, message: str) -> str:
+    """The line Write-LintFindings and Write-DoctorFindings print."""
+    return f"  {level:<7}  {where:<24} {message}"
+
+
+def _flat(values: Iterable[Any]) -> list[Any]:
+    """@(...) over values that may themselves be arrays: one level unrolled."""
+    out: list[Any] = []
+    for v in values:
+        out.extend(v if isinstance(v, list) else [v])
+    return out
+
+
+def _paragraph_refs(target: Target, label: re.Pattern[str]) -> list[tuple[str, int]]:
+    """The backticked names after the label in each paragraph of a section, with their lines."""
+    refs: list[tuple[str, int]] = []
+    para: list[str] = []
+    para_start = 0
+    for k, text in enumerate([*target.body, ""]):
+        if text.strip():
+            if not para:
+                para_start = k
+            para.append(text)
+            continue
+        if not para:
+            continue
+        joined = "\n".join(para)
+        para.clear()
+        prose = re.sub(r"`[^`]*`", lambda s: " " * len(s.group(0)), joined)
+        m = label.search(prose)
+        if not m:
+            continue
+        start = m.end()
+        for b in re.finditer(r"`([^`]+)`", joined[start:]):
+            name = b.group(1).strip()
+            if not name:
+                continue
+            offset = joined[:start + b.start()].count("\n")
+            refs.append((name, target.line + 2 + para_start + offset))
+    return refs
+
+
+def _is_path(name: str) -> bool:
+    return bool(re.search(r"[\\/]", name)) and not re.search(r"^\w+://", name) and not _is_rooted(name)
+
+
+def _git(args: list[str]) -> tuple[int, list[str]]:
+    """`& git @args 2>&1`: the exit code and the lines of both streams."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, stdin=subprocess.DEVNULL, check=False)
+    except OSError as exc:
+        return 2, [str(exc)]
+    text = done.stdout.decode("utf-8", errors="replace") + done.stderr.decode("utf-8", errors="replace")
+    return done.returncode, text.splitlines()
+
+
+def plan_reference_findings(config: Config, outline: Outline, task_ids: Iterable[str], plan_name: str) -> list[Finding]:
+    """Get-PlanReferenceFindings: the cited paths that do not exist, the cited names git grep cannot find."""
+    label = config.plan_reference_label.strip().rstrip(":").strip()
+    if not label:
+        return []
+    label_pattern = re.compile(r"(?i)(?<![\w-])" + re.escape(label) + r"(?:,[^:`]*)?:")
+
+    refs: list[tuple[str, str, int]] = []
+    for task_id in task_ids:
+        if task_id in outline.targets:
+            refs += [(task_id, name, line) for name, line in _paragraph_refs(outline.targets[task_id], label_pattern)]
+    if not refs:
+        return []
+
+    code_dir = config.code_dir
+    # `$missing = @{}`: case-insensitive, so a name missing under one spelling marks every
+    # spelling the plan cites it under, while `names` and `found` stay case-sensitive as in pwsh.
+    missing: CaseInsensitiveDict[str] = CaseInsensitiveDict()
+    for _, name, _ in refs:
+        if _is_path(name):
+            full = os.path.join(code_dir, name)
+            there = bool(glob.glob(full)) if re.search(r"[*?]", name) else os.path.exists(full)
+            if not there:
+                missing[name] = "path"
+
+    names = list(dict.fromkeys(name for _, name, _ in refs if not _is_path(name)))
+    exclude: list[str] = []
+    for f in (config.plan, config.prompts):
+        if not f:
+            continue
+        try:
+            rel = os.path.relpath(f, code_dir)
+        except ValueError:  # another drive: GetRelativePath gives the path back, rooted
+            continue
+        if not _is_rooted(rel) and not rel.startswith(".."):
+            exclude.append(":(exclude)" + rel.replace("\\", "/"))
+
+    found: set[str] = set()
+    failed: str | None = None
+    for c in range(0, len(names), 50):
+        chunk = names[c:c + 50]
+        patterns = [arg for n in chunk for arg in ("-e", n)]
+        code, lines = _git(["-C", code_dir, "grep", "-F", "-w", "-I", "-o", "-h", *patterns, "--", *exclude])
+        if code > 1:
+            failed = next((line for line in reversed(lines) if line.strip()), None)
+            break
+        found.update(line.strip() for line in lines)
+
+    out: list[Finding] = []
+    if failed:
+        out.append(_warning(plan_name, "the names the tasks cite as references were not checked: "
+                                       f"git grep failed in {code_dir}: {failed}"))
+    else:
+        for n in names:
+            if n in found:
+                continue
+            code, _ = _git(["-C", code_dir, "grep", "-q", "-F", "-w", "-I", "-e", n, "--", *exclude])
+            if code != 0:
+                missing[n] = "name"
+
+    for task_id, name, line in refs:
+        if name not in missing:
+            continue
+        what = (f"{name}, which does not exist in {code_dir}" if missing[name] == "path"
+                else f"`{name}`, which git grep -F -w finds nowhere in {code_dir}")
+        out.append(Finding("warning", f"{plan_name} line {line}",
+                           f"task {task_id} cites {what} (fine only if an earlier task creates it)"))
+    return out
+
+
+def _has_label(body: list[str], label: str) -> bool:
+    pattern = re.compile(r"(?i)^\s*(?:\*\*|__|#+\s*)?\s*" + re.escape(label) + r"\b")
+    return any(pattern.search(line) for line in body)
+
+
+def _structure_findings(lines: list[str], outline: Outline, labels: list[str], plan_name: str,
+                        ledger: CaseInsensitiveDict[bool]) -> list[Finding]:
+    """The headings, the ledger rows and the sections: what a plan needs to be walked at all."""
+    out: list[Finding] = []
+    headings: CaseInsensitiveDict[list[int]] = CaseInsensitiveDict()
+    for i, line in enumerate(lines):
+        m = _TARGET_HEADING.search(line)
+        if m:
+            headings.setdefault(m["target"], []).append(i + 1)
+    for h, at in headings.items():
+        if len(at) >= 2:
+            out.append(_error(f"{plan_name} line {at[1]}",
+                              f"### {h} is the heading of {len(at)} sections (lines {', '.join(map(str, at))}): "
+                              f"only the first is read, so task {h} would get the text of line {at[0]}. "
+                              "Renumber the others"))
+
+    for i, line in enumerate(lines):
+        m = _LEDGER_ROW.search(line)
+        if m:
+            if m["id"] in ledger:
+                out.append(_error(f"{plan_name} line {i + 1}", f"ledger row {m['id']} appears twice"))
+            else:
+                ledger[m["id"]] = m.group(1) != " "
+    if not ledger:
+        out.append(_error(plan_name, 'no ledger rows ("- [ ] <id> <title>"): nothing records what is done'))
+
+    for task_id in ledger:
+        if task_id not in outline.targets:
+            out.append(_error(plan_name, f"ledger row {task_id} has no task section (### {task_id} - <title>): "
+                                         "the agent would get no instructions"))
+    # Test-PlanLint walks a hashtable here, in no stated order; the plan's order is kept.
+    for task_id, t in outline.targets.items():
+        if task_id in ledger:
+            continue
+        if labels and all(_has_label(t.body, label) for label in labels):
+            out.append(_error(f"{plan_name} line {t.line + 1}",
+                              f"task {task_id} has no ledger row (- [ ] {task_id} <title>): "
+                              "nothing would record it as done"))
+    for task_id in ledger:
+        if task_id not in outline.targets:
+            continue
+        t = outline.targets[task_id]
+        out += [_error(f"{plan_name} line {t.line + 1}", f"task {task_id} has no '{label}' section")
+                for label in labels if not _has_label(t.body, label)]
+    return out
+
+
+def _sequence_findings(config: Config, ledger: CaseInsensitiveDict[bool],
+                       plan_name: str) -> tuple[list[Finding], list[SequenceEntry]]:
+    """The sequence against the ledger and the prompts."""
+    out: list[Finding] = []
+    seq: list[SequenceEntry] = []
+    if ps_truthy(config.auto_sequence):
+        try:
+            seq = auto_sequence(config)
+        except SequenceError as exc:
+            out.append(_error(CONFIG_WHERE, str(exc)))
+    else:
+        out.append(_warning(CONFIG_WHERE, "no autoSequence: `phasekit auto` has nothing to walk unless given -Targets"))
+
+    prompts_name = os.path.basename(config.prompts)
+    seen: CaseInsensitiveDict[bool] = CaseInsensitiveDict()
+    for s in seq:
+        t = s.target
+        if t in seen:
+            out.append(_error(CONFIG_WHERE, f"autoSequence lists {t} twice"))
+            continue
+        seen[t] = True
+        folded = t.upper()
+        if not any(k.upper() == folded or k.upper().startswith(folded + ".") for k in ledger):
+            out.append(_error(CONFIG_WHERE, f"autoSequence names {t}, which has no ledger row in {plan_name}"))
+        if os.path.exists(config.prompts):
+            block = read_phase_prompt(config.prompts, t)
+            if not block and "." in t:
+                block = read_phase_prompt(config.prompts, "task")
+            if not block:
+                out.append(_warning(prompts_name, f"no prompt block for {t} (neither '## Phase {t}' nor a generic "
+                                                  "'## task'): it would get a bare pointer prompt"))
+    if seq:
+        for task_id, ticked in ledger.items():
+            phase = re.sub(r"\.\d+$", "", task_id)
+            if not ticked and task_id not in seen and phase not in seen:
+                out.append(_error(CONFIG_WHERE, f"task {task_id} is not done and autoSequence never reaches it"))
+    return out, seq
+
+
+def _agy_findings(config: Config, seq: list[SequenceEntry]) -> list[Finding]:
+    """The agy models, when agy is not installed."""
+    def bare(value: Any) -> str:
+        return re.sub(r"/.*$", "", ps_str(value))
+
+    models = _flat([config.model, config.review_models, *(s.model for s in seq)])
+    models += [bare(m) for m in config.fix_rounds] + [bare(m) for m in config.limit_fallback]
+    if config.tiers:
+        models += [bare(m) for m in config.tiers.values()]
+    agy = list(dict.fromkeys(ps_str(m) for m in models if ps_truthy(m) and agent_backend(ps_str(m)) == "agy"))
+    if agy and not agy_executable():
+        return [_error(CONFIG_WHERE, f"{', '.join(agy)} need the Antigravity CLI (agy), which is not installed: "
+                                     "https://antigravity.google/docs/getting-started?tab=cli")]
+    return []
+
+
+def _gate_findings(config: Config) -> list[Finding]:
+    out: list[Finding] = []
+    gates = [g for g in config.gates if ps_truthy(g)]
+    if not gates:
+        out.append(_warning(CONFIG_WHERE, "no gates: nothing checks the work before a merge"))
+    for g in gates:
+        given = g if isinstance(g, dict) else {}
+        name, run, cwd = ps_str(given.get("name")), ps_str(given.get("run")), given.get("cwd")
+        if not ps_truthy(given.get("name")) or not ps_truthy(given.get("run")):
+            out.append(_error(CONFIG_WHERE, f"a gate has no name or no run command: {to_json_compressed(g)}"))
+            continue
+        if re.search(r"^\s*echo\s+replace me\s*$", run, _I):
+            out.append(_error(CONFIG_WHERE, f"gate '{name}' is still the template's placeholder"))
+        if ps_truthy(cwd) and not os.path.exists(os.path.join(config.config_dir, ps_str(cwd))):
+            out.append(_warning(CONFIG_WHERE, f"gate '{name}' runs in {ps_str(cwd)}, which does not exist yet"))
+    return out
+
+
+def lint_plan(config: Config) -> list[Finding]:
+    """Test-PlanLint: the plan, the sequence, the models and the gates, checked without a model."""
+    plan_name = os.path.basename(config.plan)
+    if not os.path.exists(config.plan):
+        return [_error(plan_name, f"the plan file does not exist: {config.plan}")]
+    out: list[Finding] = []
+    if not os.path.exists(config.prompts):
+        out.append(_error(os.path.basename(config.prompts), f"the prompts file does not exist: {config.prompts}"))
+
+    lines = read_lines(config.plan)
+    outline = plan_outline(lines)
+    labels = [label for label in config.plan_sections if label]
+    ledger: CaseInsensitiveDict[bool] = CaseInsensitiveDict()
+    out += _structure_findings(lines, outline, labels, plan_name, ledger)
+    out += plan_reference_findings(config, outline, list(ledger), plan_name)
+    sequence_findings, seq = _sequence_findings(config, ledger, plan_name)
+    out += sequence_findings
+    out += _agy_findings(config, seq)
+    out += _gate_findings(config)
+    return out
+
+
+def count_ledger_tasks(plan: str) -> int:
+    """The ledger rows Invoke-Lint counts; a plan that cannot be read has none."""
+    try:
+        lines = read_lines(plan)
+    except OSError:
+        return 0
+    return sum(1 for line in lines if _LEDGER_ROW.search(line))
+
+
+# ---------------------------------------------------------------------------
+# `phasekit steps`: the renderers (the frame they draw is Get-DashboardFrame, PLAN.md 3.11)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class StepRow:
+    target: str
+    state: str
+    label: str
+    about: str = ""
+    note: str = ""
+
+
+@dataclass
+class PhaseProgress:
+    phase: str
+    title: str
+    done: int
+    total: int
+
+
+@dataclass
+class StepsFrame:
+    """What Show-Steps reads of a dashboard frame."""
+
+    name: str
+    rows: list[StepRow]
+    phases: list[PhaseProgress]
+    outline: Outline
+
+
+def step_mark(state: str) -> str:
+    """Get-StepMark: one character for a state."""
+    return {"done": "x", "running": ">", "merging": ">", "stalled": "!"}.get(state.lower(), " ")
+
+
+def split_wrapped(text: str, width: int) -> list[str]:
+    """Split-Wrapped: the words of a text, in lines of up to width characters."""
+    out: list[str] = []
+    line = ""
+    for word in re.split(r"\s+", text):
+        if not word:
+            continue
+        if line and len(line) + 1 + len(word) > width:
+            out.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    if line:
+        out.append(line)
+    return out
+
+
+def limit_text(text: str | None, width: int) -> str:
+    """Limit-Text: a text cut to width characters, an ellipsis marking the cut."""
+    if not text:
+        return ""
+    if len(text) <= width:
+        return text
+    return text[:max(1, width - 1)] + "…"
+
+
+def _phase_of(target: str) -> str:
+    return target.split(".")[0]
+
+
+def show_steps(frame: StepsFrame, only: str | None = None) -> str:
+    """Show-Steps: the sequence written out, or one phase of it, or one target in full."""
+    rows = list(frame.rows)
+    if only:
+        wanted = only.upper()
+        rows = [r for r in rows if r.target.upper() == wanted or _phase_of(r.target).upper() == wanted]
+        if not rows:
+            return (f"\n  Nothing in the sequence matches '{only}'.\n"
+                    "  Try a phase (G) or a target (G.2), or run  phasekit steps  for all of them.\n\n")
+
+    out = ["", f"  phasekit  {frame.name} — the plan, step by step", ""]
+    if only and "." in only and len(rows) == 1:
+        row = rows[0]
+        t = frame.outline.targets.get(row.target)
+        out += [f"  {row.target}  {t.title if t else row.label}", f"  {row.state}", ""]
+        if t:
+            body = list(t.body)
+            while body and not body[0].strip():
+                body.pop(0)
+            while body and not body[-1].strip():
+                body.pop()
+            out += [f"  {line}" for line in body]
+        else:
+            out.append("  The plan has no section for this target — it is in the sequence but not written up.")
+        out.append("")
+        return "\n".join(out) + "\n"
+
+    seen: set[str] = set()
+    for row in rows:
+        key = _phase_of(row.target)
+        if key.upper() not in seen:
+            seen.add(key.upper())
+            ph = next((p for p in frame.phases if p.phase.upper() == key.upper()), None)
+            title = ph.title if ph and ph.title else ""
+            out.append("")
+            head = f"  PHASE {key}  {title}"
+            if ph:
+                pad = max(1, 66 - 8 - len(key) - len(title))
+                head += " " * pad + f"{ph.done}/{ph.total}"
+            out.append(head)
+        out.append(f"    [{step_mark(row.state)}] {row.target:<6}{limit_text(row.label, 64)}")
+        if row.state.lower() != "done" and row.about:
+            out += [f"           {chunk}" for chunk in split_wrapped(row.about, 62)]
+        if row.note:
+            for n, chunk in enumerate(split_wrapped(row.note, 56)):
+                out.append(f"           {'note: ' if n == 0 else '      '}{chunk}")
+
+    out += ["", "  [x] landed   [>] running   [!] quiet   [ ] not started",
+            "  One target in full:  phasekit steps G.2", ""]
+    return "\n".join(out) + "\n"

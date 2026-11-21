@@ -710,3 +710,51 @@ newest comes last.
   - **Rule 1.** The fix round asked for the fix to be folded into this task's commit, so it was.
   - **For 3.9.** 3.9 ports the stall guard and the process launch. Its `Stop-ProcessTree` must
     start taskkill the same way: no console needed, and a bounded wait before the walk.
+
+## 3.3 Plan
+
+- **`src/phasekit/plan.py`** ports `Read-PhasePrompt`, `Get-PlanSectionText`, the fingerprints
+  (`Get-TextFingerprint`, `Get-GatesFingerprint`, `Get-GateFingerprint`), `Get-LedgerLabels`,
+  `Get-PlanOutline` and `Test-PlanLint`, plus the renderers of the CLI's `Show-Steps`
+  (`step_mark`, `split_wrapped`, `limit_text`, `show_steps`).
+- **Case.** PowerShell hashtables are case-insensitive: `CaseInsensitiveDict` keeps the first
+  spelling of a key and finds it under any case. Every `-match` is a `re.I` search. `-like "$t.*"`
+  becomes a case-insensitive prefix test (a `*` or `?` inside the target is taken literally).
+  - Some collections are case-insensitive and some are not, and the port keeps each as pwsh has
+    it. In `Get-PlanReferenceFindings` the `$missing` table is a hashtable, so it is
+    case-insensitive. `Select-Object -Unique` and the Ordinal `HashSet` of `$found` are
+    case-sensitive.
+  - Example: a plan cites `Get-Thing` and `get-thing`, and the code has only `Get-Thing`. git
+    grep is case-sensitive, so it misses `get-thing`, and both citations are warned about.
+    Python matched this only after the review of 3.3, which found `missing` as a plain `dict`.
+  - Pinned by `test_a_missing_name_marks_every_spelling_the_plan_cites_it_under`, which passes
+    on both implementations and fails on the plain `dict`.
+- **Fingerprints** are the first 8 bytes of the SHA-256 of `ConvertTo-Json -Compress`, and
+  Python matches it: no gates hash `""`, one gate is hashed as the bare object (PowerShell
+  unrolls a one-element array), two or more as the array. Checked against pwsh on five configs
+  (none, `[]`, one gate with a float, a bool, a null and an `é`, two gates, a deeply nested gate).
+  - **Not carried over:** ConvertTo-Json's depth truncation (6 for the fingerprints, 2 for the
+    gate in the "no name or no run command" error), its float formats (`1E+20` where Python writes
+    `1e+20`), and nested arrays. A gate deeper than 5 levels or a huge float fingerprints
+    differently; no real config has one and no contract test pins it.
+- **Order.** `Test-PlanLint` walks the outline's targets as a hashtable, in no stated order, for
+  "task X has no ledger row"; Python reports them in the plan's order.
+- **`lint`** is ported whole (exit 0 / 1 and the summary line). Its output matches pwsh byte for
+  byte on this repo's PLAN.md apart from the line endings: pwsh writes CRLF, Python LF, as `help`
+  and `version` since 3.2.
+- **`doctor` is still partial.** With a usable config it now runs the two checks of
+  `Get-DoctorFindings` that this area owns, the sequence and the plan lint. When either finds an
+  error it prints the findings, their fixes and the verdict, and exits 1 as pwsh does
+  (`test_doctor_copies_the_lint_errors`). The counts can be lower than pwsh's, which also checks
+  the models, the logins, agy, the gates' `cwd` and git. With no error it still says "not ported
+  yet" and exits 2: 3.10 completes it.
+- **`steps` / `plan` stay "not ported yet".** The renderers are ported, but the frame they draw
+  comes from `Get-DashboardFrame` (3.11), and the steps tests are marked `plan, sequence`, so none
+  of them runs against Python yet. The handler is wired when both areas are in.
+- **Borrowed from 3.8.** The lint checks the sequence and the agy models, so `auto_sequence`
+  (Get-AutoSequence without `-Targets`), `agent_backend` and `agy_executable` live in `plan.py`
+  for now; 3.8 should move them to `models.py`. `agy_executable` asks `shutil.which("agy")`,
+  which finds `agy.exe` / `agy.cmd` on PATH but not a `.ps1`-only agy that `Get-Command` would.
+- **Smaller edges, not pinned by any test:** `Substring` counts UTF-16 units where Python counts
+  code points (truncation of text outside the BMP); .NET's `\b` and `\w` differ from Python's on
+  a few Unicode categories.

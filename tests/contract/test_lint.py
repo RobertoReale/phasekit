@@ -311,6 +311,18 @@ def test_references_the_code_lacks_are_warnings_on_their_line(repo, phasekit):
 
 
 @pytest.mark.area("plan", "config")
+def test_a_missing_name_marks_every_spelling_the_plan_cites_it_under(repo, phasekit):
+    # git grep is case-sensitive, so `get-thing` is missing while `Get-Thing` is found; the
+    # table of missing names is case-insensitive, so both citations are warned about.
+    section = REF_SECTION.replace("`Get-Missing`,", "`get-thing`,").replace("Reference, in the\nCLI: `Get-Cli`.\n\n", "")
+    make(with_code(repo), section=section)
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    names = [l.split(" cites ", 1)[1].split(",", 1)[0] for l in cited(r)]
+    assert names == ["`Get-Thing`", "`get-thing`", "src/gone.ps1"], r.output
+
+
+@pytest.mark.area("plan", "config")
 def test_plan_reference_label_names_the_plans_own_label_and_empty_turns_it_off(repo, phasekit):
     make(with_code(repo), section=REF_SECTION.replace("Reference: ", "Riferimento: "),
          settings={"planReferenceLabel": "Riferimento:"})
