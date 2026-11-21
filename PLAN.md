@@ -1210,7 +1210,7 @@ Ticked only when the commit exists.
 - [x] 3.4 Git layer
 - [x] 3.5 Gates
 - [x] 3.6 Lessons store
-- [ ] 3.7 Prompt building
+- [x] 3.7 Prompt building
 - [ ] 3.8 Models
 - [ ] 3.9 Agent invocation and streams
 - [ ] 3.10 Limits and accounts

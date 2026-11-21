@@ -904,3 +904,83 @@ newest comes last.
 - **Noticed, not changed:** `save_green_gates` (3.5) writes U+0085, U+2028 and U+2029 unescaped,
   where `Save-GreenGates` escapes them. `gates-green.json` holds only gate names and a tree hash,
   so it does not show in practice; it is left for a fix with its own test.
+
+## 3.7 Prompt building
+
+- **`src/phasekit/prompt.py`** ports `Build-PhasePrompt` and every note it carries
+  (`Get-HandoffNote`, `Get-FastModeNote`, the green-gates and lessons notes of 3.5 and 3.6,
+  `Get-BackendNote`), `Get-OrphanedWorkPrompt` with its handover preamble,
+  `Get-UnfinishedWorkAnswer`, the continue prompt, `Get-SessionFile`, `Get-PinnedSession`,
+  `Get-ResumeArgs` and the flags every agent call shares. `Get-AgentLastWords` belongs to the
+  streams area (3.9) but is ported here, because the handoff note quotes the previous run's last
+  words; 3.9 wires it into the stream readers.
+- **Only `-DryRun` is ported.** `run`, `reply`, `continue` and `finish` with `-DryRun` print the
+  prompt and the command, byte for byte as pwsh does. Without `-DryRun`, or with `-Detach`, they
+  still answer "not ported yet": starting an agent is 3.9 and 3.13.
+- **`Set-MachineAwake` is ported** (`set_machine_awake`), because pwsh calls it around every
+  `run`, `reply`, `continue` and `finish`, a dry run included, before anything else is checked.
+  On Windows it sets the thread execution state through `ctypes` and is silent unless the call
+  itself fails; on macOS and Linux it holds the request in `caffeinate -s -w <pid>` or
+  `systemd-inhibit ... sleep infinity`, killed when the command ends. Where that program is
+  missing, or the platform has no way to ask, the first call prints pwsh's "  Cannot keep the
+  machine awake (...). A long wait may be cut short by sleep." before the prompt; a holder that
+  will not start prints "  <exe> would not start - ..." each time, as pwsh does. Nested calls are
+  counted. The holder's streams go to the null device: pwsh's `Start-Process` lets it inherit
+  them, but it prints nothing, and a child holding stdout open could stall a caller reading to
+  the end. The contract tests run on Windows only, where no message shows, so the other branches
+  were checked by faking the platform in a scratch script: every message, the warn-once rule,
+  the nesting and the release matched the pwsh source.
+- **`Initialize-Run` is reproduced** before the prompt: the `-Model`, `-Effort`, `-MaxRetries`
+  and `-WaitMinutes` overrides, the log folder created, and the working directory entered, so a
+  relative `reply -File` resolves where pwsh resolves it. A missing working directory fails with
+  pwsh's "Cannot find path '...' because it does not exist."
+- **Here-strings end in LF.** pwsh's here-strings carry the checkout's CRLF; Python's text uses
+  LF. The contract tests decode `\r\n` to `\n`, so the prompts compare equal; the dry run's
+  bytes are identical once that is applied.
+- **`-replace` is emulated** for the one place pwsh uses it: `{{TASK}}` in the generic block,
+  matched case-insensitively and replaced by the target name read as a .NET substitution
+  (`net_replace`). Like .NET's `ScanReplacement`, the replacement is parsed before any match.
+  `$` followed by digits reads every digit, so `$0`, `$00` and `${000}` are group 0, the match,
+  while `$1`, `$01` or `${01}` name a group that does not exist and stay as written. `$$`, `$&`,
+  `` $` ``, `$'`, `$_` and `$+` are substituted, and anything else after a `$` stays literal. A
+  group number past Int32.MaxValue fails, even with no match, with .NET's "Invalid pattern
+  '<target>' at offset N. ...", where N is just past the digit that overflowed. The first port
+  matched only a single `0`, which a reviewer caught. The rewrite was compared with pwsh on
+  1,528 replacement strings (a fixed list plus random strings over `$ 0 1 9 { } & ` ' + _`),
+  identical in every case, and `test_prompt.py` now covers `$00`, `${000}`, `$01`, `$$` and the
+  overflow. `{{SECTION}}` is not a `-replace`: pwsh finds it case-insensitively but replaces it
+  with `String.Replace`, so only that exact spelling is replaced, and `$` in the plan is
+  literal. Python does the same.
+- **`ConvertFrom-Json` on log lines.** A line with a duplicate key, a key repeated with another
+  case, or an empty key fails to parse in pwsh and is skipped; Python rejects the same lines.
+  Property names are matched case-insensitively. Not reproduced: pwsh turning ISO date strings
+  into `[datetime]` and the `[string]` of a non-scalar result; neither occurs in a claude or agy
+  record that the note quotes.
+- **Picking the latest log.** `Sort-Object LastWriteTime -Descending` keeps no promise between
+  equal times; Python sorts the names ascending, then stably by time descending. `Test-Path`
+  wildcard semantics in a phase name are not reproduced (phase names are already made safe).
+- **Lone surrogates** in a log or plan become U+FFFD on output, as pwsh's encoder does.
+- **Output encoding.** As in "Encoding" above: a redirected pwsh writes the OEM code page,
+  Python writes UTF-8, so the dry run is byte-identical only for ASCII prompts.
+- **Noticed, not changed: `-c` sticks to `-p`.** With no pinned session, `Get-ResumeArgs` returns
+  `@('-c')`, which pwsh unrolls to the string `-c`; `"-c" + @('-p', $prompt) + $common` then
+  concatenates strings, so `continue` and `reply` build one argument, `-c-p <prompt>--permission-mode
+  ...`, instead of five. The dry run shows it and Python reproduces it (`resumed_command`); a real
+  run would hand claude that single argument. It is left for a fix with its own test.
+- **Test setup.** `test_prompt.py`'s `second_target` merges `A.1` through pwsh under either
+  `--impl`, because `merge` is ported in 3.13; the test then exercises Python on the merged
+  state.
+- **Parity check.** Beyond the contract tests, a scratch comparison ran pwsh and Python on the
+  same sandboxes: `run`, `finish` and `continue` dry runs; `continue` with no session, a pinned
+  session, an empty session file and `-Session`; `reply` with `-Text`, with nothing, with a
+  missing and with a relative `-File`; no phase; an unlisted task; an agy model; an unknown
+  target; several handoff logs, agy ones and a duplicate-key line among them; the single-character
+  `$` tokens; lowercase `{{task}}`; and a missing `PROMPTS.md`. All matched, and the scratch file
+  was removed. That list missed multi-digit group numbers such as `$00` (see "`-replace` is
+  emulated" above). Every comparison ran on Windows, so it never reached `Set-MachineAwake`'s
+  messages.
+- **Now selected:** with `prompt` in `ported.txt`, the `prompt` tests of `test_prompt.py`,
+  `test_config.py`, `test_lessons.py` and `test_lint.py` run against Python, except those that
+  also need `runs` or `models`. With those areas listed by hand, the `runs` tests of
+  `test_prompt.py` pass too; `test_config.py`'s defaults test waits for the `models` command
+  (3.8).
