@@ -68,10 +68,19 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 | Gate | Command | Green means | From |
 |---|---|---|---|
 | plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
-| pwsh suite | `pwsh -NoProfile -File tools/run-tests.ps1` | exit 0, every `tests/*.tests.ps1` passes | now |
-| contract (pwsh) | `uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }` | every config key covered, 0 failed | now |
+| pwsh suite | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate pwsh-suite` (runs `tools/run-tests.ps1`) | exit 0, every `tests/*.tests.ps1` passes | now |
+| contract (pwsh) | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate contract-pwsh` (runs `tools/contract-coverage.py`, then the contract with `--impl pwsh`) | every config key covered, 0 failed | now |
 | contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | now |
 | python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | now |
+
+The two pwsh gates go through `tools/gate-select.ps1` (added 2026-11-21). On a task branch it
+compares the tree with the point where the branch left main. It skips the pwsh suite when
+nothing the pwsh implementation or its tests use has changed. It runs the contract with
+`--impl pwsh` only on the contract test files that changed, unless the implementation, the
+fakes or the shared contract files changed, which runs the whole contract. Measured on tasks
+3.2–3.10: about 12 of the 14 minutes of every gate run were spent re-testing pwsh code that
+port tasks never touch. On main, or with `PHASEKIT_FULL_GATES=1`, every gate runs in full, and
+4.7 and CI always run everything.
 
 Python gates run through `uv run`, so the dev tools (pytest, ruff, mypy) live in the project's
 own `.venv` (git-ignored), never in the machine's Python. `uv` is a dev tool, not a dependency
