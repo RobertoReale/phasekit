@@ -6,7 +6,8 @@ on an error, 0 otherwise.
 Mirrors tests/doctor.tests.ps1: model names at every setting that names one, the Claude login of
 the account (or of every account, with switchAccounts), agy's model list, the gates' cwd, the
 plan's lint, the git tree. Logins and agy's models come from the fakes (PK_CLAUDE_LOGGED_OUT,
-the fake `agy models`); `doctor -Live` spends quota and is never run here.
+the fake `agy models`). `doctor -Live` runs here only against the fake agy, which records the
+read-only reviewer's argv (invariants 6 and 7); pwsh has no test of it.
 """
 
 from __future__ import annotations
@@ -115,6 +116,57 @@ def test_doctor_checks_agy_models_against_agy_models(repo, phasekit):
     assert r.code == 1, r.output
     assert finding("error", "autoSequence A.1", "'agy:nope': agy has no model 'nope'") in r.lines, r.output
     assert fix("agy models   lists the ids this account has; name one of those") in r.lines, r.output
+
+
+# --- doctor -Live: one read-only agy run, against the fake agy (invariants 6 and 7) ---------
+
+
+def live_settings(phasekit) -> list[dict]:
+    text = phasekit.fake_file("settings.txt") or ""
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+@pytest.mark.area("models", "config")
+def test_doctor_live_runs_the_agy_reviewer_read_only_and_without_credits(repo, phasekit):
+    set_config(repo, review=True, reviewModel="agy:gemini-fake")
+    r = phasekit("doctor", "-Live")
+    assert r.code == 0, r.output
+    assert finding("ok", "-Live agy:gemini-fake", "a read-only run answered: Read the diff.") in r.lines, r.output
+    # Invariant 7: --mode plan and the one git allow rule; invariant 6: no paid credits.
+    assert (phasekit.fake_file("calls.txt") or "").splitlines() == ["agy-review gemini-fake plan"]
+    sent = live_settings(phasekit)
+    assert len(sent) == 1 and sent[0]["useG1Credits"] is False, sent
+    rules = sent[0]["permissions"]["allow"]
+    assert len(rules) == 1 and rules[0].startswith("command(regex:^git (diff|log|show|status|blame|"), rules
+    assert "The only commands you may run are git diff" in (phasekit.fake_file("prompts.txt") or "")
+
+
+@pytest.mark.area("models", "config")
+def test_doctor_live_uses_agy_credits_only_when_the_config_says_so(repo, phasekit):
+    set_config(repo, review=True, reviewModel="agy:gemini-fake", agyCredits=True)
+    r = phasekit("doctor", "-Live")
+    assert r.code == 0, r.output
+    assert [s["useG1Credits"] for s in live_settings(phasekit)] == [True]
+
+
+@pytest.mark.area("models", "config")
+def test_doctor_live_reports_a_refused_command(repo, phasekit):
+    set_config(repo, review=True, reviewModel="agy:gemini-fake")
+    r = phasekit("doctor", "-Live", env={"PK_AGY_DENY": "1"})
+    assert r.code == 1, r.output
+    command = 'Select-String -Path PLAN.md -Pattern "A.1" | Select-Object -First 5'
+    assert finding("error", "-Live agy:gemini-fake", f"the read-only run was refused a command: {command}") \
+        in r.lines, r.output
+    assert fix("agy --version: a new agy may read the allow rule differently "
+               "(AgyReadOnlyRegex in lib/PhaseKit.ps1)") in r.lines, r.output
+
+
+@pytest.mark.area("models", "config")
+def test_doctor_live_without_an_agy_model_runs_nothing(repo, phasekit):
+    r = phasekit("doctor", "-Live")
+    assert r.code == 0, r.output
+    assert finding("ok", "-Live", "no agy: model in use, so there is no Antigravity run to try") in r.lines, r.output
+    assert not phasekit.fake_file("calls.txt")
 
 
 @pytest.mark.area("gates", "config")

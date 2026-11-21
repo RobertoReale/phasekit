@@ -136,6 +136,7 @@ def test_a_malformed_limit_fallback_is_refused(empty_repo, phasekit):
 # --- a sequence on the tier's model -------------------------------------------------------
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_a_sequence_runs_the_target_on_its_auto_tier(empty_repo, phasekit, state):
     add_plan(empty_repo, {"autoTier": True, "tiers": {"mechanical": "agy:gemini-flash-fake"}},
              section=MECHANICAL, good=True)
@@ -152,6 +153,7 @@ def test_a_sequence_runs_the_target_on_its_auto_tier(empty_repo, phasekit, state
 # --- the agy backend (invariants 6 and 7) -------------------------------------------------
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_a_target_on_agy_runs_with_write_access_and_no_paid_credits(empty_repo, phasekit, state):
     add_plan(empty_repo, {"model": "agy:gemini-fake"}, good=True)
     r = auto(phasekit)
@@ -165,12 +167,14 @@ def test_a_target_on_agy_runs_with_write_access_and_no_paid_credits(empty_repo, 
     assert (state.session("A.1") or "").startswith("agy:"), state.session("A.1")
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_agy_credits_are_used_only_when_the_config_says_so(empty_repo, phasekit):
     add_plan(empty_repo, {"model": "agy:gemini-fake", "agyCredits": True}, good=True)
     assert auto(phasekit).code == 0
     assert settings_sent(phasekit) == [{"useG1Credits": True}]
 
 
+@pytest.mark.area("streams", "review", "runs", "sequence")
 def test_an_agy_reviewer_runs_in_plan_mode_with_the_read_only_rule(empty_repo, phasekit):
     add_plan(empty_repo, {"review": True, "reviewModel": "agy:gemini-fake", "fixRounds": ["same"]})
     r = auto(phasekit, PK_REVIEWS="FAIL,PASS")
@@ -188,6 +192,7 @@ def test_an_agy_reviewer_runs_in_plan_mode_with_the_read_only_rule(empty_repo, p
     assert "--- diff ---" in phasekit.fake_file("prompts.txt")
 
 
+@pytest.mark.area("streams", "review", "runs", "sequence")
 def test_a_fix_round_on_agy_starts_a_fresh_conversation_told_why(empty_repo, phasekit):
     add_plan(empty_repo, {"fixRounds": ["agy:gemini-fake"]})
     r = auto(phasekit)

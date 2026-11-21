@@ -28,7 +28,8 @@ from typing import Any
 
 from phasekit.config import Config, parse_datetime, ps_str, ps_truthy
 from phasekit.git import git
-from phasekit.plan import SequenceError, auto_sequence, gate_fingerprint, gates_fingerprint
+from phasekit.models import SequenceError, auto_sequence
+from phasekit.plan import gate_fingerprint, gates_fingerprint
 
 # ---------------------------------------------------------------------------
 # Output
