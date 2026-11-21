@@ -6,3 +6,4 @@ gates
 lessons
 prompt
 models
+streams

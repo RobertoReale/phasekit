@@ -1,0 +1,457 @@
+"""
+Running the agent: the launch, the stall guard that stops an agent gone silent, and the stop of
+a whole process tree. The Python counterpart of Invoke-Agent, Start-StallGuard,
+Select-AgentProcess, Stop-StallGuard and Stop-ProcessTree in lib/PhaseKit.ps1 (PLAN.md 3.9).
+
+What the agent writes is logged and rendered by phasekit.streams. The copy of a conversation
+from one account to another (Copy-SessionToAccount) belongs to the accounts (3.10), which add
+it where invoke_agent says so; docs/port-notes.md records the gap until then.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+
+from phasekit import accounts, streams
+from phasekit.gates import write_host
+from phasekit.lessons import ieq, lower_invariant
+from phasekit.models import AgentCommand, command_line, convert_to_agent_command
+from phasekit.usage import NOTE_MARKER, net_double
+
+# How long an agent may stay silent ($script:StallMinutes). The caller passes the config's.
+STALL_MINUTES = 45.0
+# Antigravity idle and waiting on background tasks: a state that does not end by itself.
+AGY_IDLE_PATTERN = r"root agent idle; waiting for \d+ background task"
+_CONSOLE_HOSTS = ("conhost", "openconsole")
+
+
+@dataclass
+class AgentState:
+    backend: str = ""  # $script:LastAgentBackend: whose allowance a limit belongs to
+    stalled: bool = False  # $script:LastAgentStalled
+    launched: bool = False  # $script:AgentLaunched: an exception from here on is the run failing
+
+
+AGENT = AgentState()
+
+
+# ---------------------------------------------------------------------------
+# Processes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ProcessRow:
+    """One process as Select-AgentProcess reads it: Id, ParentId, Name and StartTime (epoch s)."""
+    pid: int
+    ppid: int
+    name: str
+    start: float | None = None
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    # A kernel32 of its own: the prototypes set here must not change ctypes.windll's.
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _TH32CS_SNAPPROCESS = 0x2
+    _PROCESS_TERMINATE = 0x1
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+    class _ProcessEntry(ctypes.Structure):
+        _fields_ = [  # the ctypes layout of PROCESSENTRY32W
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    _KERNEL32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _KERNEL32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _KERNEL32.Process32FirstW.restype = wintypes.BOOL
+    _KERNEL32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+    _KERNEL32.Process32NextW.restype = wintypes.BOOL
+    _KERNEL32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
+    _KERNEL32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    _KERNEL32.TerminateProcess.restype = wintypes.BOOL
+    _KERNEL32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.GetSystemDirectoryW.restype = wintypes.UINT
+    _KERNEL32.GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+
+    def _processes() -> list[ProcessRow]:
+        """Get-Process: every process with its parent, from one toolhelp snapshot. No native command."""
+        snap = _KERNEL32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == _INVALID_HANDLE:
+            return []
+        rows: list[ProcessRow] = []
+        try:
+            entry = _ProcessEntry()
+            entry.dwSize = ctypes.sizeof(_ProcessEntry)
+            ok = _KERNEL32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                rows.append(ProcessRow(int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+                ok = _KERNEL32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            _KERNEL32.CloseHandle(snap)
+        return rows
+
+    def _start_of(row: ProcessRow) -> float | None:
+        """Process.StartTime, or None where pwsh's `try { $p.StartTime } catch { }` gets nothing."""
+        handle = _KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, row.pid)
+        if not handle:
+            return None
+        try:
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not _KERNEL32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                             ctypes.byref(kernel), ctypes.byref(user)):
+                return None
+            ticks = (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+            return ticks / 1e7 - 11644473600.0  # FILETIME counts 100 ns from 1601
+        finally:
+            _KERNEL32.CloseHandle(handle)
+
+    def _terminate(pid: int) -> None:
+        """Stop-Process -Force -ErrorAction SilentlyContinue: TerminateProcess, as .NET's Kill, exit code -1."""
+        handle = _KERNEL32.OpenProcess(_PROCESS_TERMINATE, False, pid)
+        if not handle:
+            return
+        try:
+            _KERNEL32.TerminateProcess(handle, 0xFFFFFFFF)
+        finally:
+            _KERNEL32.CloseHandle(handle)
+
+    def _taskkill() -> str:
+        """Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'."""
+        buffer = ctypes.create_unicode_buffer(260)
+        size = _KERNEL32.GetSystemDirectoryW(buffer, 260)
+        system = buffer.value if 0 < size < 260 else os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                                                                  "System32")
+        return os.path.join(system, "taskkill.exe")
+
+    def _kill_tree_natively(pid: int) -> bool:
+        """
+        taskkill /PID <id> /T /F, started directly: no window, both outputs redirected and
+        drained, a 30 s wait and then a kill. Whether it did the job: exit 0, or 128 ("not
+        found"), which leaves nothing to do either.
+        """
+        try:
+            done = subprocess.run([_taskkill(), "/PID", str(pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
+                                  check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return done.returncode in (0, 128)
+
+else:
+    import signal
+
+    def _processes() -> list[ProcessRow]:
+        """Get-Process: every process with its parent and start, from `ps`."""
+        env = dict(os.environ, LC_ALL="C")
+        try:
+            child = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid=,lstart=,comm="], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        except OSError:
+            return []
+        try:
+            out, _ = child.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            return []
+        rows: list[ProcessRow] = []
+        for line in out.decode("utf-8", errors="replace").splitlines():
+            parts = line.split(None, 7)
+            if len(parts) < 8 or not parts[0].isdigit() or not parts[1].isdigit():
+                continue
+            if int(parts[0]) == child.pid:  # ps itself: a child of this process, never the agent
+                continue
+            try:
+                # lstart has whole seconds: the end of that second, so a child started just
+                # after -Since is never taken for one started before it.
+                start: float | None = time.mktime(time.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y")) + 0.999
+            except (ValueError, OverflowError):
+                start = None
+            rows.append(ProcessRow(int(parts[0]), int(parts[1]), os.path.basename(parts[7]), start))
+        return rows
+
+    def _start_of(row: ProcessRow) -> float | None:
+        return row.start
+
+    def _terminate(pid: int) -> None:
+        """Stop-Process -Force -ErrorAction SilentlyContinue: SIGKILL."""
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+
+    def _kill_tree_natively(pid: int) -> bool:
+        return False
+
+
+def select_agent_process(runner_pid: int, since: float, processes: list[ProcessRow] | None = None) -> list[int]:
+    """
+    Select-AgentProcess: the PIDs of the agent a stall guard was started for - the runner's
+    direct children that started at or after `since`. Never the runner itself, and never a
+    console host (conhost, OpenConsole), whenever it started: without its console the runner
+    cannot start another native command. `processes` takes the rows directly, for tests.
+    """
+    if processes is None:
+        processes = [ProcessRow(r.pid, runner_pid, r.name, _start_of(r))
+                     for r in _processes() if r.ppid == runner_pid and r.pid != runner_pid]
+    found: list[int] = []
+    for p in processes:
+        if p.ppid != runner_pid or p.pid == runner_pid:
+            continue
+        name = lower_invariant(p.name)
+        if name.endswith(".exe"):
+            name = name[:-4]
+        if name in _CONSOLE_HOSTS:
+            continue
+        if p.start is None or p.start < since:
+            continue
+        found.append(p.pid)
+    return found
+
+
+def stop_process_tree(pid: int) -> None:
+    """
+    Stop-ProcessTree: a process and everything under it - the claude, the gates it started and
+    the test server those started. On Windows taskkill does it, started directly (see
+    _kill_tree_natively); when it cannot start or does not end, the walk below, which needs no
+    native command, does the job.
+    """
+    if _kill_tree_natively(pid):
+        return
+    rows = _processes()
+    me = next((r for r in rows if r.pid == pid), None)
+    if me is None:
+        return
+    born = _start_of(me)
+    for child in [r for r in rows if r.ppid == pid and r.pid != pid]:
+        # A child older than its parent names a parent id that has since been reused: it
+        # belongs to somebody else.
+        child_born = _start_of(child)
+        if born is not None and child_born is not None and child_born < born:
+            continue
+        stop_process_tree(child.pid)
+    _terminate(pid)
+
+
+# ---------------------------------------------------------------------------
+# The stall guard
+# ---------------------------------------------------------------------------
+
+@dataclass
+class StallGuard:
+    """What Start-StallGuard hands back: its thread and the synchronized state."""
+    stop: threading.Event
+    thread: threading.Thread | None = None
+    stalled: bool = False
+    stopped: list[int] = field(default_factory=list)
+
+
+def _tail(path: str, count: int) -> list[str]:
+    """Get-Content -Tail <count>, read from the end: a log can be many megabytes."""
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        chunk = 4096
+        while True:
+            start = max(0, size - chunk)
+            handle.seek(start)
+            text = handle.read(size - start).decode("utf-8", errors="replace")
+            lines = re.split(r"\r\n|\r|\n", text)
+            if lines and lines[-1] == "":
+                lines.pop()
+            if start == 0 or len(lines) > count:  # past the first line, which may be cut
+                return lines[-count:] if count > 0 else []
+            chunk *= 4
+
+
+def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
+                      runner_pid: int | None = None) -> StallGuard | None:
+    """
+    Start-StallGuard: watches the agent's log from a thread of its own while the agent runs,
+    and stops the agent's process tree once the log has not grown for `minutes`. When the
+    log's last lines are Antigravity idle and waiting on background tasks, a fifth of that.
+    What it stops is the agent and nothing else (select_agent_process). None when it is off.
+    """
+    if not minutes > 0:  # NaN included, as -not ($Minutes -gt 0)
+        return None
+    since_at = time.time() if since is None else since
+    runner = os.getpid() if runner_pid is None else runner_pid
+    guard = StallGuard(stop=threading.Event())
+
+    def watch() -> None:
+        started = time.time()
+        poll = max(0.5, min(15.0, minutes * 60 / 6))
+        while not guard.stop.is_set():
+            if guard.stop.wait(round(poll * 1000) / 1000):  # Start-Sleep -Milliseconds ([int] ...)
+                break
+            last = started
+            limit = minutes
+            if os.path.exists(log_path):
+                with contextlib.suppress(OSError):
+                    last = max(last, os.stat(log_path).st_mtime)
+                try:
+                    tail = "\n".join(_tail(log_path, 2))
+                except OSError:
+                    tail = ""
+                if re.search(AGY_IDLE_PATTERN, tail, re.IGNORECASE):
+                    limit = minutes / 5
+            if (time.time() - last) / 60 < limit:
+                continue
+            guard.stalled = True
+            # Chosen before the first stop: what stopping starts (taskkill.exe is a child of
+            # the runner too) is not the agent.
+            agent = select_agent_process(runner, since_at)
+            guard.stopped = agent
+            for pid in agent:
+                stop_process_tree(pid)
+            break
+
+    guard.thread = threading.Thread(target=watch, name="phasekit-stall-guard", daemon=True)
+    guard.thread.start()
+    return guard
+
+
+def stop_stall_guard(guard: StallGuard | None) -> bool:
+    """Stop-StallGuard: ends the guard. Whether it had found the agent stuck and stopped it."""
+    if guard is None:
+        return False
+    guard.stop.set()
+    if guard.thread is not None:
+        guard.thread.join(20)
+        guard.thread = None
+    return bool(guard.stalled)
+
+
+# ---------------------------------------------------------------------------
+# The launch
+# ---------------------------------------------------------------------------
+
+def _exit_code(code: int) -> int:
+    """$LASTEXITCODE is an Int32: a Windows exit code past 0x7FFFFFFF reads negative."""
+    return code - (1 << 32) if code > 0x7FFFFFFF else code
+
+
+def _stream(cmd: AgentCommand, log_path: str, session_file: str) -> int:
+    """
+    `& $exe @runArgs 2>&1 | % { Add-LogLine; Write-StreamLine }`: every line the agent writes,
+    standard error merged in, logged and rendered as it comes. UTF-8 on the pipe, whatever the
+    console's code page. Returns the exit code.
+    """
+    exe = shutil.which(cmd.exe) or cmd.exe  # a claude.cmd is found through PATHEXT, as pwsh finds it
+    proc = subprocess.Popen(command_line(exe, cmd.args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert proc.stdout is not None
+    try:
+        with io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline=None) as out:
+            for raw in out:
+                line = raw[:-1] if raw.endswith("\n") else raw
+                streams.add_log_line(log_path, line)
+                streams.write_stream_line(line, session_file)
+        proc.wait()
+    except BaseException:
+        # The pipeline stopped part way (an error rendering a line, Ctrl+C): pwsh stops the
+        # native command's tree with it, rather than leave it writing to nobody.
+        if proc.poll() is None:
+            stop_process_tree(proc.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(30)
+        raise
+    return _exit_code(proc.returncode)
+
+
+def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, allow_credits: bool = False,
+                 stall_minutes: float = STALL_MINUTES) -> int:
+    """
+    Invoke-Agent: runs claude (or agy) and renders its stream-json output as one readable line
+    per event. Plain text output prints nothing until the very end of a run that can last an
+    hour, which is indistinguishable from a hang. Returns the agent's exit code; 1 for an agent
+    the stall guard stopped.
+    """
+    from phasekit.cli import version_line  # the CLI imports this module
+
+    streams.reset_stream_clock()
+    # Claude Code or Antigravity, decided by the model or by the conversation resumed.
+    cmd = convert_to_agent_command(claude_args, allow_credits=allow_credits)
+    AGENT.backend = cmd.backend
+    write_host("")
+    write_host("-" * 72)
+    shown = "agy" if ieq(cmd.backend, "agy") else "claude"
+    write_host(f"{shown} {' '.join(cmd.args)}")
+
+    # Read at every start, so `phasekit account` reaches the very next claude. Claude
+    # accounts only: Antigravity runs under the account its own CLI signed in with.
+    account = accounts.active_account()
+    previous_config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    claude = ieq(cmd.backend, "claude")
+    if claude and account.chosen:
+        write_host(f"account {account.name}  ({account.dir})")
+        # 3.10: Copy-SessionToAccount goes here - a `--resume <id>` whose conversation is in
+        # another account is copied across, or "conversation <id> not found in any account -
+        # the resume will fail" is said.
+        os.environ["CLAUDE_CONFIG_DIR"] = account.dir
+    # A new log opens with the version line; every retry, resume and restart appends to the
+    # same log, so only the first attempt finds it missing or empty.
+    try:
+        empty = not os.path.exists(log_path) or (os.path.isfile(log_path) and os.path.getsize(log_path) == 0)
+    except OSError:
+        empty = False
+    if empty:
+        with contextlib.suppress(Exception):  # pwsh's bare catch
+            streams.add_log_line(log_path, f"{NOTE_MARKER} {version_line()}")
+    # Which account this attempt runs under, in the log itself.
+    if claude and account.name and not ieq(account.name, "(environment)"):
+        with contextlib.suppress(Exception):
+            streams.add_log_line(log_path, f"{NOTE_MARKER} account {account.name}")
+    write_host("-" * 72)
+
+    AGENT.stalled = False
+    streams.STATE.log_path = log_path
+    AGENT.launched = True
+    # The agent is whatever the runner starts from this moment on: the guard finds it among
+    # the runner's children by the moment, as pwsh's has to.
+    launched_at = time.time()
+    guard = start_stall_guard(log_path, stall_minutes, since=launched_at)
+    try:
+        code = _stream(cmd, log_path, session_file)
+        if stop_stall_guard(guard):
+            AGENT.stalled = True
+            note = (f"{NOTE_MARKER} No output for {net_double(stall_minutes)} min: "
+                    "the agent was stuck and has been stopped.")
+            write_host("")
+            write_host(note)
+            with open(log_path, "a", encoding="utf-8", newline="") as f:  # two Add-Content calls
+                f.write(os.linesep)
+                f.write(note + os.linesep)
+            if code == 0:
+                code = 1
+        return code
+    finally:
+        stop_stall_guard(guard)
+        # pwsh's $env:X = $null and $env:X = '' both remove it.
+        if previous_config_dir:
+            os.environ["CLAUDE_CONFIG_DIR"] = previous_config_dir
+        else:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
