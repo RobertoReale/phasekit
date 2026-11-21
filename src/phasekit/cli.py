@@ -19,6 +19,7 @@ import argparse
 import fnmatch
 import json
 import os
+import pathlib
 import platform
 import re
 import shutil
@@ -35,6 +36,7 @@ from phasekit import gates as gates_module
 from phasekit import git as git_module
 from phasekit import lessons as lessons_module
 from phasekit import plan as plan_module
+from phasekit import prompt as prompt_module
 from phasekit.helptext import HELP_TEXT
 
 # The commands of Show-Help in bin/phasekit.ps1, in its order.
@@ -554,6 +556,158 @@ def run_lessons(args: argparse.Namespace) -> int:
         return 1
 
 
+def initialize_run(args: argparse.Namespace) -> config_module.Config:
+    """
+    Initialize-Run: the config with this run's overrides, the log folder made, and the working
+    folder entered (a relative -File or path resolves against it, as after pwsh's Set-Location).
+    """
+    try:
+        cfg = config_module.load_config(args.config)
+    except config_module.ConfigError as exc:
+        raise prompt_module.PromptError(str(exc)) from exc
+    if args.model:
+        cfg.model = args.model
+    if args.effort:
+        cfg.effort = args.effort
+    if args.max_retries:
+        cfg.max_retries = args.max_retries
+    if args.wait_minutes:
+        cfg.wait_minutes = args.wait_minutes
+    os.makedirs(cfg.log_dir, exist_ok=True)
+    if not os.path.isdir(cfg.working_dir):
+        raise prompt_module.PromptError(f"Cannot find path '{cfg.working_dir}' because it does not exist.")
+    os.chdir(cfg.working_dir)
+    return cfg
+
+
+@dataclass
+class _Awake:
+    depth: int = 0
+    process: subprocess.Popen[bytes] | None = None
+    warned: bool = False
+
+
+_AWAKE = _Awake()
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def set_machine_awake(off: bool = False) -> None:
+    """
+    Set-MachineAwake: asks the system, not the display, to stay up while a run is in flight,
+    counting nested callers. Windows takes a thread execution state; macOS and Linux hold the
+    request in an idle child (`caffeinate`, `systemd-inhibit`). A machine with no way to ask
+    is said once, and the run goes on.
+    """
+    if off:
+        _AWAKE.depth = max(0, _AWAKE.depth - 1)
+        if _AWAKE.depth > 0:
+            return
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
+            except Exception:  # pwsh's bare catch
+                pass
+        elif _AWAKE.process is not None:
+            try:
+                _AWAKE.process.kill()
+                _AWAKE.process.wait()
+            except OSError:
+                pass
+            _AWAKE.process = None
+        return
+
+    _AWAKE.depth += 1
+    if _AWAKE.depth > 1:
+        return
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            # [void], as pwsh: a refused request returns 0 and is not reported, only a failure to call.
+            ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+        except Exception:  # pwsh's bare catch
+            gates_module.write_host("  Could not ask Windows to stay awake - a long wait may be cut short by sleep.")
+        return
+
+    if sys.platform == "darwin":
+        holder: tuple[str, list[str]] | None = ("caffeinate", ["-s", "-w", str(os.getpid())])
+    elif sys.platform.startswith("linux"):
+        holder = ("systemd-inhibit", ["--what=idle:sleep", "--who=phasekit", "--why=unattended run",
+                                      "--mode=block", "sleep", "infinity"])
+    else:
+        holder = None
+
+    if holder is None or shutil.which(holder[0]) is None:
+        if not _AWAKE.warned:
+            what = f"{holder[0]} is not installed" if holder else "this platform offers no way to ask"
+            gates_module.write_host(f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.")
+            _AWAKE.warned = True
+        return
+
+    try:
+        # The holder prints nothing; its streams are detached so it cannot hold our stdout open.
+        _AWAKE.process = subprocess.Popen([holder[0], *holder[1]], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        gates_module.write_host(f"  {holder[0]} would not start - a long wait may be cut short by sleep.")
+
+
+def run_agent(args: argparse.Namespace) -> int:
+    """
+    `run`, `reply`, `continue` and `finish` (Invoke-Run): the prompt and the claude command
+    line. Only -DryRun is ported, which prints both and starts nothing; the run itself is
+    PLAN.md 3.13's. As in pwsh, the machine is asked to stay awake around it, even for a dry run.
+    """
+    if not args.dry_run or args.detach:
+        return not_ported(args)
+    set_machine_awake()
+    try:
+        return _invoke_run(args)
+    finally:
+        set_machine_awake(off=True)
+
+
+def _invoke_run(args: argparse.Namespace) -> int:
+    """Invoke-Run, -DryRun only."""
+    mode = args.command
+    try:
+        if not args.phase:
+            raise prompt_module.PromptError(f"Which phase? e.g.  phasekit {mode} 0")
+        cfg = initialize_run(args)
+        common = prompt_module.common_args(cfg)
+        session = args.session
+        if mode == "run":
+            prompt = prompt_module.build_phase_prompt(cfg, args.phase)
+            first = ["-p", prompt, *common]
+        elif mode == "reply":
+            text = args.text
+            if args.file:
+                if not os.path.exists(args.file):
+                    raise prompt_module.PromptError(
+                        f"Answer file not found: {args.file}. Write the answer into that file first, "
+                        'or pass the answer inline with -Text "...".')
+                text = lessons_module._read_text(pathlib.Path(args.file))
+            if not text:
+                raise prompt_module.PromptError('Nothing to say. Pass -Text "..." or -File path.')
+            session = session or prompt_module.pinned_session(cfg, args.phase)
+            prompt = text
+            first = prompt_module.resumed_command(prompt_module.resume_args(session), prompt, common)
+        elif mode == "continue":
+            session = session or prompt_module.pinned_session(cfg, args.phase)
+            prompt = prompt_module.CONTINUE_PROMPT
+            first = prompt_module.resumed_command(prompt_module.resume_args(session), prompt, common)
+        else:
+            prompt = prompt_module.orphaned_work_prompt(cfg, args.phase)
+            first = ["-p", prompt, *common]
+    except (prompt_module.PromptError, git_module.GitError, OSError) as exc:
+        throw(str(exc))
+        return 1
+    write_stdout(prompt_module.clean(f"\n--- prompt ---\n{prompt}\n--- command ---\nclaude {' '.join(first)}\n"))
+    return 0
+
+
 def newest_log(log_dir: str) -> tuple[str, datetime] | None:
     """The `*.log` in the log folder written last, and when: its name and its local time."""
     try:
@@ -568,7 +722,8 @@ def newest_log(log_dir: str) -> tuple[str, datetime] | None:
 
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
-                 "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons})
+                 "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
+                 "run": run_agent, "reply": run_agent, "continue": run_agent, "finish": run_agent})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

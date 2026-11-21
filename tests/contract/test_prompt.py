@@ -125,8 +125,11 @@ LESSONS_NOTE = (
 )
 
 
-def second_target(repo: Path, phasekit: PhaseKit) -> None:
-    """A.1 merged by phasekit (gates green on main), a lesson, A.1's final report in its log."""
+def second_target(repo: Path, phasekit: PhaseKit, sandbox: Path) -> None:
+    """
+    A.1 merged by phasekit (gates green on main), a lesson, A.1's final report in its log.
+    The merge is the pwsh one under either --impl until merge is ported (PLAN.md 3.13).
+    """
     write(repo / "AGENTS.md", "rules\n")
     add_plan(repo, {"lessons": True, "handoff": True, "autoSequence": ["A.1", "A.2"]}, section=SECOND, good=True)
     plan = repo / "PLAN.md"
@@ -137,7 +140,7 @@ def second_target(repo: Path, phasekit: PhaseKit) -> None:
     git(repo, "checkout", "-qb", "plan/phase-A.1")
     write(plan, plan.read_text(encoding="utf-8").replace("- [ ] A.1", "- [x] A.1"))
     git(repo, "commit", "-qam", "A.1 done")
-    r = phasekit("merge", "A.1")
+    r = PhaseKit("pwsh", phasekit.cwd, sandbox)("merge", "A.1")
     assert r.code == 0, r.output
     r = phasekit("lessons", "add", "-Text", "when the suite is slow | run it in the background | evidence: 218 s")
     assert r.code == 0, r.output
@@ -148,8 +151,8 @@ def second_target(repo: Path, phasekit: PhaseKit) -> None:
 
 
 @pytest.mark.area("prompt", "lessons", "gates", "git")
-def test_the_full_prompt_with_every_note(repo, phasekit, state):
-    second_target(repo, phasekit)
+def test_the_full_prompt_with_every_note(repo, phasekit, sandbox, state):
+    second_target(repo, phasekit, sandbox)
     r = phasekit("run", "A.2", "-DryRun")
     assert r.code == 0, r.output
     assert r.lines[0] == "Using the generic '## task' block for A.2.", r.output
@@ -188,8 +191,8 @@ def test_the_full_prompt_with_every_note(repo, phasekit, state):
 
 
 @pytest.mark.area("prompt", "gates", "config")
-def test_skip_verified_gates_off_drops_the_note(repo, phasekit):
-    second_target(repo, phasekit)
+def test_skip_verified_gates_off_drops_the_note(repo, phasekit, sandbox):
+    second_target(repo, phasekit, sandbox)
     cfg = json.loads((repo / "phasekit.json").read_text(encoding="utf-8"))
     cfg["skipVerifiedGates"] = False
     write(repo / "phasekit.json", json.dumps(cfg, indent=2) + "\n")
@@ -223,6 +226,31 @@ def test_the_generic_block_alone(repo, phasekit):
     r = phasekit("run", "A.1", "-DryRun")
     assert r.code == 0, r.output
     assert prompt_of(r.stdout) == HEADER.format(target="A.1") + "\n" + paths(repo) + "\n" + CONTEXT + "\nDo A.1."
+
+
+@pytest.mark.area("prompt", "config")
+@pytest.mark.parametrize("target, done", [
+    ("A.$00", "Do A.{{TASK}}."),     # `$` and any number of zeros is the whole match
+    ("A.${000}", "Do A.{{TASK}}."),
+    ("A.$01", "Do A.$01."),          # a group that does not exist stays as written
+    ("A.$$", "Do A.$."),
+])
+def test_the_target_name_is_a_net_substitution_in_the_generic_block(repo, phasekit, target, done):
+    generic(repo)
+    r = phasekit("run", target, "-DryRun")
+    assert r.code == 0, r.output
+    assert prompt_of(r.stdout).endswith("\n" + CONTEXT + "\n" + done), r.output
+
+
+@pytest.mark.area("prompt", "config")
+def test_a_target_name_with_a_group_number_past_int32_fails(repo, phasekit):
+    generic(repo)
+    r = phasekit("run", "A.$9999999999", "-DryRun")
+    assert r.code == 1, r.output
+    assert "--- prompt ---" not in r.stdout, r.output
+    # pwsh wraps its error view across lines, so the message is checked in two pieces.
+    assert "Invalid pattern 'A.$9999999999' at offset 13. Quantifier and capture group" in r.stderr, r.output
+    assert "Int32.MaxValue." in r.stderr, r.output
 
 
 @pytest.mark.area("prompt", "models")
