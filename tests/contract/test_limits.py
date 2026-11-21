@@ -137,6 +137,8 @@ def test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record(empt
 # --- a usage limit waited out -------------------------------------------------------------
 
 
+# The tests below drive `auto`: they wait for the run and sequence ports (PLAN.md 3.13, 3.14).
+@pytest.mark.area("streams", "runs", "sequence")
 def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo, phasekit, state):
     """
     Neither switchAccounts nor limitFallback: the run waits. The note says how long and why;
@@ -179,6 +181,7 @@ def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo,
 # --- switchAccounts -----------------------------------------------------------------------
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_switch_accounts_carries_the_same_conversation_on_to_another_account(empty_repo, phasekit, state):
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
@@ -195,6 +198,7 @@ def test_switch_accounts_carries_the_same_conversation_on_to_another_account(emp
                              match=lambda line, want: line.startswith(want)), logs
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_with_every_account_spent_the_target_goes_to_the_fallback(empty_repo, phasekit, state):
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
@@ -205,6 +209,7 @@ def test_with_every_account_spent_the_target_goes_to_the_fallback(empty_repo, ph
     assert {"main", "b"} <= set(state.account_limits())
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_without_switch_accounts_a_limit_goes_straight_to_the_fallback(empty_repo, phasekit):
     add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
@@ -216,6 +221,7 @@ def test_without_switch_accounts_a_limit_goes_straight_to_the_fallback(empty_rep
 # --- an expired login ---------------------------------------------------------------------
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_an_expired_login_on_the_next_account_is_passed_over(empty_repo, phasekit, state):
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
@@ -227,6 +233,7 @@ def test_an_expired_login_on_the_next_account_is_passed_over(empty_repo, phaseki
     assert "b" in state.account_limits()
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in(empty_repo, phasekit):
     add_plan(empty_repo, good=True)
     add_accounts(phasekit)
@@ -240,6 +247,7 @@ def test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in(empty_
 # --- limitFallback ------------------------------------------------------------------------
 
 
+@pytest.mark.area("streams", "runs", "sequence")
 def test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why(empty_repo, phasekit, state):
     add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
     r = auto(phasekit, PK_CLAUDE_LIMIT=1)
@@ -252,6 +260,7 @@ def test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why(empty_
     assert any(f"handing over to {FALLBACK}" in line for line in state.journal()), state.journal()
 
 
+@pytest.mark.area("streams", "review", "runs", "sequence")
 def test_a_limit_in_a_fix_round_hands_over_what_the_reviewer_said(empty_repo, phasekit):
     add_plan(empty_repo, {"review": True, "fixRounds": ["same"], "limitFallback": [FALLBACK]}, good=True)
     r = auto(phasekit, PK_REVIEWS="FAIL,PASS", PK_CLAUDE_LIMIT_KINDS="resume")

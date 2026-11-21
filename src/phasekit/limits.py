@@ -1,0 +1,633 @@
+"""
+Usage limits: why an agent stopped, read from its log (a spent allowance, an expired login, a
+dropped link, a full context window, or anything else), how long the allowance says it is
+gone, the wait until then, and the retry loop that carries a run through all of it - another
+account (`switchAccounts`), another model (`limitFallback`), a fresh conversation, or the same
+one resumed. With them the two things a long wait needs: a machine that stays awake, and a
+notice when a person is wanted. The Python counterpart of the limit, notice and keep-awake
+functions of lib/PhaseKit.ps1 (PLAN.md 3.10).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal
+
+from phasekit import accounts, agent, streams
+from phasekit import prompt as prompt_module
+from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.gates import join_path, write_host
+from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
+from phasekit.prompt import _has, _prop
+from phasekit.usage import NOTE_MARKER
+
+# ---------------------------------------------------------------------------
+# What the log says
+# ---------------------------------------------------------------------------
+
+LIMIT_PATTERN = r"usage limit|session limit|weekly limit|rate limit|resets at|resets \d|\b429\b"
+
+# What Claude Code says when the account's login is gone.
+AUTH_PATTERN = (r"Failed to authenticate|OAuth (session|token) (has )?expired|authentication_failed|"
+                r"Invalid API key|Please run /login|Not logged in")
+
+# A dropped link: the one failure worth retrying at once. Kept narrow on purpose.
+TRANSIENT_PATTERN = (r"Connection closed mid-response|connection error|Unable to connect to API|ECONNRESET|"
+                     r"ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ETIMEDOUT|EPIPE|socket hang up|Overloaded|"
+                     r"\b(502|503|504|529)\b|Internal server error")
+
+# A conversation that outgrew its window. Matched only against what the runtime wrote.
+CONTEXT_PATTERN = (r"prompt is too long|input length and .{0,16}max_tokens.{0,16} exceed|"
+                   r"exceeds? (?:the )?(?:maximum )?context (?:window|limit|length)|context_length_exceeded|"
+                   r"context length exceeded|conversation is too long|compaction failed|failed to compact")
+
+# Antigravity's own words for a spent quota, matched only against what agy itself reports.
+AGY_LIMIT_PATTERN = r"quota|RESOURCE_EXHAUSTED|rate.?limit|usage limit|\b429\b|exhausted"
+
+_AGY_LIMIT = "usage limit (Antigravity)"
+
+
+def _match(text: str, pattern: str) -> bool:
+    """`$text -match $pattern`: case-insensitive."""
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def limit_signal(log_tail: str, runtime_only: bool = False) -> str:
+    """
+    Get-LimitSignal: the text of a log tail that speaks for the runtime, never for the
+    workload - lines the CLI wrote outside the JSON stream, the `result` of a result record,
+    and assistant prose (left out with `runtime_only`). Tool results, tool inputs and thinking
+    are not read: that is where quoted numbers live. phasekit's own notes are skipped.
+    """
+    parts: list[str] = []
+    for line in log_tail.split("\n"):
+        trimmed = net_trim(line)
+        if not trimmed:
+            continue
+        if trimmed.startswith(NOTE_MARKER):
+            continue
+        # Not JSON: the CLI's own stderr, where its limit banner lands. agy writes its
+        # errors there as "error: ...": a spent quota in its words is said in phasekit's.
+        if not trimmed.startswith("{"):
+            parts.append(trimmed)
+            if _match(trimmed, "^error:") and _match(trimmed, AGY_LIMIT_PATTERN):
+                parts.append(_AGY_LIMIT)
+            continue
+        try:
+            d = json.loads(trimmed, object_pairs_hook=accounts.from_json_object)
+        except ValueError:
+            parts.append(trimmed)
+            continue
+        if not isinstance(d, dict):
+            continue
+        # Antigravity's result. A failed one carries the runtime's own error text.
+        if _has(d, "event") and not _has(d, "type"):
+            event = _prop(d, "event")
+            result = _prop(d, "result")
+            step = _prop(d, "step_update")
+            if (ieq(event, "result") and ps_truthy(result) and not ieq(_prop(result, "status"), "SUCCESS")
+                    and ps_truthy(_prop(result, "error"))):
+                error = streams._s(_prop(result, "error"))
+                parts.append(error)
+                if _match(error, AGY_LIMIT_PATTERN):
+                    parts.append(_AGY_LIMIT)
+            elif (not runtime_only and ieq(event, "step_update")
+                  and ieq(_prop(step, "step_type"), "agent_response") and ps_truthy(_prop(step, "text_delta"))):
+                parts.append(streams._s(_prop(step, "text_delta")))
+            continue
+        # switch ($d.type): each value of it in turn; `break` leaves the whole switch.
+        for kind in streams._items(_prop(d, "type")):
+            if ieq(kind, "result"):
+                if ps_truthy(_prop(d, "result")):
+                    parts.append(streams._s(_prop(d, "result")))
+            elif ieq(kind, "assistant"):
+                if runtime_only:
+                    break
+                for c in streams._items(_prop(_prop(d, "message"), "content")):
+                    if ieq(_prop(c, "type"), "text") and ps_truthy(_prop(c, "text")):
+                        parts.append(streams._s(_prop(c, "text")))
+    return "\n".join(parts)
+
+
+def last_attempt_tail(lines: list[str]) -> str:
+    """
+    Get-LastAttemptTail: the lines the latest attempt wrote. Every retry, switch and wait
+    appends its note before the next attempt runs, so what follows the last note is the
+    latest attempt alone.
+    """
+    last = -1
+    for i, line in enumerate(lines):
+        if ps_str(line).lstrip(_NET_WS).startswith(NOTE_MARKER):
+            last = i
+    if 0 <= last < len(lines) - 1:
+        return "\n".join(lines[last + 1:])
+    return "\n".join(lines)
+
+
+StopReason = Literal["context", "auth", "limit", "transient", "stop"]
+
+
+def stop_reason(log_tail: str) -> StopReason:
+    """
+    Get-StopReason: why the agent stopped, in one word. Context first ("the context limit"
+    says limit), and context and auth on the runtime's word alone.
+    """
+    runtime = limit_signal(log_tail, runtime_only=True)
+    if _match(runtime, CONTEXT_PATTERN):
+        return "context"
+    if _match(runtime, AUTH_PATTERN):
+        return "auth"
+    signal = limit_signal(log_tail)
+    if _match(signal, LIMIT_PATTERN):
+        return "limit"
+    if _match(signal, TRANSIENT_PATTERN):
+        return "transient"
+    return "stop"
+
+
+def reset_wait_minutes(log_tail: str) -> int | None:
+    """
+    Get-ResetWaitMinutes: the minutes until the reset the limit message announces ("resets
+    10:50pm"), two of margin included. None when no time can be read, or the answer is
+    implausible (more than 12 hours).
+    """
+    # The LAST match that has minutes or a meridiem: "resets 23 minutes from now" is no time.
+    found = None
+    for m in re.finditer(r"(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", log_tail):
+        if m.group(2) is not None or m.group(3) is not None:
+            found = m
+    if found is None:
+        return None
+    hour = int(found.group(1))
+    minute = int(found.group(2)) if found.group(2) is not None else 0
+    mer = lower_invariant(found.group(3) or "")
+    if mer == "pm" and hour < 12:
+        hour += 12
+    if mer == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    now = datetime.now()
+    target = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour, minutes=minute)
+    if target <= now:  # a reset time already past is tomorrow's
+        target += timedelta(days=1)
+    wait = math.ceil((target - now).total_seconds() / 60) + 2
+    if wait <= 0 or wait > 720:
+        return None
+    return int(wait)
+
+
+def _add_content(path: str, value: str) -> None:
+    """Add-Content -Value: one line appended, UTF-8 without a BOM."""
+    with open(path, "a", encoding="utf-8", newline="") as f:
+        f.write(value + os.linesep)
+
+
+def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60) -> None:
+    """
+    Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
+    a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
+    does not read as a dead run. With `account`, choosing another one with `phasekit account`
+    (or another login appearing in its directory) ends the wait at the next look.
+    """
+    last_note = datetime.now()
+    account_dir = None
+    if account:
+        a = next((a for a in accounts.claude_accounts() if ieq(a.name, account)), None)
+        account_dir = a.dir if a else None
+    login_at_start = accounts.account_login(account_dir)
+    while True:
+        left = (deadline - datetime.now()).total_seconds()
+        if left <= 0:
+            break
+        if account:
+            switched_to = accounts.chosen_account_name()
+            if switched_to and not ieq(switched_to, account):
+                note = (f"{NOTE_MARKER} Account switched to {switched_to} - resuming now instead of waiting "
+                        f"out the limit on {account}.")
+                write_host(note)
+                if log_path:
+                    _add_content(log_path, note)
+                break
+            login_now = accounts.account_login(account_dir)
+            if login_at_start and login_now and not ieq(login_now, login_at_start):
+                note = (f"{NOTE_MARKER} Account {account} now holds another login - resuming now instead of "
+                        "waiting out the old one's limit.")
+                write_host(note)
+                if log_path:
+                    _add_content(log_path, note)
+                break
+        if (datetime.now() - last_note).total_seconds() / 60 >= 15:
+            note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
+                    f"(resuming ~{deadline:%H:%M})")
+            write_host(note)
+            if log_path:
+                _add_content(log_path, note)
+            last_note = datetime.now()
+        # [int] rounds half to even, as round() does.
+        time.sleep(min(poll_seconds, max(1, round(left))))
+
+
+# ---------------------------------------------------------------------------
+# Notices
+# ---------------------------------------------------------------------------
+
+def apple_script_literal(text: str) -> str:
+    """ConvertTo-AppleScriptLiteral: escaped for a double-quoted AppleScript literal, backslash first."""
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+# The balloon pwsh draws with System.Windows.Forms, drawn by a child Windows PowerShell: the
+# standard library has no tray icon (docs/port-notes.md, 3.10). The texts arrive in the
+# environment, so nothing in them is read as code.
+_BALLOON = (
+    "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; "
+    "$tray = New-Object System.Windows.Forms.NotifyIcon; "
+    "$tray.Icon = [System.Drawing.SystemIcons]::Information; $tray.Visible = $true; "
+    "$tray.BalloonTipTitle = $env:PHASEKIT_NOTICE_TITLE; $tray.BalloonTipText = $env:PHASEKIT_NOTICE_TEXT; "
+    "$tray.BalloonTipIcon = $env:PHASEKIT_NOTICE_ICON; $tray.ShowBalloonTip(30000); "
+    "Start-Sleep -Seconds 12; $tray.Visible = $false; $tray.Dispose()"
+)
+
+
+def _bell() -> None:
+    for _ in range(3):
+        sys.stdout.write("\a")
+        sys.stdout.flush()
+        time.sleep(0.8)
+
+
+def send_notice(title: str, message: str, kind: Literal["done", "attention"] = "done") -> None:
+    """
+    Send-PhaseKitNotice: sound, then a desktop notice, for the sequence finishing or stopping
+    for a person. Every part is best-effort: no audio, no notification daemon or no desktop
+    must not take a run down. The terminal bell is the last resort, and works over ssh.
+    """
+    attention = ieq(kind, "attention")
+    try:
+        if sys.platform == "win32":
+            import winsound
+            beep = winsound.MB_ICONEXCLAMATION if attention else winsound.MB_ICONASTERISK
+            for _ in range(3):
+                winsound.MessageBeep(beep)
+                time.sleep(0.8)
+        elif sys.platform == "darwin" and shutil.which("afplay"):
+            sound = "/System/Library/Sounds/Sosumi.aiff" if attention else "/System/Library/Sounds/Glass.aiff"
+            for _ in range(3):
+                subprocess.run(["afplay", sound], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                time.sleep(0.2)
+        else:
+            _bell()
+    except Exception:  # pwsh's bare catch
+        with contextlib.suppress(Exception):
+            _bell()
+
+    try:
+        if sys.platform == "win32":
+            exe = shutil.which("powershell") or shutil.which("pwsh")
+            if exe:
+                env = dict(os.environ, PHASEKIT_NOTICE_TITLE=title, PHASEKIT_NOTICE_TEXT=message,
+                           PHASEKIT_NOTICE_ICON="Warning" if attention else "Info")
+                subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", _BALLOON], env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=False)
+        elif sys.platform == "darwin" and shutil.which("osascript"):
+            # Both strings reach AppleScript as source: an unescaped quote would end the literal.
+            script = (f'display notification "{apple_script_literal(message)}" '
+                      f'with title "{apple_script_literal(title)}"')
+            subprocess.run(["osascript", "-e", script], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
+        elif shutil.which("notify-send"):
+            # Arguments, not source: nothing to escape, but a leading dash would be an option.
+            urgency = "critical" if attention else "normal"
+            subprocess.run(["notify-send", f"--urgency={urgency}", "--expire-time=30000", "--", title, message],
+                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except Exception:  # pwsh's bare catch
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Keeping the machine awake
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _Awake:
+    depth: int = 0
+    process: subprocess.Popen[bytes] | None = None
+    warned: bool = False
+
+
+_AWAKE = _Awake()
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def set_machine_awake(off: bool = False) -> None:
+    """
+    Set-MachineAwake: asks the system, not the display, to stay up while a run is in flight,
+    counting nested callers. Windows takes a thread execution state; macOS and Linux hold the
+    request in an idle child (`caffeinate`, `systemd-inhibit`). A machine with no way to ask
+    is said once, and the run goes on.
+    """
+    if off:
+        _AWAKE.depth = max(0, _AWAKE.depth - 1)
+        if _AWAKE.depth > 0:
+            return
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
+            except Exception:  # pwsh's bare catch
+                pass
+        elif _AWAKE.process is not None:
+            try:
+                _AWAKE.process.kill()
+                _AWAKE.process.wait()
+            except OSError:
+                pass
+            _AWAKE.process = None
+        return
+
+    _AWAKE.depth += 1
+    if _AWAKE.depth > 1:
+        return
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            # [void], as pwsh: a refused request returns 0 and is not reported, only a failure to call.
+            ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+        except Exception:  # pwsh's bare catch
+            write_host("  Could not ask Windows to stay awake - a long wait may be cut short by sleep.")
+        return
+
+    if sys.platform == "darwin":
+        holder: tuple[str, list[str]] | None = ("caffeinate", ["-s", "-w", str(os.getpid())])
+    elif sys.platform.startswith("linux"):
+        holder = ("systemd-inhibit", ["--what=idle:sleep", "--who=phasekit", "--why=unattended run",
+                                      "--mode=block", "sleep", "infinity"])
+    else:
+        holder = None
+
+    if holder is None or shutil.which(holder[0]) is None:
+        if not _AWAKE.warned:
+            what = f"{holder[0]} is not installed" if holder else "this platform offers no way to ask"
+            write_host(f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.")
+            _AWAKE.warned = True
+        return
+
+    try:
+        # The holder prints nothing; its streams are detached so it cannot hold our stdout open.
+        _AWAKE.process = subprocess.Popen([holder[0], *holder[1]], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        write_host(f"  {holder[0]} would not start - a long wait may be cut short by sleep.")
+
+
+# ---------------------------------------------------------------------------
+# A prompt too long for a command line
+# ---------------------------------------------------------------------------
+
+# Measured on Windows 11 (2026-11-18): claude.exe and agy.exe start with a whole command line
+# of 32,766 characters. 8,000 leaves room for the flags and the escaping, and keeps most runs
+# under cmd.exe's 8,191 for an npm-installed claude.cmd (docs/port-notes.md).
+MAX_COMMAND_LINE_PROMPT = 8000
+
+
+def prompt_file_prompt(path: str, length: int) -> str:
+    """Get-PromptFilePrompt: what goes on the command line instead. The fakes find the file by its last line."""
+    return ("Your instructions are longer than a command line can carry (" + str(length) + " characters), so "
+            "phasekit wrote them to a file. Read that file first, all of it (in parts if your file tool limits "
+            "one read), and then follow it exactly, as if its text were this message. It is your whole task.\n"
+            "Prompt file: " + path)
+
+
+def prompt_file_args(claude_args: list[str], directory: str, target: str,
+                     max_chars: int = MAX_COMMAND_LINE_PROMPT) -> tuple[list[str], str | None]:
+    """
+    ConvertTo-PromptFileArgs: the same arguments, with a `-p` prompt longer than `max_chars`
+    written to <dir>/prompt-<target>-<stamp>.md and replaced by a short prompt that says to
+    read it. Returns the arguments and the file (None when the prompt stayed as it was).
+    """
+    a = list(claude_args)
+    i = a.index("-p") if "-p" in a else -1  # [array]::IndexOf: case-sensitive
+    if i < 0 or i + 1 >= len(a) or net_len(ps_str(a[i + 1])) <= max_chars:
+        return a, None
+    text = ps_str(a[i + 1])
+    os.makedirs(directory, exist_ok=True)
+    safe = re.sub(r"[^\w.-]", "_", target)
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    file = join_path(directory, f"prompt-{safe}-{stamp}.md")
+    n = 2
+    while os.path.exists(file):  # a reviewer and its resume can start within the same second
+        file = join_path(directory, f"prompt-{safe}-{stamp}-{n}.md")
+        n += 1
+    with open(file, "w", encoding="utf-8", newline="") as f:  # WriteAllText, UTF-8 without a BOM
+        f.write(text)
+    full = os.path.abspath(file)
+    copy = list(a)
+    copy[i + 1] = prompt_file_prompt(full, net_len(text))
+    return copy, full
+
+
+# ---------------------------------------------------------------------------
+# The retry loop
+# ---------------------------------------------------------------------------
+
+@dataclass
+class LimitState:
+    allow_limit_fallback: bool = False  # $script:AllowLimitFallback: only the sequence hands over
+    limit_fallback_pending: bool = False  # $script:LimitFallbackPending
+    limit_fallback_list: list[str] | None = field(default=None)  # $script:LimitFallbackList
+    last_stop_reason: str = ""  # $script:LastStopReason
+
+
+LIMITS = LimitState()
+
+
+def _note(log_path: str, note: str) -> None:
+    """A note on the console and in the log, each after an empty line."""
+    write_host("")
+    write_host(note)
+    _add_content(log_path, "")
+    _add_content(log_path, note)
+
+
+def _resume(common: list[str]) -> list[str]:
+    """`(Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $Common`."""
+    return prompt_module.resumed_command(prompt_module.resume_args(streams.STATE.session_id),
+                                         prompt_module.CONTINUE_PROMPT, common)
+
+
+def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_path: str, session_file: str,
+                         common: list[str]) -> int:
+    """
+    Invoke-AgentRetries: runs the agent, and when it stops on a spent allowance waits and
+    resumes the SAME conversation. A stall is resumed, a dropped link backed off from, a full
+    context window restarted in a fresh conversation, a spent or logged-out account left for
+    another one (`switchAccounts`) or another model (`limitFallback`). Anything else stops and
+    shows the tail of the log: an agent that stops to ask a question looks like a failure.
+    """
+    allow_credits = ps_truthy(cfg.agy_credits)
+    LIMITS.last_stop_reason = ""
+    stall = float(cfg.stall_minutes)
+
+    def run(claude_args: list[str]) -> int:
+        return agent.invoke_agent(claude_args, log_path, session_file, allow_credits=allow_credits,
+                                  stall_minutes=stall)
+
+    exit_code = run(first_args)
+    attempt = 0
+    restarts = 0
+    switches = 0
+    while exit_code != 0 and attempt < cfg.max_retries:
+        # Stopped by the stall guard: the conversation is intact up to where it hung.
+        if agent.AGENT.stalled:
+            attempt += 1
+            note = (f"{NOTE_MARKER} Resuming the same conversation after the stall "
+                    f"(attempt {attempt} of {cfg.max_retries}).")
+            write_host(note)
+            _add_content(log_path, note)
+            exit_code = run(_resume(common))
+            continue
+
+        tail = last_attempt_tail(agent._tail(log_path, 40)) if os.path.exists(log_path) else ""
+        signal = limit_signal(tail)
+        reason = stop_reason(tail)
+
+        # A restart that overflows again is a loop, not a recovery.
+        if reason == "context" and restarts >= cfg.max_context_restarts:
+            write_host("")
+            write_host(f"The conversation outgrew its context window {restarts} times on this target.")
+            write_host("Starting it again would spend the allowance re-reading the same plan.")
+            write_host("Split the target, or narrow what it has to read, then run it again.")
+            write_host("")
+            write_host(f"Full log: {log_path}")
+            return exit_code
+
+        # A Claude account's allowance ran out, or its login did: written down, then with
+        # switchAccounts the same conversation carries on under an account that is not spent.
+        if reason in ("limit", "auth") and ieq(agent.AGENT.backend, "claude"):
+            spent = accounts.active_account()
+            if reason == "auth":
+                until = datetime.now() + timedelta(hours=6)
+            else:
+                announced = reset_wait_minutes(signal)
+                until = datetime.now() + timedelta(minutes=announced if announced else cfg.wait_minutes)
+            if spent.name and not ieq(spent.name, "(environment)"):
+                with contextlib.suppress(Exception):
+                    accounts.set_account_limited(spent.name, until)
+            free = None
+            if ps_truthy(cfg.switch_accounts) and switches < 2 * len(accounts.claude_accounts()):
+                free = accounts.select_free_account(spent.name)
+            if free:
+                switches += 1
+                accounts.set_active_account(free.name)
+                if reason == "auth":
+                    what = f"The login of account {spent.name} has expired (log in again to use it)."
+                else:
+                    what = f"Usage limit reached on account {spent.name} (back ~{until:%H:%M})."
+                _note(log_path, f"{NOTE_MARKER} {what} Carrying on now under account {free.name}, "
+                                "in the same conversation.")
+                exit_code = run(_resume(common))
+                continue
+
+        # Somewhere else to go: `phasekit auto` hands the target to the next model in
+        # limitFallback instead of waiting. A run by hand waits as it always did.
+        if reason in ("limit", "auth") and LIMITS.allow_limit_fallback and len(cfg.limit_fallback) > 0:
+            why = "The account's login has expired." if reason == "auth" else "Usage limit reached."
+            _note(log_path, f"{NOTE_MARKER} {why} Handing the target to the next model in limitFallback "
+                            "instead of waiting.")
+            LIMITS.limit_fallback_pending = True
+            LIMITS.limit_fallback_list = list(cfg.limit_fallback)
+            return exit_code
+
+        if reason == "auth":
+            who = accounts.active_account().name
+            write_host("")
+            write_host(f"The Claude login has expired (account {who}). Waiting would change nothing.")
+            write_host("Log in again, then carry on:")
+            write_host(f"    $env:CLAUDE_CONFIG_DIR = '{accounts.active_account().dir}'; claude      then /login")
+            write_host(f"    phasekit continue {phase}")
+            write_host(f"Full log: {log_path}")
+            LIMITS.last_stop_reason = "auth"
+            return exit_code
+
+        if reason == "stop":
+            write_host("")
+            write_host("Stopped for a reason that is neither a usage limit nor a dropped connection "
+                       f"(exit {exit_code}).")
+            write_host("Last lines of the log — an agent that stops to ask a question looks like this too:")
+            write_host(signal if signal else tail)
+            write_host("")
+            write_host(f"Full log: {log_path}")
+            write_host(f'Answer it without losing its context:  phasekit reply {phase} -Text "your answer"')
+            return exit_code
+
+        attempt += 1
+
+        if reason == "context":
+            # Not a resume: --resume replays the transcript that overflowed. A fresh
+            # conversation reads the ledger, the gates and the git log instead.
+            restarts += 1
+            _note(log_path, f"{NOTE_MARKER} Context window full. Picking the same target up in a fresh "
+                            f"conversation (restart {restarts} of {cfg.max_context_restarts}) - the branch, "
+                            "the commits and the ledger carry what was done.")
+            # The stream reader then pins the new conversation's id the moment it arrives.
+            streams.STATE.session_id = None
+            exit_code = run(["-p", prompt_module.CONTINUE_PROMPT, *common])
+            continue
+
+        wait_account = ""
+        if reason == "transient":
+            wait = min(5, attempt)
+            note = (f"{NOTE_MARKER} Connection dropped. Waiting {wait} min, resuming at "
+                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} (attempt {attempt} of {cfg.max_retries}).")
+        else:
+            announced = reset_wait_minutes(signal)
+            wait = announced if announced else cfg.wait_minutes
+            source = "until the announced reset" if announced else "fixed interval"
+            note = (f"{NOTE_MARKER} Usage limit reached. Waiting {wait} min ({source}), resuming at "
+                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} (attempt {attempt} of {cfg.max_retries}).")
+            # Only a spent allowance is worth leaving for another account.
+            wait_account = accounts.active_account().name
+            if len(accounts.claude_accounts()) > 1:
+                note += " Or carry on now under another account:  phasekit account next"
+        _note(log_path, note)
+
+        set_machine_awake()
+        try:
+            wait_until_deadline(datetime.now() + timedelta(minutes=wait), log_path,
+                                "" if reason == "transient" else wait_account)
+        finally:
+            set_machine_awake(off=True)
+
+        exit_code = run(_resume(common))
+
+    return exit_code
+
+
+def invoke_agent_with_limit_retry(cfg: Config, phase: str, first_args: list[str], log_path: str,
+                                  session_file: str, common: list[str]) -> int:
+    """
+    Invoke-AgentWithLimitRetry: invoke_agent_retries, with a prompt too long for a command
+    line passed through a file that lives as long as the run, every wait and resume included.
+    """
+    directory = cfg.log_dir if cfg.log_dir else os.path.dirname(log_path)
+    args, file = prompt_file_args(first_args, directory, phase)
+    try:
+        return invoke_agent_retries(cfg, phase, args, log_path, session_file, common)
+    finally:
+        if file:
+            with contextlib.suppress(OSError):
+                os.remove(file)

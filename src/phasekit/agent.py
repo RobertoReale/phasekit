@@ -3,9 +3,9 @@ Running the agent: the launch, the stall guard that stops an agent gone silent, 
 a whole process tree. The Python counterpart of Invoke-Agent, Start-StallGuard,
 Select-AgentProcess, Stop-StallGuard and Stop-ProcessTree in lib/PhaseKit.ps1 (PLAN.md 3.9).
 
-What the agent writes is logged and rendered by phasekit.streams. The copy of a conversation
-from one account to another (Copy-SessionToAccount) belongs to the accounts (3.10), which add
-it where invoke_agent says so; docs/port-notes.md records the gap until then.
+What the agent writes is logged and rendered by phasekit.streams. A resume under a chosen
+account first copies the conversation across from the account that holds it
+(phasekit.accounts.copy_session_to_account); the retries around a run are phasekit.limits'.
 """
 
 from __future__ import annotations
@@ -408,9 +408,10 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     claude = ieq(cmd.backend, "claude")
     if claude and account.chosen:
         write_host(f"account {account.name}  ({account.dir})")
-        # 3.10: Copy-SessionToAccount goes here - a `--resume <id>` whose conversation is in
-        # another account is copied across, or "conversation <id> not found in any account -
-        # the resume will fail" is said.
+        # A `--resume <id>` whose conversation is in another account is copied across first.
+        at = claude_args.index("--resume") if "--resume" in claude_args else -1  # [array]::IndexOf
+        if 0 <= at < len(claude_args) - 1 and not accounts.copy_session_to_account(claude_args[at + 1], account.dir):
+            write_host(f"conversation {claude_args[at + 1]} not found in any account - the resume will fail")
         os.environ["CLAUDE_CONFIG_DIR"] = account.dir
     # A new log opens with the version line; every retry, resume and restart appends to the
     # same log, so only the first attempt finds it missing or empty.
