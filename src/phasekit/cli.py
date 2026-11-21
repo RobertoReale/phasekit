@@ -16,14 +16,22 @@ each port task of PLAN.md Phase 3 replaces its entries in HANDLERS.
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import json
+import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
+from phasekit import accounts as accounts_module
 from phasekit import config as config_module
+from phasekit import git as git_module
 from phasekit import plan as plan_module
 from phasekit.helptext import HELP_TEXT
 
@@ -207,21 +215,141 @@ class DoctorFinding:
     fix: str
 
 
-def run_doctor(args: argparse.Namespace) -> int:
-    """
-    Invoke-Doctor, as far as PLAN.md 3.3 takes it: the sequence and the plan lint of
-    Get-DoctorFindings. An error among them refuses as pwsh refuses; with none, the checks
-    still to port (models, logins, agy, gates, git: PLAN.md 3.10) leave no verdict to give.
-    """
-    cfg = load_or_report(args)
-    if cfg is None:
-        return 1
-    findings: list[DoctorFinding] = []
+@dataclass
+class NamedModel:
+    key: str
+    spec: str
+
+
+MODEL_SPEC = re.compile(r"^(agy:)?[\w.-]+(/[\w-]+)?$", re.IGNORECASE)
+
+
+def _unique_specs(models: list[NamedModel]) -> str:
+    """`Select-Object -Unique` (case-sensitive) of the specs, joined with ", "."""
+    return ", ".join(dict.fromkeys(m.spec for m in models))
+
+
+def _login_fix(directory: str) -> str:
+    return f"$env:CLAUDE_CONFIG_DIR = '{directory}'; claude auth login"
+
+
+def _named_models(cfg: config_module.Config, seq: list[plan_module.SequenceEntry]) -> list[NamedModel]:
+    """The models a run may use, and the setting that names each: Get-DoctorFindings' $named."""
+    named: list[NamedModel] = []
+
+    def note(key: str, spec: object) -> None:
+        if config_module.ps_truthy(spec) and not git_module.same(config_module.ps_str(spec), "same"):
+            named.append(NamedModel(key, config_module.ps_str(spec)))
+
+    review_on = config_module.ps_truthy(cfg.review) or any(s.review is True for s in seq)
+    note("model", cfg.model)
+    for k, v in (cfg.tiers or {}).items():
+        note(f"tiers.{k}", v)
+    if review_on:
+        for m in cfg.review_models:
+            note("reviewModel", m)
+    if config_module.ps_truthy(cfg.arbiter):
+        note("arbiterModel", cfg.arbiter_model)
+    for m in cfg.fix_rounds:
+        note("fixRounds", m)
+    for m in cfg.limit_fallback:
+        note("limitFallback", m)
+    for s in seq:
+        note(f"autoSequence {s.target}", s.model)
+    return named
+
+
+def _claude_findings(cfg: config_module.Config, claude_models: list[NamedModel]) -> list[DoctorFinding]:
+    """The Claude CLI, then a login for every account the run may switch to."""
+    if not claude_models:
+        return []
+    if not shutil.which("claude"):
+        return [DoctorFinding("error", "claude",
+                              f"{_unique_specs(claude_models)} need the Claude Code CLI (claude), which is not on PATH",
+                              "install it: https://code.claude.com/docs/en/setup")]
+    out: list[DoctorFinding] = []
+    accounts = accounts_module.claude_accounts() if config_module.ps_truthy(cfg.switch_accounts) else []
+    if accounts:
+        bad = [a for a in accounts if not accounts_module.claude_logged_in(a.dir)]
+        for a in bad:
+            level = "error" if len(bad) == len(accounts) else "warning"
+            then = "and no other account is" if level == "error" else "so the sequence will not switch to it"
+            out.append(DoctorFinding(level, f"account {a.name}", f"is not logged in ({a.dir}), {then}",
+                                     _login_fix(a.dir)))
+    else:
+        a = accounts_module.active_account()
+        if not accounts_module.claude_logged_in(a.dir if a.chosen else ""):
+            out.append(DoctorFinding("error", f"account {a.name}",
+                                     f"is not logged in, and {_unique_specs(claude_models)} run under it",
+                                     _login_fix(a.dir) if a.chosen else "claude auth login"))
+    return out
+
+
+def _agy_findings(agy_models: list[NamedModel], agy_exe: str | None) -> list[DoctorFinding]:
+    """The Antigravity CLI, then every slug against the models `agy models` lists."""
+    if not agy_models:
+        return []
+    if not agy_exe:
+        return [DoctorFinding("error", "agy",
+                              f"{_unique_specs(agy_models)} need the Antigravity CLI (agy), which is not installed",
+                              "install it: https://antigravity.google/docs/getting-started?tab=cli")]
     try:
-        plan_module.auto_sequence(cfg)
+        done = subprocess.run([agy_exe, "models"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, check=False)
+        lines, code = done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
+    except OSError as exc:
+        lines, code = [str(exc)], 1
+    if code != 0:
+        last = ([line for line in lines if line.strip()] or [""])[-1]
+        return [DoctorFinding("error", "agy", f"agy models failed (exit {code}): {last}",
+                              "run  agy models  in a terminal: agy may need a login")]
+    known = {re.split(r"\s+", line.strip())[0].lower() for line in lines if line.strip()}
+    out: list[DoctorFinding] = []
+    for m in agy_models:
+        slug = re.sub(r"/.*$", "", re.sub(r"^agy:", "", m.spec, flags=re.IGNORECASE))
+        if slug.lower() not in known:
+            out.append(DoctorFinding("error", m.key, f"'{m.spec}': agy has no model '{slug}'",
+                                     "agy models   lists the ids this account has; name one of those"))
+    return out
+
+
+def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], list[NamedModel], str | None]:
+    """
+    Get-DoctorFindings without -Live: everything a sequence needs, checked for free. Also
+    returns the agy models and the agy executable, which -Live would run.
+    """
+    findings: list[DoctorFinding] = []
+    seq: list[plan_module.SequenceEntry] = []
+    try:
+        seq = plan_module.auto_sequence(cfg)
     except plan_module.SequenceError as exc:
         findings.append(DoctorFinding("error", "autoSequence", str(exc),
                                       "phasekit lint   says what is wrong with the sequence"))
+
+    claude_models: list[NamedModel] = []
+    agy_models: list[NamedModel] = []
+    for m in _named_models(cfg, seq):
+        if not MODEL_SPEC.search(m.spec):
+            findings.append(DoctorFinding(
+                "error", m.key, f"'{m.spec}' is not a model name",
+                'write a model ("sonnet"), a model and effort ("opus/xhigh") or "agy:<id>" (agy models lists the ids)'))
+            continue
+        (agy_models if plan_module.agent_backend(m.spec) == "agy" else claude_models).append(m)
+
+    findings += _claude_findings(cfg, claude_models)
+    agy_exe = plan_module.agy_executable() if agy_models else None
+    findings += _agy_findings(agy_models, agy_exe)
+
+    for g in cfg.gates:
+        given = g if isinstance(g, dict) else {}
+        cwd = given.get("cwd")
+        if not config_module.ps_truthy(g) or not config_module.ps_truthy(cwd):
+            continue
+        if not os.path.exists(os.path.join(cfg.config_dir, config_module.ps_str(cwd))):
+            findings.append(DoctorFinding("warning", f"gate '{config_module.ps_str(given.get('name'))}'",
+                                          f"runs in {config_module.ps_str(cwd)}, which does not exist",
+                                          "create it, or correct the gate's cwd in phasekit.json"))
+
     lint = plan_module.lint_plan(cfg)
     findings += [DoctorFinding("error", f.where, f.message, "phasekit lint   shows every finding; fix the plan")
                  for f in lint if f.level == "error"]
@@ -229,21 +357,205 @@ def run_doctor(args: argparse.Namespace) -> int:
     if lint_warnings:
         findings.append(DoctorFinding("warning", "the plan", f"{lint_warnings} lint warning(s)",
                                       "phasekit lint   shows them"))
+
+    status = git_module.dirty_lines(cfg, quiet=True)
+    if status.code != 0:
+        findings.append(DoctorFinding("error", "git", f"{cfg.code_dir} is not a git repository",
+                                      "git init, or point codeDir in phasekit.json at the repository"))
+    elif status.lines:
+        findings.append(DoctorFinding(
+            "warning", "git", f"the tree has {len(status.lines)} uncommitted change(s)",
+            "commit or stash them, unless they are the unfinished work of the target auto will resume"))
+    return findings, agy_models, agy_exe
+
+
+def run_doctor(args: argparse.Namespace) -> int:
+    """
+    Invoke-Doctor: what a sequence needs, checked before it starts and without spending quota.
+    Exit 1 on an error, 0 otherwise. -Live with an agy model to try needs the Antigravity run
+    of PLAN.md 3.8 and says "not ported yet"; without one it reports that there is none.
+    """
+    cfg = load_or_report(args)
+    if cfg is None:
+        return 1
+    findings, agy_models, agy_exe = doctor_findings(cfg)
+    if args.live:
+        if not agy_models or not agy_exe:
+            findings.append(DoctorFinding("info", "-Live",
+                                          "no agy: model in use, so there is no Antigravity run to try", ""))
+        else:
+            return not_ported(args)
     errors = sum(1 for f in findings if f.level == "error")
-    if not errors:
-        return not_ported(args)
     warnings = sum(1 for f in findings if f.level == "warning")
     out = [""]
     for f in findings:
-        out.append(plan_module.format_finding(f.level.upper(), f.where, f.message))
-        out.append(plan_module.format_finding("", "", f"fix: {f.fix}"))
-    out += ["", f"  {errors} error(s), {warnings} warning(s). phasekit auto would refuse to start.", ""]
+        out.append(plan_module.format_finding("OK" if f.level == "info" else f.level.upper(), f.where, f.message))
+        if f.fix:
+            out.append(plan_module.format_finding("", "", f"fix: {f.fix}"))
+    if findings:
+        out.append("")
+    if errors:
+        out += [f"  {errors} error(s), {warnings} warning(s). phasekit auto would refuse to start.", ""]
+        write_stdout("\n".join(out) + "\n")
+        return 1
+    out += [f"  Ready: {warnings} warning(s).", ""]
     write_stdout("\n".join(out) + "\n")
-    return 1
+    return 0
+
+
+def load_or_throw(args: argparse.Namespace) -> config_module.Config | None:
+    """
+    The config, or None once a config that cannot be used is reported as pwsh's uncaught
+    throw reports it: the message on stderr (the caller exits 1).
+    """
+    try:
+        return config_module.load_config(args.config)
+    except config_module.ConfigError as exc:
+        throw(str(exc))
+        return None
+
+
+def throw(message: str) -> None:
+    """A pwsh `throw` nobody catches: the message on stderr. The command then exits 1."""
+    sys.stdout.flush()
+    print(message, file=sys.stderr, flush=True)
+
+
+def run_check(args: argparse.Namespace) -> int:
+    """`check`: the merge preconditions of a phase (Test-PhaseReady), reported. Changes nothing."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    if not args.phase:
+        throw("Which phase? e.g.  phasekit check 0")
+        return 1
+    try:
+        r = git_module.phase_ready(cfg, args.phase)
+    except git_module.GitError as exc:
+        throw(str(exc))
+        return 1
+    out = [""]
+    if r.ok:
+        out.append(f"  Phase {args.phase} is ready to merge (gates not run — use 'phasekit merge').")
+    else:
+        out += [f"  BLOCKED  {p}" for p in r.problems]
+    out.append("")
+    write_stdout("\n".join(out) + "\n")
+    return 0 if r.ok else 1
+
+
+@dataclass
+class PauseState:
+    since: datetime | None
+    target: str
+    command: str
+
+
+def pause_state(cfg: config_module.Config) -> PauseState | None:
+    """Get-PauseState: None when the sequence is not paused. A marker that cannot be read still is."""
+    path = os.path.join(cfg.log_dir, "auto-paused.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            p = json.load(f)
+    except (OSError, ValueError):
+        p = None
+    if not isinstance(p, dict) or not p:
+        return PauseState(None, "", "")
+    return PauseState(parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
+                      config_module.ps_str(p.get("command")))
+
+
+def parse_datetime(value: object) -> datetime | None:
+    """
+    `[datetime]` of a date ConvertFrom-Json read: an ISO 8601 date with an offset becomes local
+    time, one without stays as written. Anything else is None.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = re.sub(r"[Zz]$", "+00:00", value.strip())
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)  # 'o' writes seven digits; Python 3.10 reads six
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when.astimezone() if when.tzinfo else when
+
+
+def run_status(args: argparse.Namespace) -> int:
+    """Invoke-Status: the repository, the account, the tree, the ledger and the last log. Exit 0."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    out = ["", f"  {cfg.config_path}", f"  Code repo : {cfg.code_dir}",
+           f"  Branch    : {git_module.current_branch(cfg)}"]
+
+    account = accounts_module.active_account()
+    how = "chosen with phasekit account" if account.chosen else "from CLAUDE_CONFIG_DIR"
+    out.append(f"  Account   : {account.name}  ({how})")
+
+    paused = pause_state(cfg)
+    if paused:
+        where = f" at {paused.target}" if paused.target else ""
+        when = f", since {paused.since.strftime('%d/%m %H:%M')}" if paused.since else ""
+        out.append(f"  Sequence  : PAUSED{where}{when} - phasekit resume carries on")
+
+    dirty = git_module.dirty_lines(cfg).lines
+    if dirty:
+        out.append("  Tree      : dirty")
+        out += [f"              {d}" for d in dirty]
+    else:
+        out.append("  Tree      : clean")
+
+    if args.phase:
+        base = git_module.first_line(git_module.base_file(cfg, args.phase))
+        if base is not None:
+            out += ["", f"  Commits on this phase (since {base[:7]}):"]
+            out += git_module.git(cfg.code_dir, "--no-pager", "log", "--oneline", f"{base}..HEAD").lines
+        pin = git_module.first_line(os.path.join(cfg.log_dir, f"phase-{git_module.safe_name(args.phase)}.session"))
+        if pin:
+            out += ["", f"  Pinned session: {pin}"]
+
+    if os.path.exists(cfg.plan):
+        ledger = [line for line in plan_module.read_lines(cfg.plan) if re.search(r"^\s*- \[( |x)\]", line, re.I)]
+        if ledger:
+            ticked = [bool(re.search(r"^\s*- \[x\]", line, re.I)) for line in ledger]
+            out += ["", f"  Ledger    : {sum(ticked)} of {len(ledger)} tasks ticked"]
+            out += ["              [{}] {}".format("x" if t else " ",
+                                                   re.sub(r"^\s*- \[( |x)\]\s*", "", line, flags=re.I))
+                    for line, t in zip(ledger, ticked, strict=True)]
+
+    last = newest_log(cfg.log_dir)
+    if last:
+        name, mtime = last
+        out += ["", f"  Last log  : {name}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
+
+    running = git_module.process_count("claude")
+    if running:
+        out.append(f"  claude    : {running} process(es) on this machine, interactive sessions included")
+    else:
+        out.append("  claude    : none running (a run waiting out a usage limit also looks like this)")
+    out += ["  How far along, and how much longer:  phasekit dashboard", ""]
+    write_stdout("\n".join(out) + "\n")
+    return 0
+
+
+def newest_log(log_dir: str) -> tuple[str, datetime] | None:
+    """The `*.log` in the log folder written last, and when: its name and its local time."""
+    try:
+        entries = [e for e in os.scandir(log_dir) if fnmatch.fnmatch(e.name.lower(), "*.log")]
+    except OSError:
+        return None
+    if not entries:
+        return None
+    newest = max(sorted(entries, key=lambda e: e.name), key=lambda e: e.stat().st_mtime)
+    return newest.name, datetime.fromtimestamp(newest.stat().st_mtime)
 
 
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
-HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor})
+HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
+                 "status": run_status, "check": run_check})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
