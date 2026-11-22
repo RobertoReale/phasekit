@@ -60,6 +60,15 @@ with -n auto). Run the full gates exactly ONCE, just before the commit. Green: c
 and do not run them again to make sure. Red: fix it, rerun only the failing file
 until it passes, then the full gates once more.
 
+CONTEXT: your conversation is compacted when it grows large, and a compaction keeps
+large files only as a path. So keep your working memory on disk, in
+.phasekit/notes/phase-<this task>.md (git-ignored): the goal, the files and functions
+you must port or change (path:line and signature), what is done, what is next.
+Create it after your first reads and update it every few reads. After a compaction or
+a resume, phasekit shows you that file: trust it and do not re-read the sources you
+already studied. Read big sources through a subagent that returns only the facts you
+need. Start writing code early, one piece at a time, each with its own tests.
+
 One commit, Conventional Commit message, no attribution to any AI. Gates green
 before it. Documentation and PLAN.md updated in the same commit when the task
 changes what they describe (a new gate goes into phasekit.json and PLAN.md §1 "The
