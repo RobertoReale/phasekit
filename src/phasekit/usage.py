@@ -1,25 +1,36 @@
 """
-What a target has used, read back from its logs: the subset of lib/PhaseKit.ps1's usage
-functions the stream renderer needs for its "so far" line (Get-LogSpend, Get-CostIncrement,
-Get-TargetSpend, Format-TokenCount, Format-SpendLine).
+What the logs say about cost and time: the usage functions of lib/PhaseKit.ps1.
 
-Ported with the streams (PLAN.md 3.9), ahead of the rest of the usage area (3.11), because the
-line under every DONE in `phasekit logs` is made of them; docs/port-notes.md says so.
+- one attempt and one target (Get-LogSpend, Get-CostIncrement, Get-TargetSpend), ported with
+  the streams (PLAN.md 3.9) for the "so far" line under every DONE in `phasekit logs`;
+- the log directory (Get-TargetLogStats), Claude's allowance readings (Get-RateLimitReadings,
+  Read-LogReadings, Get-AccountReadings), the pace (Get-RunPace, Get-Percentile), and what the
+  forecast reads (Read-LogUsage, Get-UsageHistory, New-SpendIndex, Get-SpendBefore,
+  Get-FirstRequestAfter, Get-SpendBetween), ported in 3.11;
+- the words and numbers a person reads (Format-TokenCount, Format-SpendLine, Format-Duration).
+
+pwsh's Sort-Object is .NET's introsort, which is not stable: `net_sort` is that sort, so equal
+keys come out in the order pwsh puts them in. Times that pwsh subtracts are kept as .NET ticks
+(100 ns), so a difference in minutes is the same double in both implementations.
 """
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
 import re
-from dataclasses import dataclass
-from decimal import Decimal
-from typing import Any
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+from typing import Any, TypeVar
 
 from phasekit.config import ps_truthy
 from phasekit.git import safe_name
-from phasekit.plan import read_lines
+from phasekit.lessons import _JSON_EXTRA, lower_invariant, ps_array
+from phasekit.plan import CaseInsensitiveDict, read_lines
 from phasekit.prompt import _no_duplicates, _prop
 
 NOTE_MARKER = "[phasekit]"
@@ -344,3 +355,853 @@ def format_spend_line(spend: TargetSpend) -> str:
     if spend.usd > 0:
         parts.append(f"~${round_even(spend.usd, 2):.2f} at API prices")
     return ", ".join(parts)
+
+
+def format_duration(minutes: float | None) -> str:
+    """Format-Duration: "--", "<1m", "45m", "2h 5m", "3d 4h"."""
+    if minutes is None:
+        return "--"
+    if minutes < 1:
+        return "<1m"
+    total = int(round_even(minutes))
+    if total < 60:
+        return f"{total}m"
+    hours = total // 60
+    mins = total % 60
+    if hours < 24:
+        return f"{hours}h {mins}m" if mins > 0 else f"{hours}h"
+    days = hours // 24
+    rest = hours % 24
+    return f"{days}d {rest}h" if rest > 0 else f"{days}d"
+
+
+# ---------------------------------------------------------------------------
+# Numbers as .NET writes them
+# ---------------------------------------------------------------------------
+
+def net_fixed(value: float, decimals: int, group: bool = False) -> str:
+    """
+    `value.ToString("F<n>")`, or "N<n>" with `group`, in the invariant culture: the exact value
+    of the double rounded to n places, a tie to the even digit (.NET's Dragon4, like Python's).
+    """
+    return f"{value:,.{decimals}f}" if group else f"{value:.{decimals}f}"
+
+
+def net_custom_fixed(value: float, decimals: int) -> str:
+    """
+    `value.ToString('0.00')` (or '0'), invariant: a custom format rounds the double to 15
+    significant digits first, then half away from zero, so 2.675 is "2.68" where F2 says "2.67".
+    """
+    digits = Decimal(f"{value:.14e}")
+    rounded = digits.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+    if rounded == 0:
+        rounded = abs(rounded)
+    return f"{rounded:f}"
+
+
+def net_percent0(value: float) -> str:
+    """
+    `'{0:p0}' -f $value` as en-US (and it-IT) write it: "31%". The exact value times a hundred,
+    a tie to the even digit. The invariant culture would write "31 %" (docs/port-notes.md, 3.11).
+    """
+    whole = (Decimal(value) * 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+    return f"{int(whole):,}%"
+
+
+def ps_double(value: Any) -> float:
+    """[double] $value: null is 0, a number is itself, a string is parsed; anything else throws."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        return 0.0 if text == "" else float(text)
+    if isinstance(value, list) and len(value) == 1:
+        return ps_double(value[0])
+    raise ValueError(f'Cannot convert value "{value}" to type "System.Double"')
+
+
+# ---------------------------------------------------------------------------
+# Sort-Object
+# ---------------------------------------------------------------------------
+
+T = TypeVar("T")
+_SORT_THRESHOLD = 16  # Array.IntrosortSizeThreshold
+
+
+def net_sort(items: Iterable[T], key: Callable[[T], Any] | None = None, descending: bool = False) -> list[T]:
+    """
+    `Sort-Object` by `key` (`-Descending`): .NET's introspective sort, which pwsh runs and which is
+    not stable above 16 items. This is the same sort, so equal keys end in pwsh's order. Text
+    compares as the culture does (accounts._culture_key); a null key comes first.
+    """
+    from phasekit.accounts import _culture_key  # accounts imports streams, which imports this module
+
+    pairs: list[tuple[Any, T]] = []
+    for item in items:
+        k = item if key is None else key(item)
+        pairs.append((_culture_key(k) if isinstance(k, str) else k, item))
+    sign = -1 if descending else 1
+
+    def cmp(p: tuple[Any, T], q: tuple[Any, T]) -> int:
+        a, b = p[0], q[0]
+        if a is None or b is None:
+            return sign * ((a is not None) - (b is not None))
+        return sign * int((a > b) - (a < b))
+
+    if len(pairs) > 1:
+        _intro_sort(pairs, 0, len(pairs), 2 * len(pairs).bit_length(), cmp)
+    return [item for _, item in pairs]
+
+
+def _swap_if_greater(a: list[Any], cmp: Callable[[Any, Any], int], i: int, j: int) -> None:
+    if cmp(a[i], a[j]) > 0:
+        a[i], a[j] = a[j], a[i]
+
+
+def _intro_sort(a: list[Any], lo: int, hi: int, depth: int, cmp: Callable[[Any, Any], int]) -> None:
+    """ArraySortHelper<T>.IntroSort over a[lo:hi]."""
+    size = hi - lo
+    while size > 1:
+        if size <= _SORT_THRESHOLD:
+            if size == 2:
+                _swap_if_greater(a, cmp, lo, lo + 1)
+            elif size == 3:
+                _swap_if_greater(a, cmp, lo, lo + 1)
+                _swap_if_greater(a, cmp, lo, lo + 2)
+                _swap_if_greater(a, cmp, lo + 1, lo + 2)
+            else:
+                _insertion_sort(a, lo, lo + size, cmp)
+            return
+        if depth == 0:
+            _heap_sort(a, lo, lo + size, cmp)
+            return
+        depth -= 1
+        p = _partition(a, lo, lo + size, cmp)
+        _intro_sort(a, p + 1, lo + size, depth, cmp)
+        size = p - lo
+
+
+def _partition(a: list[Any], lo: int, hi: int, cmp: Callable[[Any, Any], int]) -> int:
+    """PickPivotAndPartition: the median of three, then Hoare's partition."""
+    top = hi - 1 - lo
+    middle = top >> 1
+    _swap_if_greater(a, cmp, lo, lo + middle)
+    _swap_if_greater(a, cmp, lo, lo + top)
+    _swap_if_greater(a, cmp, lo + middle, lo + top)
+    pivot = a[lo + middle]
+    a[lo + middle], a[lo + top - 1] = a[lo + top - 1], a[lo + middle]
+    left, right = 0, top - 1
+    while left < right:
+        left += 1
+        while cmp(a[lo + left], pivot) < 0:
+            left += 1
+        right -= 1
+        while cmp(pivot, a[lo + right]) < 0:
+            right -= 1
+        if left >= right:
+            break
+        a[lo + left], a[lo + right] = a[lo + right], a[lo + left]
+    if left != top - 1:
+        a[lo + left], a[lo + top - 1] = a[lo + top - 1], a[lo + left]
+    return lo + left
+
+
+def _heap_sort(a: list[Any], lo: int, hi: int, cmp: Callable[[Any, Any], int]) -> None:
+    n = hi - lo
+    for i in range(n >> 1, 0, -1):
+        _down_heap(a, lo, i, n, cmp)
+    for i in range(n, 1, -1):
+        a[lo], a[lo + i - 1] = a[lo + i - 1], a[lo]
+        _down_heap(a, lo, 1, i - 1, cmp)
+
+
+def _down_heap(a: list[Any], lo: int, i: int, n: int, cmp: Callable[[Any, Any], int]) -> None:
+    d = a[lo + i - 1]
+    while i <= n >> 1:
+        child = 2 * i
+        if child < n and cmp(a[lo + child - 1], a[lo + child]) < 0:
+            child += 1
+        if not cmp(d, a[lo + child - 1]) < 0:
+            break
+        a[lo + i - 1] = a[lo + child - 1]
+        i = child
+    a[lo + i - 1] = d
+
+
+def _insertion_sort(a: list[Any], lo: int, hi: int, cmp: Callable[[Any, Any], int]) -> None:
+    for i in range(lo, hi - 1):
+        t = a[i + 1]
+        j = i
+        while j >= lo and cmp(t, a[j]) < 0:
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = t
+
+
+def percentile(values: Iterable[float], p: float) -> float | None:
+    """Get-Percentile: linear-interpolated, over an unsorted set; None for an empty one."""
+    s = sorted(float(v) for v in values)
+    if not s:
+        return None
+    if len(s) == 1:
+        return s[0]
+    index = (len(s) - 1) * p
+    low = math.floor(index)
+    high = math.ceil(index)
+    if low == high:
+        return s[low]
+    return s[low] + (s[high] - s[low]) * (index - low)
+
+
+# ---------------------------------------------------------------------------
+# Times: .NET ticks and unix seconds
+# ---------------------------------------------------------------------------
+
+_NET_ZERO = datetime(1, 1, 1)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+EPOCH_TICKS = 621355968000000000
+TICKS_PER_SECOND = 10_000_000
+TICKS_PER_MINUTE = 600_000_000
+TICKS_PER_DAY = 864_000_000_000
+
+
+def ticks_of(at: datetime) -> int:
+    """A wall-clock [datetime]'s .Ticks (an aware one is taken as its own wall clock)."""
+    d = at.replace(tzinfo=None) - _NET_ZERO
+    return (d.days * 86400 + d.seconds) * TICKS_PER_SECOND + d.microseconds * 10
+
+
+def from_ticks(ticks: int) -> datetime:
+    """The wall-clock [datetime] of some ticks, to the microsecond Python keeps."""
+    return _NET_ZERO + timedelta(microseconds=ticks // 10)
+
+
+def total_minutes(ticks: int) -> float:
+    """TimeSpan.TotalMinutes: the ticks as a double, divided once."""
+    return ticks / TICKS_PER_MINUTE
+
+
+def file_ticks(st: os.stat_result) -> tuple[int, int]:
+    """A file's (LastWriteTime.Ticks, LastWriteTimeUtc.Ticks)."""
+    ns = st.st_mtime_ns
+    utc = ns // 100 + EPOCH_TICKS
+    wall = ticks_of(datetime.fromtimestamp(ns // 1_000_000_000)) + (ns % 1_000_000_000) // 100
+    return wall, utc
+
+
+def unix_from_utc_ticks(ticks: int) -> float:
+    """ConvertTo-UnixSeconds of a UTC [datetime]: whole milliseconds, as a double."""
+    return ((ticks - EPOCH_TICKS) // 10_000) / 1000.0
+
+
+def to_unix(when: datetime) -> float:
+    """ConvertTo-UnixSeconds: a naive time is this machine's wall clock (ToUniversalTime)."""
+    utc = when.astimezone(timezone.utc)
+    return ((utc - EPOCH) // timedelta(milliseconds=1)) / 1000.0
+
+
+def from_unix(seconds: float) -> datetime:
+    """ConvertFrom-UnixSeconds: an aware UTC time, from [int64] (rounded, ties to even) milliseconds."""
+    return EPOCH + timedelta(milliseconds=round(seconds * 1000))
+
+
+def to_local(utc: datetime) -> datetime:
+    """`.ToLocalTime()`: this machine's wall clock, naive."""
+    return utc.astimezone().replace(tzinfo=None)
+
+
+_ISO_UTC = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d{1,2}):(\d\d)(?::(\d\d)(?:\.(\d+))?)?Z$")
+
+
+def utc_ticks(text: str) -> int:
+    """
+    `[datetime]::Parse(text, invariant, AdjustToUniversal -bor AssumeUniversal)` of the
+    "...T10:30:00.000Z" a log carries, as UTC ticks. A time that is not one throws, as there.
+    """
+    m = _ISO_UTC.match(text)
+    if not m:
+        raise ValueError(f"String '{text}' was not recognized as a valid DateTime.")
+    year, month, day, hour, minute, second, fraction = m.groups()
+    base = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
+    return ticks_of(base) + int((fraction or "0")[:7].ljust(7, "0"))
+
+
+# ---------------------------------------------------------------------------
+# The log directory
+# ---------------------------------------------------------------------------
+
+_PHASE_LOG = re.compile(r"^phase-(?P<target>.+)-(?P<stamp>\d{8}-\d{6})\.log$", re.IGNORECASE)
+
+
+def _log_files(log_dir: str, prefix: str = "") -> list[os.DirEntry[str]]:
+    """`Get-ChildItem -Path $LogDir -Filter '<prefix>*.log' -File`, in the directory's order."""
+    try:
+        with os.scandir(log_dir) as it:
+            return [e for e in it if e.name.lower().startswith(prefix) and e.name.lower().endswith(".log")
+                    and e.is_file()]
+    except OSError:
+        return []
+
+
+def _stamp_ticks(stamp: str) -> int:
+    """[datetime]::ParseExact(stamp, 'yyyyMMdd-HHmmss', $null), as ticks; a bad date throws."""
+    return ticks_of(datetime(int(stamp[0:4]), int(stamp[4:6]), int(stamp[6:8]),
+                             int(stamp[9:11]), int(stamp[11:13]), int(stamp[13:15])))
+
+
+@dataclass
+class LogStats:
+    """One target in Get-TargetLogStats. The times are local wall-clock ticks."""
+
+    target: str
+    attempts: int
+    minutes: float
+    first: int
+    last: int
+    latest: int
+    latest_log: str
+
+
+def target_log_stats(log_dir: str) -> CaseInsensitiveDict[LogStats]:
+    """
+    Get-TargetLogStats: for each target (by the sanitised name its logs carry), its attempts, when
+    it was first and last worked on, and the minutes its attempts spanned, summed.
+    """
+    stats: CaseInsensitiveDict[LogStats] = CaseInsensitiveDict()
+    if not os.path.exists(log_dir):
+        return stats
+    for f in _log_files(log_dir, "phase-"):
+        m = _PHASE_LOG.match(f.name)
+        if not m:
+            continue
+        name = m.group("target")
+        start = _stamp_ticks(m.group("stamp"))
+        wall, _ = file_ticks(f.stat())
+        end = start if wall < start else wall
+        if name not in stats:
+            stats[name] = LogStats(target=name, attempts=0, minutes=0.0, first=start, last=end, latest=start,
+                                   latest_log=f.path)
+        entry = stats[name]
+        entry.attempts += 1
+        entry.minutes += total_minutes(end - start)
+        if start < entry.first:
+            entry.first = start
+        if end > entry.last:
+            entry.last = end
+        if start > entry.latest:
+            entry.latest = start
+            entry.latest_log = f.path
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Claude's allowance readings
+# ---------------------------------------------------------------------------
+
+def _from_json(line: str) -> Any:
+    """ConvertFrom-Json (pwsh 7.6): the same key twice is the last one; keys differing in case throw."""
+    from phasekit.accounts import from_json_object  # accounts imports streams, which imports this module
+
+    return json.loads(line, object_pairs_hook=from_json_object)
+
+
+@dataclass
+class RateReading:
+    """One window of a rate_limit_event (Get-RateLimitReadings)."""
+
+    window: str
+    status: str
+    util: float | None
+    resets_at: float
+
+
+_RL_TYPE = re.compile(r'"rateLimitType":"([a-z_]+)"')
+_RL_STATUS = re.compile(r'"status":"([a-z_]+)"')
+_RL_RESETS = re.compile(r'"resetsAt":(\d+)')
+_RL_UTIL = re.compile(r'"utilization":([\d.]+)')
+
+
+def rate_limit_readings(line: str) -> list[RateReading]:
+    """
+    Get-RateLimitReadings: one reading per window a `rate_limit_event` line names - every window
+    of `unifiedWindows`, then the top-level one when it is not among them. A line that is not
+    JSON (cut short) is read with the patterns, the first of each field.
+    """
+    out: list[RateReading] = []
+    try:
+        info = _prop(_from_json(line), "rate_limit_info")
+    except ValueError:
+        info = None
+    if isinstance(info, dict):
+        named: set[str] = set()
+        unified = _prop(info, "unifiedWindows")
+        if isinstance(unified, dict):
+            for name, w in unified.items():
+                if not isinstance(w, dict) or _prop(w, "resetsAt") is None:
+                    continue
+                named.add(name.upper())
+                util = _prop(w, "utilization")
+                out.append(RateReading(name, _text(_prop(w, "status")), None if util is None else ps_double(util),
+                                       ps_double(_prop(w, "resetsAt"))))
+        kind = _text(_prop(info, "rateLimitType"))
+        if kind and kind.upper() not in named and _prop(info, "resetsAt") is not None and _text(_prop(info, "status")):
+            util = _prop(info, "utilization")
+            out.append(RateReading(kind, _text(_prop(info, "status")), None if util is None else ps_double(util),
+                                   ps_double(_prop(info, "resetsAt"))))
+        return out
+    kind_m, status_m, resets_m = _RL_TYPE.search(line), _RL_STATUS.search(line), _RL_RESETS.search(line)
+    if kind_m and status_m and resets_m:
+        util_m = _RL_UTIL.search(line)
+        out.append(RateReading(kind_m.group(1), status_m.group(1), float(util_m.group(1)) if util_m else None,
+                               float(resets_m.group(1))))
+    return out
+
+
+_ACCOUNT_NOTE = re.compile(re.escape(NOTE_MARKER) + r" account (\S+)")
+_TIMESTAMP = re.compile(r'^\{.*?"timestamp":"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
+_RATE_LIMIT_EVENT = '{"type":"rate_limit_event"'
+
+
+@dataclass
+class LogReading:
+    """One allowance reading of Read-LogReadings: under which account, and when (unix seconds)."""
+
+    account: str
+    window: str
+    pct: float
+    resets_at: float
+    t: float
+
+
+def _read_log_lines(path: str) -> list[str]:
+    """StreamReader.ReadLine over a log another process may still be writing."""
+    return read_lines(path)
+
+
+def read_log_readings(log_path: str) -> list[LogReading]:
+    """
+    Read-LogReadings: every allowance reading in one log, with the account named by the last
+    "[phasekit] account" line above it, and the latest timestamp above it (else the log's write).
+    """
+    account: str | None = None
+    last: int | None = None
+    written: float | None = None
+    out: list[LogReading] = []
+    for line in _read_log_lines(log_path):
+        if line.startswith(NOTE_MARKER):
+            m = _ACCOUNT_NOTE.search(line)
+            if m:
+                account = m.group(1)
+            continue
+        if '"timestamp":"' in line:
+            ts = _TIMESTAMP.match(line)
+            if ts:
+                t = utc_ticks(ts.group(1))
+                if last is None or t > last:
+                    last = t
+        if not account or not line.startswith(_RATE_LIMIT_EVENT):
+            continue
+        if last is not None:
+            when = unix_from_utc_ticks(last)
+        else:
+            if written is None:
+                written = unix_from_utc_ticks(file_ticks(os.stat(log_path))[1])
+            when = written
+        for r in rate_limit_readings(line):
+            if r.status.lower() == "rejected":
+                pct = 1.0
+            elif r.util is not None:
+                pct = r.util
+            else:
+                continue
+            out.append(LogReading(account, r.window, pct, r.resets_at, when))
+    return out
+
+
+@dataclass
+class AccountReading:
+    """The latest reading of one account's window (Get-AccountReadings)."""
+
+    pct: float
+    resets_at: float
+    t: float
+
+
+# Parsed logs, by path, size and write time, as pwsh's $script:ReadingsCache.
+_READINGS_CACHE: dict[str, list[LogReading]] = {}
+
+
+Readings = CaseInsensitiveDict[CaseInsensitiveDict["AccountReading"]]
+
+
+def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
+    """
+    Get-AccountReadings: for each account and each window, the latest reading of the logs written
+    in the last `days` days. A reading whose window has since reset is dropped.
+    """
+    out: Readings = CaseInsensitiveDict()
+    if not os.path.exists(log_dir):
+        return out
+    now_unix = to_unix(now)
+    since = ticks_of(now) - days * TICKS_PER_DAY
+    for f in _log_files(log_dir):
+        st = f.stat()
+        wall, _ = file_ticks(st)
+        if wall < since:
+            continue
+        key = f"{f.path}|{st.st_size}|{wall}"
+        found = _READINGS_CACHE.get(key)
+        if found is None:
+            found = read_log_readings(f.path)
+            _READINGS_CACHE[key] = found
+        for r in found:
+            if r.resets_at <= now_unix:
+                continue
+            if r.account not in out:
+                out[r.account] = CaseInsensitiveDict()
+            mine = out[r.account]
+            prev = mine.get(r.window)
+            # Within one window the share only grows; a later window replaces an earlier one.
+            if (prev is None or r.resets_at > prev.resets_at
+                    or (r.resets_at == prev.resets_at
+                        and (r.pct > prev.pct or (r.pct == prev.pct and r.t > prev.t)))):
+                mine[r.window] = AccountReading(r.pct, r.resets_at, r.t)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pace
+# ---------------------------------------------------------------------------
+
+@dataclass
+class RunPace:
+    """Get-RunPace: the median target over what is left, and the wall clock since the start."""
+
+    samples: int
+    typical_minutes: float | None
+    quick_minutes: float | None
+    observed_minutes: float | None
+    working_left: float | None
+    observed_left: float | None
+
+
+def run_pace(target_minutes: list[float], elapsed_minutes: float | None, finished: int, remaining: int) -> RunPace:
+    typical = percentile(target_minutes, 0.5)
+    quick = percentile(target_minutes, 0.25)
+    observed = None
+    if finished > 0 and elapsed_minutes is not None and elapsed_minutes > 0:
+        observed = elapsed_minutes / finished
+    return RunPace(samples=len(target_minutes), typical_minutes=typical, quick_minutes=quick,
+                   observed_minutes=observed,
+                   working_left=None if typical is None else typical * remaining,
+                   observed_left=None if observed is None else observed * remaining)
+
+
+# Price ratio against Opus, for a target that will run on another model (Get-ModelCostRatio).
+MODEL_COST_RATIO: dict[str, float] = {"opus": 1.0, "sonnet": 0.6, "haiku": 0.2}
+
+
+def model_cost_ratio(model: Any) -> float:
+    m = lower_invariant(_text(model))
+    for k, ratio in MODEL_COST_RATIO.items():
+        if k in m:
+            return ratio
+    return 1.0
+
+
+# ---------------------------------------------------------------------------
+# What the forecast reads: Read-LogUsage, Get-UsageHistory and the spend index
+# ---------------------------------------------------------------------------
+
+_INIT = '{"type":"system","subtype":"init"'
+_ASSISTANT = '{"type":"assistant"'
+_RESULT = '{"type":"result"'
+_RID = re.compile(r'"request_id":"([^"]+)"')
+_READ_TOKENS = re.compile(r'"cache_read_input_tokens":(\d+)')
+_WRITE_TOKENS = re.compile(r'"cache_creation_input_tokens":(\d+)')
+_FRESH_TOKENS = re.compile(r'"input_tokens":(\d+)')
+
+
+@dataclass
+class _Segment:
+    requests: dict[str, tuple[float, float]] = field(default_factory=dict)  # folded id -> (t, w)
+    usd: float | None = None
+
+
+def read_log_usage(log_path: str) -> dict[str, Any]:
+    """
+    Read-LogUsage: one log reduced to what the forecast needs, in the shape usage-cache.json
+    keeps: the requests as (t, usd, w), the allowance events, the minutes of real activity (gaps
+    under a quarter of an hour), the measured cost, and the weight of a session still open.
+    """
+    segments: list[_Segment] = []
+    current: _Segment | None = None
+    limits: list[dict[str, Any]] = []
+    prev: int | None = None
+    last: int | None = None
+    active = 0.0
+    proc_usd = [0.0]
+    for line in _read_log_lines(log_path):
+        ts = _TIMESTAMP.match(line)
+        if ts:
+            t = utc_ticks(ts.group(1))
+            if prev is not None:
+                gap = total_minutes(t - prev)
+                if 0 < gap < 15:
+                    active += gap
+            if prev is None or t > prev:
+                prev = t
+            last = t
+
+        if line.startswith(_INIT):
+            current = _Segment()
+            segments.append(current)
+            continue
+
+        if line.startswith(_ASSISTANT) and '"request_id"' in line:
+            if current is None:
+                current = _Segment()
+                segments.append(current)
+            rid = _RID.search(line)
+            if not rid or last is None:
+                continue
+            read, write, fresh = _READ_TOKENS.search(line), _WRITE_TOKENS.search(line), _FRESH_TOKENS.search(line)
+            weight = 0.0
+            if read:
+                weight += float(read.group(1)) * 0.1
+            if write:
+                weight += float(write.group(1)) * 1.25
+            if fresh:
+                weight += float(fresh.group(1))
+            # Streamed messages repeat a request; the first sighting dates it.
+            folded = rid.group(1).upper()
+            if folded not in current.requests:
+                current.requests[folded] = (unix_from_utc_ticks(last), weight)
+            continue
+
+        if line.startswith(_RATE_LIMIT_EVENT):
+            found = rate_limit_readings(line)
+            if not found:
+                continue
+            when = (unix_from_utc_ticks(last) if last is not None
+                    else unix_from_utc_ticks(file_ticks(os.stat(log_path))[1]))
+            for r in found:
+                limits.append({"t": when, "type": r.window, "status": r.status, "resetsAt": r.resets_at,
+                               "util": r.util})
+            continue
+
+        if line.startswith(NOTE_MARKER):
+            proc_usd[0] = 0.0
+            continue
+
+        if line.startswith(_RESULT) or ('"type":"result"' in line and '"total_cost_usd"' in line):
+            cost = _COST.search(line)
+            if cost and current is not None:
+                # A running total within one process: see cost_increment.
+                current.usd = cost_increment(float(cost.group(1)), proc_usd)
+                current = None
+
+    # Price the finished sessions; leave the open one for the caller.
+    requests: list[dict[str, Any]] = []
+    usd = 0.0
+    priced = True
+    open_weight = 0.0
+    for seg in segments:
+        reqs = list(seg.requests.values())
+        total = _measure_sum(w for _, w in reqs)
+        if seg.usd is None:
+            priced = False
+            for at, w in reqs:
+                requests.append({"t": at, "usd": None, "w": w})
+                open_weight += w
+            continue
+        usd += seg.usd
+        for at, w in reqs:
+            share = seg.usd * w / total if total is not None and total > 0 else seg.usd / max(1, len(reqs))
+            requests.append({"t": at, "usd": share, "w": w})
+    priced_weight = _measure_sum(r["w"] for r in requests if r["usd"] is not None)
+    return {"requests": requests, "limits": limits, "active": active, "usd": usd, "priced": priced,
+            "openWeight": open_weight, "pricedWeight": 0.0 if priced_weight is None else priced_weight}
+
+
+def _measure_sum(values: Iterable[float]) -> float | None:
+    """(... | Measure-Object -Sum).Sum: the doubles added in order; nothing in is no sum."""
+    total: float | None = None
+    for v in values:
+        total = (0.0 if total is None else total) + v
+    return total
+
+
+@dataclass
+class TargetUsage:
+    """One target in the spend index: its cost, its active minutes, its first and last request."""
+
+    target: str
+    usd: float = 0.0
+    active: float = 0.0
+    last_t: float = 0.0
+    first_t: float = 0.0
+
+
+@dataclass
+class SpendIndex:
+    """New-SpendIndex: the requests by time with a running total, the allowance events, the targets."""
+
+    times: list[float]
+    cum: list[float]
+    limits: list[Any]
+    targets: CaseInsensitiveDict[TargetUsage]
+    usd_per_weight: float = 0.0
+
+
+def new_spend_index(requests: list[dict[str, float]], limits: list[Any],
+                    targets: CaseInsensitiveDict[TargetUsage] | None = None, usd_per_weight: float = 0.0) -> SpendIndex:
+    ordered = net_sort(requests, key=lambda r: _prop(r, "t"))
+    times: list[float] = []
+    cum: list[float] = []
+    run = 0.0
+    for r in ordered:
+        run += ps_double(_prop(r, "usd"))
+        times.append(ps_double(_prop(r, "t")))
+        cum.append(run)
+    return SpendIndex(times=times, cum=cum, limits=net_sort(limits, key=lambda e: _prop(e, "t")),
+                      targets=CaseInsensitiveDict() if targets is None else targets, usd_per_weight=usd_per_weight)
+
+
+def spend_before(history: SpendIndex, at: float) -> float:
+    """Get-SpendBefore: the total spent at or before `at`."""
+    i = bisect.bisect_right(history.times, at) - 1
+    return 0.0 if i < 0 else history.cum[i]
+
+
+def first_request_after(history: SpendIndex, after: float) -> float | None:
+    """Get-FirstRequestAfter: the time of the first request strictly after `after`."""
+    i = bisect.bisect_right(history.times, after)
+    return None if i >= len(history.times) else history.times[i]
+
+
+def spend_between(history: SpendIndex, start: float, end: float) -> float:
+    """Get-SpendBetween."""
+    if end < start:
+        return 0.0
+    return spend_before(history, end) - spend_before(history, start - 0.0005)
+
+
+CACHE_NAME = "usage-cache.json"
+
+
+def _read_usage_cache(path: str) -> CaseInsensitiveDict[Any]:
+    """The cache file's entries by log name; a file that cannot be read is an empty cache."""
+    cache: CaseInsensitiveDict[Any] = CaseInsensitiveDict()
+    if not os.path.exists(path):
+        return cache
+    try:
+        with open(path, "rb") as handle:
+            raw = _from_json(handle.read().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return cache
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            cache[name] = value
+    return cache
+
+
+def _json_text(text: str) -> str:
+    out = json.dumps(text, ensure_ascii=False)
+    for char, escape in _JSON_EXTRA.items():
+        out = out.replace(char, escape)
+    return out
+
+
+def json_compact(value: Any) -> str:
+    """ConvertTo-Json -Compress of plain data: Newtonsoft's escapes and its doubles."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return json_double(value)
+    if isinstance(value, str):
+        return _json_text(value)
+    if isinstance(value, list):
+        return "[" + ",".join(json_compact(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(_json_text(str(k)) + ":" + json_compact(v) for k, v in value.items()) + "}"
+    return _json_text(str(value))
+
+
+def usage_history(log_dir: str) -> SpendIndex:
+    """
+    Get-UsageHistory: every phase log of the directory, read once and kept in usage-cache.json
+    by name, size and write time, so only the log being written is read again.
+    """
+    cache_path = os.path.join(log_dir, CACHE_NAME)
+    cache = _read_usage_cache(cache_path)
+    files: CaseInsensitiveDict[tuple[str, Any]] = CaseInsensitiveDict()  # name -> (target, usage)
+    dirty = False
+    for f in net_sort(_log_files(log_dir, "phase-"), key=lambda e: e.name):
+        m = _PHASE_LOG.match(f.name)
+        if not m:
+            continue
+        st = f.stat()
+        # v2: a result's cost is the growth of its process's running total. v3: every window of
+        # a rate_limit_event's unifiedWindows is read.
+        key = f"v3|{f.name}|{st.st_size}|{file_ticks(st)[1]}"
+        entry = cache.get(f.name)
+        cached_key = _prop(entry, "key") if isinstance(entry, dict) else None
+        if isinstance(cached_key, str) and cached_key.upper() == key.upper():
+            usage = _prop(entry, "usage")
+        else:
+            usage = read_log_usage(f.path)
+            cache[f.name] = {"key": key, "usage": usage}
+            dirty = True
+        files[f.name] = (m.group("target"), usage)
+
+    if dirty:
+        try:
+            keep = {name: cache[name] for name in files}
+            with open(cache_path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(json_compact(keep) + os.linesep)
+        except Exception:  # pwsh: catch { }
+            pass
+
+    # One USD per weight unit, from the finished sessions, prices the open one.
+    priced_usd = 0.0
+    priced_w = 0.0
+    for name in files:
+        u = files[name][1]
+        priced_usd += ps_double(_prop(u, "usd"))
+        priced_w += ps_double(_prop(u, "pricedWeight"))
+    usd_per_weight = priced_usd / priced_w if priced_w > 0 else 0.0
+
+    requests: list[dict[str, float]] = []
+    limits: list[Any] = []
+    targets: CaseInsensitiveDict[TargetUsage] = CaseInsensitiveDict()
+    for name in files:
+        target, u = files[name]
+        cost = ps_double(_prop(u, "usd")) + ps_double(_prop(u, "openWeight")) * usd_per_weight
+        reqs = ps_array(_prop(u, "requests"))
+        for r in reqs:
+            usd = _prop(r, "usd")
+            price = ps_double(usd) if usd is not None else ps_double(_prop(r, "w")) * usd_per_weight
+            requests.append({"t": ps_double(_prop(r, "t")), "usd": price})
+        limits.extend(ps_array(_prop(u, "limits")))  # @($null) is one null, as in pwsh
+        if target not in targets:
+            targets[target] = TargetUsage(target=target)
+        tu = targets[target]
+        tu.usd += cost
+        tu.active += ps_double(_prop(u, "active"))
+        stamps = [ps_double(_prop(r, "t")) for r in reqs]
+        if stamps:
+            latest, earliest = max(stamps), min(stamps)
+            if latest > tu.last_t:
+                tu.last_t = latest
+            if tu.first_t == 0 or earliest < tu.first_t:
+                tu.first_t = earliest
+    return new_spend_index(requests, limits, targets, usd_per_weight)
