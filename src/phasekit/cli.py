@@ -16,6 +16,7 @@ each port task of PLAN.md Phase 3 replaces its entries in HANDLERS.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import json
 import os
@@ -25,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -32,6 +34,7 @@ from typing import Literal
 
 from phasekit import accounts as accounts_module
 from phasekit import config as config_module
+from phasekit import forecast as forecast_module
 from phasekit import gates as gates_module
 from phasekit import git as git_module
 from phasekit import lessons as lessons_module
@@ -39,6 +42,7 @@ from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
 from phasekit import streams as streams_module
+from phasekit import usage as usage_module
 from phasekit.helptext import HELP_TEXT
 from phasekit.limits import set_machine_awake
 
@@ -785,11 +789,337 @@ def newest_log(log_dir: str) -> tuple[str, datetime] | None:
     return newest.name, datetime.fromtimestamp(newest.stat().st_mtime)
 
 
+# ---------------------------------------------------------------------------
+# spend, forecast, dashboard
+# ---------------------------------------------------------------------------
+
+# How often `dashboard -Watch` draws the screen again ($script:DashboardRefresh), in seconds.
+DASHBOARD_REFRESH = 20
+
+
+def progress_bar(done: int, total: int, width: int) -> str:
+    """Get-ProgressBar: `width` cells, the done share of them full."""
+    if total <= 0:
+        return ""
+    filled = min(int(usage_module.round_even(width * done / total)), width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def limit_text(text: str | None, width: int) -> str:
+    """Limit-Text: the text, cut to `width` with an ellipsis."""
+    if not text:
+        return ""
+    if len(text) <= width:
+        return text
+    return text[:max(1, width - 1)] + "…"
+
+
+def _sequence_or_logs(cfg: config_module.Config, targets: str | None,
+                      stats: plan_module.CaseInsensitiveDict[usage_module.LogStats]) -> list[str]:
+    """Show-Spend's targets: the sequence, else whatever the log folder holds, by first attempt."""
+    try:
+        sequence = [e.target for e in models_module.auto_sequence(cfg, targets)]
+    except Exception:  # pwsh: try { ... } catch { }
+        sequence = []
+    if not sequence:
+        sequence = usage_module.net_sort(list(stats), key=lambda k: stats[k].first)
+    return sequence
+
+
+def show_spend(cfg: config_module.Config, targets: str | None) -> list[str]:
+    """Show-Spend: what each target has cost, every attempt of it, read back out of the logs."""
+    stats = usage_module.target_log_stats(cfg.log_dir)
+    out = ["", f"  phasekit  {os.path.basename(cfg.code_dir.rstrip(chr(92) + '/'))} - what the sequence has spent", "",
+           "  target   attempts  requests   peak ctx    weighted   API price"]
+    total = 0
+    total_usd = 0.0
+    rows = 0
+    for target in _sequence_or_logs(cfg, targets, stats):
+        name = git_module.safe_name(target)
+        if name not in stats:
+            continue
+        # Every attempt, not just the last: a target restarted three times was paid for three times.
+        requests = peak = weighted = 0
+        usd = 0.0
+        pattern = f"phase-{name}-*.log".lower()
+        try:
+            files = [e for e in os.scandir(cfg.log_dir) if e.is_file() and fnmatch.fnmatchcase(e.name.lower(), pattern)]
+        except OSError:
+            files = []
+        for f in files:
+            one = usage_module.log_spend(f.path)
+            requests += one.requests
+            weighted += one.weighted
+            usd += one.usd
+            peak = max(peak, one.peak)
+        if requests == 0:
+            continue
+        total += weighted
+        total_usd += usd
+        rows += 1
+        cells = (target, str(stats[name].attempts), str(requests),
+                 usage_module.net_double(usage_module.round_even(peak / 1000)) + "k",
+                 usage_module.net_fixed(weighted / 1e6, 1, group=True) + "M",
+                 "$" + usage_module.net_custom_fixed(usd, 2) if usd > 0 else "-")
+        out.append("  {:<8} {:>8} {:>9} {:>10} {:>11} {:>11}".format(*cells))
+    average = total / rows / 1e6 if rows else 0.0
+    in_total = usage_module.net_fixed(total / 1e6, 1, group=True)
+    each = usage_module.net_fixed(average, 1, group=True)
+    out += ["", f"  {rows} targets measured, {in_total}M in total, {each}M each on average"]
+    if total_usd > 0:
+        out += [f"  ~${usage_module.net_custom_fixed(total_usd, 0)} at API prices in total. On a subscription "
+                "nothing is billed by the token: this",
+                "  is what the same work would cost on the API, the one figure that prices every model alike."]
+    out += ["",
+            "  weighted: one unit is a full-price input token. A cached read counts a tenth,",
+            "  writing the cache a quarter more, output five. Only the ratios are real -",
+            "  the number is for putting two targets next to each other.",
+            "",
+            f"  context compacts at {config_module.ps_str(cfg.auto_compact)}; a target that peaks far above it",
+            "  was run before that ceiling existed.",
+            ""]
+    return out
+
+
+def run_spend(args: argparse.Namespace) -> int:
+    """Invoke-Spend: `phasekit spend`. Reads every log in full, so it is not part of the dashboard."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    write_stdout("\n".join(show_spend(cfg, args.targets)) + "\n")
+    return 0
+
+
+def _frame_or_throw(cfg: config_module.Config, targets: str | None) -> forecast_module.Frame | None:
+    """Get-DashboardFrame; what it throws is pwsh's uncaught throw (the caller exits 1)."""
+    try:
+        return forecast_module.dashboard_frame(cfg, targets)
+    except (models_module.SequenceError, git_module.GitError, OSError, ValueError) as exc:
+        throw(str(exc))
+        return None
+
+
+def run_forecast(args: argparse.Namespace) -> int:
+    """Invoke-Forecast: when the sequence ends, usage limits included; -Json for another tool."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    frame = _frame_or_throw(cfg, args.targets)
+    if frame is None:
+        return 1
+    if args.json:
+        summary = forecast_module.forecast_summary(frame.forecast)
+        summary["remaining"] = frame.remaining
+        summary["total"] = frame.total
+        # [Console]::Out.WriteLine of ConvertTo-Json: the platform's line breaks, inside and after.
+        write_stdout(forecast_module.json_pretty(summary).replace("\n", os.linesep) + os.linesep)
+        return 0
+
+    out = [""]
+    if frame.remaining == 0:
+        out += ["  Nothing left: every target in the sequence has landed.", ""]
+    else:
+        lines = forecast_module.format_forecast_lines(frame.forecast)
+        if not lines:
+            out += ["  No estimate yet: no finished target has a priced log to measure.", ""]
+        else:
+            f = frame.forecast
+            assert f is not None and f.typical is not None
+            out.append(f"  left      {frame.remaining} of {frame.total} targets")
+            out += [line.text for line in lines]
+            work = usage_module.format_duration(f.typical.work_minutes)
+            out += [f"            from the last {f.samples} targets; {work} of work at the typical pace, "
+                    f"{f.typical.waits} waits for a reset",
+                    "            assumes the machine stays on and no stop waits for a person",
+                    ""]
+    write_stdout("\n".join(out) + "\n")
+    return 0
+
+
+class _NullMethodCall(Exception):
+    """pwsh's "You cannot call a method on a null-valued expression.", mid-screen."""
+
+
+def _wall(ticks: int | None) -> str:
+    """`.ToString('dd/MM HH:mm')` of a time kept as ticks."""
+    if ticks is None:
+        raise _NullMethodCall("You cannot call a method on a null-valued expression.")
+    return forecast_module.invariant(usage_module.from_ticks(ticks), "dd/MM HH:mm")
+
+
+def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
+    """
+    Show-Dashboard: one screen, on purpose - how far, what now, how much longer. The lines go
+    into `out`, so a failure half-way still leaves what was drawn before it.
+    """
+    pct = int(usage_module.round_even(100 * frame.done_count / frame.total)) if frame.total > 0 else 0
+    now_ticks = usage_module.ticks_of(frame.now)
+    stamp = forecast_module.invariant(frame.now, "dd/MM HH:mm")
+    out += ["", f"  phasekit  {frame.name}" + f"{stamp:>{max(1, 62 - len(frame.name))}}", "",
+            "  " + progress_bar(frame.done_count, frame.total, 50) + f"   {frame.done_count} / {frame.total}   {pct}%",
+            ""]
+
+    def on_line(r: forecast_module.Row) -> str:
+        kilo = usage_module.net_double(usage_module.round_even(r.context / 1000))
+        spent = f"   context {kilo}k" if r.context > 0 else ""
+        return f"            on {models_module.format_model_label(r.model, r.effort, ' / effort ')}{spent}"
+
+    running = [r for r in frame.rows if r.state == "running"]
+    merging = [r for r in frame.rows if r.state == "merging"]
+    stalled = [r for r in frame.rows if r.state == "stalled"]
+    if merging and not running:
+        # Committed, gates running, no log growing: not a stall.
+        for r in merging:
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, merging")
+            out.append(on_line(r))
+    elif running:
+        for r in running:
+            assert r.latest is not None
+            since = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.latest))
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}running {since}")
+            out.append(on_line(r))
+    elif stalled:
+        for r in stalled:
+            assert r.last is not None
+            quiet = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.last))
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}quiet for {quiet}")
+            out.append(on_line(r))
+    elif frame.remaining > 0:
+        out.append("  now       nothing running")
+    if frame.spend and frame.spend.requests > 0:
+        out.append("  so far    " + usage_module.format_spend_line(frame.spend))
+
+    # Everything above outlives the process that wrote it: this line tells a killed run apart.
+    rn = frame.runner
+    if rn and not rn.alive:
+        if rn.here:
+            out += [f"  runner    no process — the runner was killed on {rn.target}, it did not stop",
+                    "            nothing else records this: restart with  phasekit auto -Push -Detach"]
+        else:
+            out.append(f"  runner    marked as running on {rn.machine}, which is not this machine")
+    elif rn and rn.alive:
+        if rn.started is None:
+            raise _NullMethodCall("You cannot call a method on a null-valued expression.")
+        out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, 'dd/MM HH:mm')}")
+    elif frame.live:
+        out.append("  runner    unmarked — something is running that did not leave a mark")
+    elif frame.remaining > 0 and not frame.finished:
+        out.append("  runner    none — no sequence is walking these targets")
+
+    queued = [r.target for r in frame.rows if r.state == "queued"][:3]
+    if queued:
+        out.append("  next      " + "  ".join(queued))
+
+    # A target that overrides the model or the effort is named.
+    off = [r for r in frame.rows if r.custom and r.state != "done"]
+    model = f"  model     {models_module.format_model_label(frame.model, frame.effort, ' / effort ')}"
+    if off:
+        named = [f"{r.target} {models_module.format_model_label(r.model, r.effort)}" for r in off[:4]]
+        more = f", +{len(off) - 4}" if len(off) > 4 else ""
+        model += "   except " + ", ".join(named) + more
+    out.append(model)
+
+    p = frame.pace
+    if p.samples > 0:
+        typical = usage_module.format_duration(p.typical_minutes)
+        quick = usage_module.format_duration(p.quick_minutes)
+        out += ["", f"  pace      typical target {typical}   quickest quarter {quick}   ({p.samples} measured)"]
+        if p.observed_minutes is not None:
+            out.append(f"            {usage_module.format_duration(p.observed_minutes)} per target as it has actually "
+                       "gone, waits included")
+        out.append("")
+        if frame.remaining == 0:
+            out.append("  left      nothing — every target in the sequence has landed")
+        else:
+            word = "target" if frame.remaining == 1 else "targets"
+            left = f"  left      {frame.remaining} {word}   ~{usage_module.format_duration(p.working_left)} of work"
+            if p.observed_left is not None:
+                left += f"   ~{usage_module.format_duration(p.observed_left)} at the observed pace"
+            out.append(left)
+
+    out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast)]
+    # `if ($Frame.readings)`: a hashtable is true even when empty.
+    out += [line.text for line in forecast_module.format_account_lines(frame.readings, active=frame.account,
+                                                                       now=frame.now)]
+
+    if frame.started is not None:
+        out.append(f"  since     {_wall(frame.started)}   ({usage_module.format_duration(frame.elapsed)} elapsed)")
+
+    # Per phase, so a long sequence reads as a shape rather than a number.
+    out.append("")
+    line = "  "
+    for ph in frame.phases:
+        cell = f"{ph.phase} {progress_bar(ph.done, ph.total, ph.total)} {ph.done}/{ph.total}   "
+        if len(line) + len(cell) > 78:
+            out.append(line.rstrip())
+            line = "  "
+        line += cell
+    if line.strip():
+        out.append(line.rstrip())
+
+    out += ["", "            what each phase and target is:  phasekit steps"]
+    if frame.finished:
+        out += ["", "  FINISHED  the sequence walked every target it was given."]
+
+    if frame.stop:
+        out.append("")
+        why = [t for t in frame.stop.text if re.match(r"^Why:", t, re.IGNORECASE)][:1]
+        text = why[0] if why else "see auto-stopped.txt"
+        if frame.stop.stale:
+            out += [f"  note      a stop marker from {_wall(frame.stop.when)} is still lying around, but work has ",
+                    "            happened since — the next sequence clears it."]
+        else:
+            out += [f"  STOPPED   {_wall(frame.stop.when)}  {limit_text(text, 60)}",
+                    f"            full reason: {gates_module.join_path(frame.log_dir, 'auto-stopped.txt')}"]
+    out.append("")
+
+
+def run_dashboard(args: argparse.Namespace) -> int:
+    """
+    Invoke-Dashboard: how far the sequence has got, what it is doing now, roughly how much is
+    left; with -Watch, drawn again every DASHBOARD_REFRESH seconds, the config re-read each time.
+    """
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    # Pin the resolved path: a watch that re-read by name could find a different config.
+    config_path = cfg.config_path
+    while True:
+        if args.watch:
+            # A half-written config is normal mid-save: keep the last good one.
+            with contextlib.suppress(config_module.ConfigError):
+                cfg = config_module.load_config(config_path)
+        frame = _frame_or_throw(cfg, args.targets)
+        if frame is None:
+            return 1
+        if args.watch:
+            # Clearing needs a real console; redirected, the watch scrolls instead.
+            write_stdout("\x1b[2J\x1b[H" if sys.stdout.isatty() else "\n")
+        out: list[str] = []
+        try:
+            show_dashboard(frame, out)
+        except _NullMethodCall as exc:
+            write_stdout("".join(f"{line}\n" for line in out))
+            throw(str(exc))
+            return 1
+        write_stdout("\n".join(out) + "\n")
+        if not args.watch:
+            break
+        write_stdout(f"  refreshing every {DASHBOARD_REFRESH}s — Ctrl+C to stop watching, which stops "
+                     "nothing else.\n")
+        try:
+            time.sleep(DASHBOARD_REFRESH)
+        except KeyboardInterrupt:
+            return 0
+    return 0
+
+
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
-                 "finish": run_agent, "logs": run_logs, "account": run_account})
+                 "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
+                 "forecast": run_forecast, "dashboard": run_dashboard})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

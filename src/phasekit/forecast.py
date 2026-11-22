@@ -1,0 +1,716 @@
+"""
+When the sequence ends, allowance included, and what one screen of `phasekit dashboard` shows:
+the port of Get-AllowanceModel, Invoke-ForecastWalk, Get-CompletionForecast,
+ConvertTo-ForecastSummary, Format-ForecastLines, Format-AccountLines and Get-DashboardFrame
+(lib/PhaseKit.ps1).
+
+The forecast walks the remaining work through the five-hour and the weekly allowance windows,
+as the logs have measured them (usage.usage_history). Everything it reads comes from the logs,
+the plan and the repository; the dashboard keeps no state of its own.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from phasekit import accounts as accounts_module
+from phasekit.auto import RunnerState, runner_state
+from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.git import repo_snapshot, safe_name, target_done
+from phasekit.lessons import ieq
+from phasekit.models import auto_sequence, resolve_target_model
+from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
+from phasekit.prompt import _prop
+from phasekit.streams import now as phasekit_now
+from phasekit.usage import (
+    AccountReading,
+    LogStats,
+    RunPace,
+    SpendIndex,
+    TargetSpend,
+    account_readings,
+    file_ticks,
+    first_request_after,
+    from_unix,
+    json_compact,
+    json_double,
+    log_spend,
+    model_cost_ratio,
+    net_double,
+    net_percent0,
+    net_sort,
+    percentile,
+    ps_double,
+    round_even,
+    run_pace,
+    spend_between,
+    target_log_stats,
+    target_spend,
+    ticks_of,
+    to_local,
+    to_unix,
+    total_minutes,
+    usage_history,
+)
+
+# The two windows of a subscription, and their length in hours ($script:AllowanceWindowHours).
+ALLOWANCE_WINDOW_HOURS: dict[str, int] = {"five_hour": 5, "seven_day": 168}
+
+# The smallest share a window's size is measured from: Claude rounds a share to two decimals.
+ALLOWANCE_READING_FLOOR = 0.05
+
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def invariant(at: datetime, fmt: str) -> str:
+    """`.ToString(fmt, [cultureinfo]::InvariantCulture)` for the formats used here."""
+    out = fmt.replace("ddd", "\x00").replace("yyyy", f"{at.year:04d}").replace("dd", f"{at.day:02d}")
+    out = out.replace("MM", f"{at.month:02d}").replace("HH", f"{at.hour:02d}").replace("mm", f"{at.minute:02d}")
+    out = out.replace("ss", f"{at.second:02d}")
+    return out.replace("\x00", DAY_NAMES[at.weekday()])
+
+
+# ---------------------------------------------------------------------------
+# The allowance
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Window:
+    """One window of Get-AllowanceModel: its size in USD, how full it is now, when it resets."""
+
+    type: str
+    hours: int
+    size: float | None
+    readings: int
+    used: float
+    reading: float | None
+    resets_at: float | None
+
+
+def _reading_of(event: Any) -> float | None:
+    if ieq(_prop(event, "status"), "rejected"):
+        return 1.0
+    util = _prop(event, "util")
+    return None if util is None else ps_double(util)
+
+
+def allowance_model(history: SpendIndex, now: float) -> dict[str, Window]:
+    """
+    Get-AllowanceModel: each window's size, measured from the last reading of each of its
+    windows (the weekly size from the most recent week, the five-hour one as the median of the
+    last ten), and how full the current window is.
+    """
+    model: dict[str, Window] = {}
+    for kind, hours in ALLOWANCE_WINDOW_HOURS.items():
+        length = hours * 3600.0
+        events = net_sort([e for e in history.limits if ieq(_prop(e, "type"), kind)], key=lambda e: _prop(e, "t"))
+
+        # Group-Object resetsAt, in the order the groups first appear, then by the number.
+        groups: dict[float, list[Any]] = {}
+        for e in events:
+            groups.setdefault(ps_double(_prop(e, "resetsAt")), []).append(e)
+        sizes: list[float] = []
+        for resets in net_sort(list(groups), key=lambda k: float(net_double(k))):
+            usable = [e for e in groups[resets]
+                      if (u := _reading_of(e)) is not None and u >= ALLOWANCE_READING_FLOOR]
+            last = net_sort(usable, key=lambda e: _prop(e, "t"))[-1:]
+            if not last:
+                continue
+            u = _reading_of(last[0])
+            assert u is not None
+            spent = spend_between(history, float(net_double(resets)) - length, ps_double(_prop(last[0], "t")))
+            if spent > 0:
+                sizes.append(spent / u)
+        size: float | None
+        if not sizes:
+            size = None
+        elif kind == "seven_day":
+            size = sizes[-1]
+        else:
+            size = percentile(sizes[-10:], 0.5)
+
+        end: float | None = None
+        if events:
+            end = ps_double(_prop(events[-1], "resetsAt"))
+            if kind == "seven_day":
+                while end <= now:
+                    end += length
+            elif end <= now:
+                # The window the logs last named has closed. If work went on after it, the first
+                # request after the close opened the current one.
+                opened = first_request_after(history, end)
+                end = opened + length if opened is not None and opened + length > now else None
+
+        used = 0.0
+        measured: float | None = None
+        if end is not None:
+            reading = [e for e in events if _prop(e, "resetsAt") == end and _reading_of(e) is not None][-1:]
+            if reading:
+                measured = _reading_of(reading[0])
+            if size is not None and size > 0:
+                start = end - length
+                base = 0.0
+                # The reading already holds the request it came with: only what was spent after it.
+                if reading:
+                    base = measured if measured is not None else 0.0
+                    start = ps_double(_prop(reading[0], "t")) + 0.001
+                used = base + spend_between(history, start, now) / size
+            elif measured is not None:
+                used = measured
+
+        model[kind] = Window(type=kind, hours=hours, size=size, readings=len(sizes), used=min(1.0, used),
+                             reading=measured, resets_at=end)
+    return model
+
+
+@dataclass
+class _WalkWindow:
+    length: float
+    size: float | None
+    used: float
+    end: float | None
+    fixed: bool
+
+
+@dataclass
+class Walk:
+    finish: float
+    waits: int
+
+
+@dataclass
+class WalkAllowance:
+    """What a walk starts from in one window: a Window, or a fresh one (-Elsewhere 'account')."""
+
+    size: float | None
+    used: float
+    resets_at: float | None
+
+
+def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], now: float,
+                  overhead_minutes: float = 8) -> Walk:
+    """
+    Invoke-ForecastWalk: the work, (minutes, usd) pieces, walked through the windows minute by
+    minute of work. A full window stops the clock until its reset; one of unknown size never does.
+    """
+    t = now
+    wins: list[_WalkWindow] = []
+    for kind, hours in ALLOWANCE_WINDOW_HOURS.items():
+        a = allowance.get(kind)
+        size: float | None = None
+        used = 0.0
+        if a is not None and a.size is not None and a.size != 0:  # `$a -and $a.size`
+            size = float(a.size)
+            used = float(a.used) * size
+        wins.append(_WalkWindow(length=hours * 3600.0, size=size, used=used,
+                                end=a.resets_at if a is not None else None, fixed=kind == "seven_day"))
+    waits = 0
+    for minutes, usd in work:
+        left = minutes * 60.0
+        if left <= 0:
+            continue
+        rate = usd / left
+        guard = 0
+        while left > 0.5 and guard < 100000:
+            guard += 1
+            # Windows that ended give their room back.
+            for w in wins:
+                if w.end is not None and t >= w.end:
+                    w.used = 0.0
+                    if w.fixed:
+                        while t >= w.end:
+                            w.end += w.length
+                    else:
+                        w.end = None
+                if w.end is None and not w.fixed:
+                    w.end = t + w.length
+
+            step = left
+            blocked: _WalkWindow | None = None
+            for w in wins:
+                if w.end is not None:
+                    step = min(step, w.end - t)
+                if w.size is None or rate <= 0:
+                    continue
+                room = w.size - w.used
+                if room <= 1e-9:
+                    if blocked is None or _gt(w.end, blocked.end):
+                        blocked = w
+                    continue
+                step = min(step, room / rate)
+
+            if blocked is not None:
+                assert blocked.end is not None
+                t = blocked.end
+                waits += 1
+                continue
+
+            step = max(step, 1.0)
+            t += step
+            left -= step
+            for w in wins:
+                w.used += step * rate
+        t += overhead_minutes * 60.0
+    return Walk(finish=t, waits=waits)
+
+
+def _gt(a: float | None, b: float | None) -> bool:
+    """`$a -gt $b` with a null on either side: null is never greater, anything is greater than null."""
+    if a is None:
+        return False
+    return True if b is None else a > b
+
+
+# ---------------------------------------------------------------------------
+# The forecast
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Finish:
+    finish: datetime  # UTC, aware
+    waits: int
+    work_minutes: float
+
+
+@dataclass
+class Forecast:
+    """Get-CompletionForecast: three walks, the quickest quarter, the typical and the slowest."""
+
+    now: datetime
+    samples: int
+    overhead_minutes: float
+    elsewhere: str
+    allowance: dict[str, Window]
+    quick: Finish | None = None
+    typical: Finish | None = None
+    slow: Finish | None = None
+
+
+@dataclass
+class _Sample:
+    minutes: float
+    usd_opus: float
+    last_t: float
+
+
+def completion_forecast(rows: list[Row], history: SpendIndex, recent: int = 12, at: datetime | None = None,
+                        elsewhere: str = "none") -> Forecast:
+    """
+    Get-CompletionForecast: when the sequence ends, from the last `recent` finished targets. A
+    target on another model is priced by the model ratio; one already running owes what is left
+    of a typical one, never less than a tenth. `elsewhere` says where the work goes when the
+    measured allowance is full: 'none' (it waits), 'account' (a free account, an empty
+    allowance), 'fallback' (limitFallback: nothing waits).
+    """
+    moment = at if at is not None else phasekit_now()
+    now = to_unix(moment)
+
+    samples: list[_Sample] = []
+    for row in rows:
+        if not ieq(row.state, "done"):
+            continue
+        name = safe_name(row.target)
+        if name not in history.targets:
+            continue
+        h = history.targets[name]
+        if h.active <= 0 or h.usd <= 0:
+            continue
+        samples.append(_Sample(minutes=h.active, usd_opus=h.usd / model_cost_ratio(row.model), last_t=h.last_t))
+    samples = net_sort(samples, key=lambda s: s.last_t)[-recent:]
+
+    # Between two targets the gates, the review and the merge run: the gap from one target's last
+    # request to the next one's first. Two hours or more was a wait, not overhead.
+    overhead = 8.0
+    spans = net_sort([u for u in history.targets.values() if u.first_t > 0 and 0 < u.last_t <= now],
+                     key=lambda u: u.first_t)
+    gaps: list[float] = []
+    for i in range(1, len(spans)):
+        gap = (spans[i].first_t - spans[i - 1].last_t) / 60.0
+        if 0 < gap < 120:
+            gaps.append(gap)
+    gaps = gaps[-recent:]
+    if len(gaps) >= 3:
+        median = percentile(gaps, 0.5)
+        assert median is not None
+        overhead = median
+
+    allowance = allowance_model(history, now)
+    walk_allowance: dict[str, Any]
+    if elsewhere == "fallback":
+        walk_allowance = {"five_hour": None, "seven_day": None}
+    elif elsewhere == "account":
+        walk_allowance = {}
+        for kind, hours in ALLOWANCE_WINDOW_HOURS.items():
+            a = allowance.get(kind)
+            # A five-hour window opens with the first request; a week is assumed to start now.
+            walk_allowance[kind] = WalkAllowance(size=a.size if a is not None else None, used=0.0,
+                                                 resets_at=now + hours * 3600.0 if kind == "seven_day" else None)
+    else:
+        walk_allowance = dict(allowance)
+
+    result = Forecast(now=from_unix(now), samples=len(samples), overhead_minutes=overhead, elsewhere=elsewhere,
+                      allowance=allowance)
+    if not samples:
+        return result
+
+    pending = [row for row in rows if not ieq(row.state, "done")]
+    for which, q in (("quick", 0.25), ("typical", 0.5), ("slow", 0.75)):
+        minutes = percentile([s.minutes for s in samples], q)
+        usd = percentile([s.usd_opus for s in samples], q)
+        assert minutes is not None and usd is not None
+        work: list[tuple[float, float]] = []
+        total = 0.0
+        for row in pending:
+            m = minutes
+            c = usd * model_cost_ratio(row.model)
+            if any(ieq(row.state, s) for s in ("running", "stalled", "merging")):
+                name = safe_name(row.target)
+                if name in history.targets:
+                    h = history.targets[name]
+                    m = max(minutes - h.active, minutes * 0.1)
+                    c = max(c - h.usd, c * 0.1)
+            work.append((m, c))
+            total += m
+        walk = forecast_walk(work, walk_allowance, now, overhead)
+        setattr(result, which, Finish(finish=from_unix(walk.finish), waits=walk.waits, work_minutes=total))
+    return result
+
+
+def _iso(utc: datetime | None) -> str | None:
+    return None if utc is None else invariant(to_local(utc), "yyyy-MM-ddTHH:mm:ss")
+
+
+def _window_summary(a: Window | None) -> dict[str, Any] | None:
+    if a is None:
+        return None
+    return {
+        "used": round_even(a.used, 3) if a.size is not None or a.reading is not None else None,
+        "resetsAt": _iso(from_unix(a.resets_at)) if a.resets_at is not None else None,
+        "sizeUsd": round_even(a.size, 1) if a.size is not None else None,
+        "readings": a.readings,
+    }
+
+
+def forecast_summary(forecast: Forecast | None) -> dict[str, Any]:
+    """ConvertTo-ForecastSummary: the forecast as plain data, local times in ISO 8601."""
+    if forecast is None:
+        return {"available": False}
+    return {
+        "available": forecast.typical is not None,
+        "samples": forecast.samples,
+        "quick": _iso(forecast.quick.finish) if forecast.quick else None,
+        "typical": _iso(forecast.typical.finish) if forecast.typical else None,
+        "slow": _iso(forecast.slow.finish) if forecast.slow else None,
+        "workMinutes": round_even(forecast.typical.work_minutes) if forecast.typical else None,
+        "fiveHour": _window_summary(forecast.allowance.get("five_hour")),
+        "sevenDay": _window_summary(forecast.allowance.get("seven_day")),
+    }
+
+
+def json_pretty(value: Any, level: int = 0) -> str:
+    """ConvertTo-Json (not -Compress) of plain data: two-space indent, "key": value, "\\n" breaks."""
+    pad = "  " * (level + 1)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = [f"{pad}{json_compact(str(k))}: {json_pretty(v, level + 1)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(items) + "\n" + "  " * level + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        return "[\n" + ",\n".join(pad + json_pretty(v, level + 1) for v in value) + "\n" + "  " * level + "]"
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return json_double(value)
+    return json_compact(str(value))
+
+
+@dataclass
+class Line:
+    """One (text, colour) pair the dashboard prints."""
+
+    text: str
+    colour: str
+
+
+def format_forecast_lines(forecast: Forecast | None) -> list[Line]:
+    """Format-ForecastLines: when it ends, and how full each allowance window is."""
+    if forecast is None or forecast.typical is None:
+        return []
+    assert forecast.quick is not None and forecast.slow is not None
+    lines = [Line("  forecast  ends ~{} if it keeps running   (between {} and {})".format(
+        invariant(to_local(forecast.typical.finish), "ddd dd/MM HH:mm"),
+        invariant(to_local(forecast.quick.finish), "ddd dd/MM"),
+        invariant(to_local(forecast.slow.finish), "ddd dd/MM")), "Green")]
+    parts: list[str] = []
+    for kind, label in (("five_hour", "5h"), ("seven_day", "week")):
+        a = forecast.allowance.get(kind)
+        # A window whose size is not known yet still has Claude's own share, when it gave one.
+        if a is None or (a.size is None and a.reading is None):
+            parts.append(f"{label} not measured yet")
+            continue
+        reset = ""
+        if a.resets_at is not None:
+            fmt = "HH:mm" if kind == "five_hour" else "ddd dd/MM HH:mm"
+            reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), fmt)
+        parts.append(f"{label} {net_percent0(a.used)} used{reset}")
+    after = {"fallback": "; when spent, limitFallback takes over, so the forecast waits for no reset",
+             "account": "; a free account takes over now"}.get(forecast.elsewhere.lower(), "")
+    lines.append(Line("  allowance " + "   ".join(parts) + "   (estimated, all accounts together" + after + ")",
+                      "DarkGray"))
+    return lines
+
+
+def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]],
+                         accounts: list[accounts_module.Account] | None = None, active: str = "",
+                         limits: CaseInsensitiveDict[datetime] | None = None,
+                         now: datetime | None = None) -> list[Line]:
+    """
+    Format-AccountLines: for each account, Claude's own readings - each window's share and reset,
+    and when the latest was made - the record of a spent account, and which one runs use.
+    """
+    accounts = accounts_module.claude_accounts() if accounts is None else accounts
+    limits = accounts_module.read_account_limits() if limits is None else limits
+    now = phasekit_now() if now is None else now
+    names: list[str] = []
+    for n in [a.name for a in accounts] + list(readings):
+        if n not in names:  # Select-Object -Unique: case-sensitive
+            names.append(n)
+    lines: list[Line] = []
+    for index, n in enumerate(names):
+        parts: list[str] = []
+        mine: CaseInsensitiveDict[AccountReading] = readings[n] if n in readings else CaseInsensitiveDict()
+        # The two windows Claude has always named first, then any other it names, by name.
+        windows = [("five_hour", "5h", "HH:mm"), ("seven_day", "week", "ddd HH:mm")]
+        windows += [(k, k, "ddd HH:mm") for k in net_sort(list(mine))
+                    if not any(ieq(k, w) for w in ("five_hour", "seven_day"))]
+        latest: float | None = None
+        for key, label, fmt in windows:
+            r = mine.get(key)
+            if r:
+                reset = invariant(to_local(from_unix(r.resets_at)), fmt)
+                parts.append(f"{label} {int(round_even(100 * r.pct))}% (resets {reset})")
+                if latest is None or r.t > latest:
+                    latest = r.t
+        if latest is not None:
+            at = to_local(from_unix(latest))
+            parts.append("read " + invariant(at, "HH:mm" if at.date() == now.date() else "ddd HH:mm"))
+        text = "   ".join(parts) if parts else "no reading from Claude in the last days' logs"
+        if n in limits and limits[n] > now:
+            text += "   set aside until " + invariant(limits[n], "ddd HH:mm")
+        mark = "*" if ieq(n, active) else " "
+        head = "  accounts " if index == 0 else "           "
+        colour = "Yellow" if any("100%" in p for p in parts) else "DarkGray"
+        lines.append(Line(f"{head}{mark} {n:<6} {text}", colour))
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# One screen of the dashboard
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Row:
+    """One target of the sequence as the dashboard sees it. Times are local wall-clock ticks."""
+
+    target: str
+    label: str
+    about: str
+    model: Any
+    effort: Any
+    context: int
+    custom: bool
+    note: Any
+    state: str
+    commits: int
+    attempts: int
+    minutes: float | None
+    latest: int | None
+    first: int | None
+    last: int | None
+
+
+@dataclass
+class Phase:
+    phase: str
+    title: str
+    total: int = 0
+    done: int = 0
+
+
+@dataclass
+class Stop:
+    when: int  # local wall-clock ticks
+    stale: bool
+    text: list[str]
+
+
+@dataclass
+class Frame:
+    """Get-DashboardFrame: everything one screen shows, read fresh."""
+
+    name: str
+    now: datetime
+    forecast: Forecast | None
+    rows: list[Row]
+    total: int
+    done_count: int
+    remaining: int
+    started: int | None
+    elapsed: float | None
+    pace: RunPace
+    phases: list[Phase]
+    stop: Stop | None
+    runner: RunnerState | None
+    outline: Outline
+    model: Any
+    effort: Any
+    auto_compact: Any
+    log_dir: str
+    finished: bool
+    live: bool
+    spend: TargetSpend | None
+    readings: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]] = field(default_factory=CaseInsensitiveDict)
+    account: str = ""
+
+
+def _in(state: str, *states: str) -> bool:
+    return any(ieq(state, s) for s in states)
+
+
+def dashboard_frame(config: Config, targets: str | list[str] | None = None, live_minutes: int = 6) -> Frame:
+    """
+    Get-DashboardFrame: derived entirely from the repository, the plan and the log directory, so
+    it is honest about a run it never saw start, one that died, and work done by hand.
+    """
+    sequence = auto_sequence(config, targets)
+    snapshot = repo_snapshot(config)
+    stats = target_log_stats(config.log_dir)
+    labels = ledger_labels(snapshot.plan_lines)
+    outline = plan_outline(snapshot.plan_lines)
+    now = phasekit_now()
+    now_ticks = ticks_of(now)
+
+    rows: list[Row] = []
+    for item in sequence:
+        name = safe_name(item.target)
+        log: LogStats | None = stats.get(name)
+        done = target_done(config, item.target, snapshot)
+        branch = f"{ps_str(config.branch_prefix)}{item.target}"
+        carries = snapshot.ahead.get(branch, 0)
+
+        state = "queued"
+        if done:
+            state = "done"
+        elif log and total_minutes(now_ticks - log.last) < live_minutes:
+            state = "running"
+        elif carries > 0:
+            state = "merging"
+        elif log:
+            state = "stalled"
+
+        if item.target in labels:
+            label = labels[item.target]
+        elif item.target in outline.targets:
+            label = outline.targets[item.target].title
+        else:
+            label = ""
+        about = outline.targets[item.target].summary if item.target in outline.targets else ""
+
+        chosen = resolve_target_model(config, item)
+        context = 0
+        if state in ("running", "stalled") and log and log.latest_log:
+            context = log_spend(log.latest_log, tail_lines=400).last
+
+        rows.append(Row(target=item.target, label=label, about=about, model=chosen.model, effort=chosen.effort,
+                        context=context,
+                        custom=not ieq(chosen.model, config.model) or not ieq(chosen.effort, config.effort),
+                        note=item.note, state=state, commits=carries,
+                        attempts=log.attempts if log else 0, minutes=log.minutes if log else None,
+                        latest=log.latest if log else None, first=log.first if log else None,
+                        last=log.last if log else None))
+
+    done_rows = [r for r in rows if r.state == "done"]
+    remaining = len(rows) - len(done_rows)
+
+    # Only logs belonging to this sequence set the clock.
+    starts = [r.first for r in rows if r.first is not None]
+    started = min(starts) if starts else None
+    elapsed = total_minutes(now_ticks - started) if started is not None else None
+    samples = [float(r.minutes) for r in done_rows if r.minutes is not None]
+    pace = run_pace(samples, elapsed, len(done_rows), remaining)
+
+    # Phases, in the order the sequence first reaches them: the part before the first dot.
+    phases: CaseInsensitiveDict[Phase] = CaseInsensitiveDict()
+    for row in rows:
+        key = row.target.split(".")[0]
+        if key not in phases:
+            phases[key] = Phase(phase=key, title=outline.phases.get(key, ""))
+        phases[key].total += 1
+        if row.state == "done":
+            phases[key].done += 1
+
+    runner = runner_state(config)
+
+    stop_file = os.path.join(config.log_dir, "auto-stopped.txt")
+    done_file = os.path.join(config.log_dir, "auto-finished.txt")
+    activity = [r.last for r in rows if r.last is not None]
+
+    stop = None
+    if os.path.exists(stop_file):
+        when = file_ticks(os.stat(stop_file))[0]
+        # A stop marker answered by hand is left behind; work carried on after it says so.
+        stale = bool(activity) and max(activity) > when
+        try:
+            text = read_lines(stop_file)
+        except OSError:
+            text = []
+        stop = Stop(when=when, stale=stale, text=text)
+
+    # The allowance-aware estimate: a failure here must never cost the rest of the dashboard.
+    forecast = None
+    if remaining > 0:
+        try:
+            history = usage_history(config.log_dir)
+            if any(ps_truthy(f) for f in config.limit_fallback):
+                elsewhere = "fallback"
+            elif config.switch_accounts and accounts_module.select_free_account("") is not None:
+                elsewhere = "account"
+            else:
+                elsewhere = "none"
+            forecast = completion_forecast(rows, history, elsewhere=elsewhere)
+        except Exception:  # pwsh: catch { $forecast = $null }
+            forecast = None
+
+    spend = None
+    for r in rows:
+        if _in(r.state, "running", "merging", "stalled"):
+            try:
+                spend = target_spend(config.log_dir, r.target)
+            except Exception:
+                spend = None
+            break
+    try:
+        readings = account_readings(config.log_dir, now)
+    except Exception:
+        readings = CaseInsensitiveDict()
+    try:
+        account = accounts_module.active_account().name
+    except Exception:
+        account = ""
+
+    return Frame(name=os.path.basename(config.code_dir.rstrip("\\/")), now=now, forecast=forecast, rows=rows,
+                 total=len(rows), done_count=len(done_rows), remaining=remaining, started=started, elapsed=elapsed,
+                 pace=pace, phases=list(phases.values()), stop=stop, runner=runner, outline=outline,
+                 model=config.model, effort=config.effort, auto_compact=config.auto_compact, log_dir=config.log_dir,
+                 finished=os.path.exists(done_file), live=any(_in(r.state, "running", "merging") for r in rows),
+                 spend=spend, readings=readings, account=account)
+

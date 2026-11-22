@@ -8,3 +8,4 @@ prompt
 models
 streams
 limits
+forecast

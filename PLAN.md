@@ -1141,6 +1141,20 @@ Tier: H.
 **Done when.** Every contract test marked `forecast` passes with `--impl python`, and
 `forecast -Json` from both implementations is identical on the same logs.
 
+**As done (2026-11-22).** `forecast` is ported, and `spend`, `forecast [-Json]` and
+`dashboard [-Watch]` are wired. The seven tests of `test_forecast.py` pass under `--impl python`.
+The three dashboard golden files are also marked `runs`, so they wait for 3.13. Run by hand with
+`runs` added to `ported.txt`, they passed. On this repository's own logs and plan, with the clock
+frozen, `forecast -Json` was byte-identical between the two implementations. The premise did not
+fully hold:
+- The dashboard's runner line needs `Get-RunnerFile` and `Get-RunnerState` of 3.14. Only those
+  two were ported, into `src/phasekit/auto.py`, outside the blast radius.
+- pwsh's `Sort-Object` is not stable above 16 items, and the forecast depends on how it orders
+  ties. The port sorts with the same .NET algorithm.
+
+`usage-cache.json` keeps its shape, and each implementation reads the other's. Details are in
+`docs/port-notes.md`, 3.11.
+
 ### 3.12 Review, fix rounds and the arbiter
 
 Tier: S.
@@ -1391,7 +1405,7 @@ Ticked only when the commit exists.
 - [x] 3.8 Models
 - [x] 3.9 Agent invocation and streams
 - [x] 3.10 Limits and accounts
-- [ ] 3.11 Usage and forecast
+- [x] 3.11 Usage and forecast
 - [ ] 3.12 Review, fix rounds and the arbiter
 - [ ] 3.13 Single runs
 - [ ] 3.14 The sequence

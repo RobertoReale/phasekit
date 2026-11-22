@@ -1258,3 +1258,121 @@ newest comes last.
   - **The record reader.** Six `account-limits.json` files: exact duplicates at the top and
     nested, case-different keys at the top and nested, an empty key, and a bare time repeated as
     an object. 0 differences.
+
+## 3.11 Usage and forecast
+
+- **`src/phasekit/usage.py`** gains `Get-TargetLogStats`, `Get-RateLimitReadings`,
+  `Read-LogReadings`, `Get-AccountReadings`, `Get-RunPace`, `Get-Percentile`,
+  `Get-ModelCostRatio`, `ConvertFrom-UnixSeconds`, `ConvertTo-UnixSeconds`, `Read-LogUsage`,
+  `Get-UsageHistory`, `New-SpendIndex`, `Get-SpendBefore`, `Get-FirstRequestAfter`,
+  `Get-SpendBetween` and `Format-Duration`. `Get-RateLimitReadings` is not in the task's list, but
+  both log readers call it. `Get-LogSpend`, `Get-CostIncrement`, `Get-TargetSpend`,
+  `Format-TokenCount` and `Format-SpendLine` were already there (3.9).
+- **`src/phasekit/forecast.py`** (new) ports `Get-AllowanceModel`, `Invoke-ForecastWalk`,
+  `Get-CompletionForecast`, `ConvertTo-ForecastSummary`, `Format-ForecastLines`,
+  `Format-AccountLines` and `Get-DashboardFrame`.
+- **`spend`, `forecast [-Json]` and `dashboard [-Watch]`** are wired in `cli.py` (`Show-Spend`,
+  `Invoke-Spend`, `Invoke-Forecast`, `Show-Dashboard`, `Invoke-Dashboard`, `Get-ProgressBar`,
+  `Limit-Text`).
+- **Deviation: `src/phasekit/auto.py` (new), outside the blast radius.** The dashboard's "runner"
+  line is made of `Get-RunnerFile` and `Get-RunnerState`, which belong to the sequence (3.14). Only
+  those two are ported, into the module 3.14 names, as 3.9 did with the usage functions. The
+  process and its start time come from `agent._processes` and `agent._start_of`.
+- **What the contract tests cover:**
+  - `test_forecast.py`, all seven now under `--impl python`:
+    - `test_spend_reads_a_targets_cost_back_out_of_its_log`;
+    - `test_spend_counts_every_attempt_of_a_target`;
+    - `test_spend_with_no_log_measures_nothing`;
+    - `test_forecast_json_without_a_finished_target_is_unavailable`;
+    - `test_forecast_json_from_a_finished_target`;
+    - `test_forecast_says_so_when_there_is_nothing_to_measure`;
+    - `test_forecast_says_so_when_nothing_is_left`.
+  - The three dashboard golden files of `test_rendering.py` (`test_dashboard_mid_sequence`,
+    `test_dashboard_stopped_and_killed`, `test_dashboard_finished`) are also marked `runs`. They
+    stay deselected under python until 3.13. They were run by hand (see below).
+  - No contract test checks `-Watch`, an account line with another window's reading, the
+    forecast with `limitFallback` or `switchAccounts`, or a usage cache written by the other
+    implementation. The hand checks below cover all but `-Watch`.
+- **PowerShell semantics kept (rule 5):**
+  - **Sort-Object is not stable.** It is .NET's introspective sort, which keeps equal keys in
+    input order only up to 16 items. The forecast sorts allowance events that share a time, so the
+    order of the ties changes which reading counts. `usage.net_sort` is the same sort (median of
+    three, Hoare partition, insertion sort at 16 items, heap sort past the depth limit). It put
+    equal keys in pwsh's order in six data sets of 17 to 5,000 items, ascending and descending.
+    Text sorts with `accounts._culture_key`.
+  - **Times as ticks.** Times that pwsh subtracts (log timestamps, file times, the stamps in log
+    names) are kept as .NET ticks. A difference in minutes is then the same double as
+    `TimeSpan.TotalMinutes`. A unix time is whole milliseconds, as `ToUnixTimeMilliseconds` gives;
+    `ConvertFrom-UnixSeconds` rounds to even, as `[int64]` does.
+  - **Number formats.** A standard format (`F`, `N`, `P`) rounds the double's exact value, ties to
+    even; Python's own format does the same. A custom format (`'0.00'`, `'0'`) first rounds to 15
+    significant digits, then half away from zero: 2.675 is `2.68`. `[Math]::Round` is
+    `round_even`.
+  - **Case.** Every pwsh hashtable here is case-insensitive (`CaseInsensitiveDict`), and so are
+    `-eq`, `-match` and `-in`. `Select-Object -Unique` is case-sensitive.
+  - **`Group-Object resetsAt`** keeps the groups in the order they first appear, then sorts them
+    by the number their name parses back to.
+  - **`@($null)` is one null.** A cache entry without `requests` adds one request at time 0, and
+    one without `limits` adds a null event, as in pwsh.
+  - **JSON.** A `rate_limit_event` line, the usage cache and the runner mark are read with
+    `accounts.from_json_object`: the same key twice is taken, keys that differ in case are refused.
+    A line that is not JSON is read with the patterns. A field `[double]` cannot convert throws,
+    and the dashboard's `try` drops the forecast, as pwsh's does.
+- **`usage-cache.json`** has the same shape and the same entry key
+  (`v3|<name>|<length>|<LastWriteTimeUtc.Ticks>`). The port writes it with `ConvertTo-Json
+  -Compress`'s escapes and doubles, ending in the platform's line break. pwsh writes the entries in
+  a plain hashtable's order, the port in file-name order, so the bytes differ only in the order of
+  the entries. Each implementation takes the other's file as a cache hit.
+- **`forecast -Json`** is written in `ConvertTo-Json`'s indented layout, with the platform's line
+  breaks inside and after it, as `[Console]::Out.WriteLine` writes them.
+- **Decisions:**
+  - **The culture.** pwsh writes some numbers and times in the current culture. The port writes
+    them as en-US, whose numbers are the invariant culture's:
+    - `spend`'s weighted figures (`{0:N1}M`) are `0.2M`. pwsh writes `0,2M` on an it-IT machine.
+      The contract test accepts both.
+    - The forecast's `{0:p0}` is `31%`, as en-US and it-IT write it. The invariant culture would
+      write `31 %`.
+    - The `dd/MM HH:mm` of the dashboard and the ISO times of `-Json` use `/` and `:`, as en-US
+      and it-IT do.
+  - **The order of the account lines.** `Get-AccountReadings` returns a plain hashtable, so pwsh
+    lists an account that has readings but no directory in .NET's hash order, which changes with
+    every process. The port lists them in the order the logs first name them. Known accounts come
+    first in both.
+  - **Lengths.** `Limit-Text` and the header's width count UTF-16 code units in pwsh and code
+    points in the port. They differ only outside the Basic Multilingual Plane.
+  - **`-Watch`** clears the screen with an ANSI sequence when stdout is a console, and writes an
+    empty line when it is not. pwsh uses `Clear-Host` and falls back to `Write-Host ''`. Ctrl+C
+    ends the watch with exit 0.
+  - **Errors.** What `Get-DashboardFrame` throws (an autoSequence it refuses, a git failure) goes
+    to stderr, and the command exits 1. A live runner mark with no `started` stops `dashboard`
+    after the lines already drawn, with pwsh's "You cannot call a method on a null-valued
+    expression.", exit 1.
+- **A bug kept (rule 5), pinned by no contract test.** `Show-Spend` lists a target's logs with
+  `-Filter "phase-<name>-*.log"`, so `A.1` also counts the requests and cost of a target named
+  `A.1-x`. Its attempts column comes from `Get-TargetLogStats`, which does not. The port does the
+  same.
+- **Hand checks (not contract tests), each pwsh against python:**
+  - **Read-LogUsage on real logs.** This repository's 59 phase logs (99 MB), copied with their
+    times into two scratch folders. Each implementation wrote `usage-cache.json`. All 59 entries
+    were equal value for value, the doubles included, and both files were 1,461,544 bytes. Then
+    the two files were swapped, and each implementation read the other's as a cache hit (3,617
+    requests, 1,968 allowance events, the same USD per weight unit).
+  - **The forecast internals.** The same history and the same rows (all but four targets done,
+    one running, every third on sonnet), at three fixed times with `-Elsewhere none`, and at one
+    with `account` and `fallback`. Compared: each window's size, use, reading, reset and reading
+    count; the three finish times in ticks, their waits and work minutes; the summary; and the
+    forecast lines. 0 differences.
+  - **The dashboard golden files**, run with `runs` added to `ported.txt` for that run only:
+    3 passed.
+  - **This repository, with the clock frozen by `PHASEKIT_NOW`** (42 targets, 13 left):
+    - `forecast -Json` was byte-identical.
+    - `forecast` printed the same text.
+    - `spend` differed only in the culture of the weighted figures.
+    - `dashboard` differed only in the context of the running target, whose log (this task's
+      own) grew between the two runs.
+- **Noticed, not acted on:**
+  - `steps` and `plan` could now be wired, since the frame they draw exists (3.3's note). The
+    task does not name them, and their contract tests are marked `sequence`, so they still say
+    "not ported yet".
+  - `log_spend` still reads its JSON with `prompt._no_duplicates`, which refuses an exact
+    duplicate key that pwsh takes (3.10's report).
