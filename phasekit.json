@@ -12,7 +12,7 @@
   "mainBranch": "main",
   "branchPrefix": "plan/phase-",
   "requireCleanTree": true,
-  "autoCompact": 150000,
+  "autoCompact": 400000,
   "strictMcp": true,
   "notify": true,
   "verify": "full",
