@@ -20,15 +20,36 @@
     up no verdict.
 
     PK_AGY_LIMIT=1 makes every call fail with a quota error, the way a spent plan would.
+    PK_AGY_RESET=<4h34m50s> gives that error the reset agy 1.5.12 names ("Individual quota
+    reached ... Resets in 4h34m50s.").
+
+    PK_AGY_AUTH=1: the Google login is gone. Every call prints what agy 1.5.12 printed on
+    2026-11-20 (an OAuth URL, "Waiting for authentication (timeout 60s)...", "Or, paste the
+    authorization code here") and fails with "authentication failed or timed out". This fake
+    runs inside the runner's own process, so it does not read standard input: the Python fake
+    records what it finds there. `agy --log-file <path> models` still lists the models, as the
+    real one does, and its log file holds no "authenticated successfully".
+
     Calls go to $env:PK_FAKE_DIR/calls.txt as "agy-<kind> <model> <mode>", prompts to
     prompts.txt, and the --settings JSON to settings.txt.
 #>
 $a = @($args)
 function Get-Arg([string] $Name) { $i = [array]::IndexOf($a, $Name); if ($i -ge 0 -and $i + 1 -lt $a.Count) { return [string] $a[$i + 1] } return '' }
 
+# `--log-file <path>` before the subcommand: where agy writes its own log.
+$logFile = ''
+if ($a.Count -ge 2 -and $a[0] -eq '--log-file') { $logFile = [string] $a[1]; $a = @($a | Select-Object -Skip 2) }
+
 # `agy models` (phasekit doctor), in agy 1.5.11's shape: a "Fetching" line, then
 # "<id><tab><label>". PK_AGY_MODELS=a,b replaces the list. Not a call: nothing is recorded.
+# The log, when asked for, says whether the login held, as agy 1.5.12's does.
 if ($a.Count -ge 1 -and $a[0] -eq 'models') {
+    if ($logFile) {
+        $said = if ($env:PK_AGY_AUTH -eq '1') {
+            'W1120 09:15:44.929497      83 cache.go:157] Cache(userInfo): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.'
+        } else { 'I1122 12:32:01.495954       1 server_oauth.go:226] OAuth: authenticated successfully as fake@example.invalid' }
+        [System.IO.File]::WriteAllText($logFile, "$said`n", [System.Text.UTF8Encoding]::new($false))
+    }
     $ids = if ($env:PK_AGY_MODELS) { @($env:PK_AGY_MODELS -split ',') }
            else { @('gemini-fake', 'gemini-flash-fake', 'claude-opus-fake', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',
                     'gemini-4-argon-high', 'gemini-3.8-flash-medium', 'claude-opus-5-5-high') }
@@ -57,9 +78,24 @@ $count = @(Get-Content -LiteralPath (Join-Path $dir 'calls.txt') | Where-Object 
 $cid = if ($conv) { $conv } else { [guid]::NewGuid().ToString() }
 function Out-Event($o) { $o | ConvertTo-Json -Depth 8 -Compress }
 
+if ($env:PK_AGY_AUTH -eq '1') {
+    # To the output, not [Console]::Error: a script's stderr would bypass the runner's 2>&1.
+    'Authentication required. Please visit the URL to log in:'
+    '  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=fake.apps.googleusercontent.com&code_challenge=fake&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=fake'
+    ''
+    'Waiting for authentication (timeout 60s)...'
+    'Or, paste the authorization code here and press Enter:'
+    'Error: authentication timed out.'
+    'error: authentication failed or timed out'
+    Out-Event ([ordered]@{ event = 'result'; result = [ordered]@{ conversation_id = ''; status = 'ERROR'; response = ''; error = 'authentication failed or timed out'; duration_seconds = 0; num_turns = 0; finished_reason = 'error' } })
+    exit 1
+}
+
 if ($env:PK_AGY_LIMIT -eq '1') {
-    Out-Event @{ event = 'result'; result = @{ conversation_id = $cid; status = 'ERROR'; response = ''; error = 'RESOURCE_EXHAUSTED: weekly quota for Gemini models reached' } }
-    [Console]::Error.WriteLine('error: RESOURCE_EXHAUSTED: weekly quota for Gemini models reached')
+    $err = if ($env:PK_AGY_RESET) { "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in $($env:PK_AGY_RESET)." }
+           else { 'RESOURCE_EXHAUSTED: weekly quota for Gemini models reached' }
+    Out-Event @{ event = 'result'; result = @{ conversation_id = $cid; status = 'ERROR'; response = ''; error = $err } }
+    [Console]::Error.WriteLine("error: $err")
     exit 1
 }
 

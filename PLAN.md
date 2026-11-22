@@ -617,6 +617,20 @@ a minute. A wait on one spent account ends within a minute of another account's 
 getting a new login. A quota with a reset time waits until that time. The runner never stays silent. The
 new tests and the contract test are green under both implementations, and the gates are green.
 
+**As done (2026-11-22).** The premise is partly false: the 16 hours were the machine asleep
+during a fixed 20-minute wait (Windows `Kernel-Power` 187, a user-mode `SetSuspendState`, seven
+minutes in), and agy's login failed on waking because the network was not up yet (`no such
+host`, then the OAuth prompt). The runner then went on with its network retry. What was real,
+and is fixed: no wait wrote a journal line, and a lost agy login read as a plain stop, so the
+run never reached the next fallback. A lost agy login now skips every agy model for the rest of
+the run; with no fallback left the target goes back to its Claude model and conversation and
+waits there. Decided: the duration form ("Resets in 4h34m50s") has no 12-hour cap. The doctor
+reads agy's login from `agy --log-file <f> models`, measured on agy 1.5.12. The Python sequence
+runner is not ported yet, so the hand-back to Claude exists in pwsh only; `limits.py`,
+`agent.py` and the doctor have the rest. The slow scenarios are split across two test files,
+`models-agy-login` and `models-account-wait`, so that neither sets the suite's wall time.
+Details in `docs/port-notes.md` (1.14).
+
 ### 1.15 An agent that loops on compaction is noticed and set back to work
 
 **Problem.** Measured in this sequence on 2026-11-21/22 (log `phase-3.11-20261121-212602.log`).
@@ -1421,7 +1435,7 @@ Ticked only when the commit exists.
 - [x] 1.11 Long prompts, and one failed reviewer does not erase the others
 - [x] 1.12 Read both allowance windows from every reading
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
-- [ ] 1.14 A fallback CLI whose login is gone never stalls the run
+- [x] 1.14 A fallback CLI whose login is gone never stalls the run
 - [ ] 1.15 An agent that loops on compaction is noticed and set back to work
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

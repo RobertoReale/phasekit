@@ -361,15 +361,26 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str) -> int:
     standard error merged in, logged and rendered as it comes. UTF-8 on the pipe, whatever the
     console's code page. Returns the exit code.
     """
+    from phasekit.limits import AGY_AUTH_PATTERN  # limits imports this module
+
     exe = shutil.which(cmd.exe) or cmd.exe  # a claude.cmd is found through PATHEXT, as pwsh finds it
-    proc = subprocess.Popen(command_line(exe, cmd.args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    agy = ieq(cmd.backend, "agy")
+    # Standard input closed for agy: without a login it asks for an authorization code on
+    # stdin, and an open one held it there until its own timeout (`@() | & agy`).
+    proc = subprocess.Popen(command_line(exe, cmd.args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL if agy else None)
     assert proc.stdout is not None
+    login_gone = False
     try:
         with io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline=None) as out:
             for raw in out:
                 line = raw[:-1] if raw.endswith("\n") else raw
                 streams.add_log_line(log_path, line)
                 streams.write_stream_line(line, session_file)
+                # What agy itself wrote outside its JSON stream: its words for a lost login.
+                if (agy and not line.lstrip().startswith("{")
+                        and re.search(AGY_AUTH_PATTERN, line, re.IGNORECASE)):
+                    login_gone = True
         proc.wait()
     except BaseException:
         # The pipeline stopped part way (an error rendering a line, Ctrl+C): pwsh stops the
@@ -379,7 +390,9 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str) -> int:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(30)
         raise
-    return _exit_code(proc.returncode)
+    code = _exit_code(proc.returncode)
+    # A lost login is a failure whatever agy's exit code says, so the retry loop reads why.
+    return 1 if code == 0 and login_gone else code
 
 
 def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, allow_credits: bool = False,

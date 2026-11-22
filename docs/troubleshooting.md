@@ -285,7 +285,18 @@ Two changes, both in the runner:
 A wait now also writes to the run log, not only the hidden console, so `phasekit logs
 -Follow` shows a countdown instead of a log that just stops. That was the ambiguity
 underneath this whole failure mode: a run waiting out a limit and a dead run look
-identical from the outside.
+identical from the outside. Every wait also writes one line to the journal
+(`logs/auto-progress.log`), with how long and until when: on 2026-11-19 a twenty-minute wait
+that the machine then slept through for sixteen hours had a line only in the run log, and
+the journal read as a runner that had stopped without a word.
+
+`ES_SYSTEM_REQUIRED` keeps Windows from deciding the machine is idle; it does not refuse a
+program that asks for sleep outright. That night the Windows System log shows `Kernel-Power`
+event 187 (a user-mode process called `SetSuspendState`) seven minutes into the wait, then
+sleep until morning. If that happens, the wait ends at the first tick after the machine
+wakes, as above. Whatever runs on waking may then find the network not up yet: agy's token
+refresh failed with `no such host` and it asked for a new login, which is
+[a fallback whose login is gone](#a-fallback-whose-login-is-gone).
 
 If you find one hung in the old way, it is safe to kill: `Stop-Process -Id <pid>`, then
 rerun `phasekit auto`. The target it was on has a pinned session and a branch, so the
@@ -313,6 +324,10 @@ answer implausible — it falls back to `waitMinutes`, and says which of the two
 ```
 Usage limit reached. Waiting 172 min (until the announced reset), resuming at ~22:52 (attempt 1 of 6).
 ```
+
+Antigravity says it as a duration instead: `Individual quota reached. ... Resets in
+4h34m50s.` (or minutes, or seconds alone). That is read too, and the wait is until then
+plus two minutes; `waitMinutes` applies only when no time is given at all.
 
 A run inside this wait has **no `claude` process** and a log that stopped growing. That is
 the healthy state, and it is indistinguishable at a glance from a dead run — check the
@@ -393,6 +408,38 @@ attempt wrote. The account is set aside for six hours, the run moves to another 
 `limitFallback` as above, and with neither it stops at once with the command to log in again:
 `CLAUDE_CONFIG_DIR` pointing at the account, `claude`, then `/login`. Choosing the account by
 hand afterwards (`phasekit account <name>`) lifts the six hours.
+
+**A wait that another account ends.** While the run waits for a spent account's reset, it
+looks again every minute. Choosing another account by hand ends the wait; so does a new
+login in the waited-on account's directory (its record was about the old login). With
+`"switchAccounts": true` it also looks at every other account, and one whose record no longer
+applies (a new login, or a reset that has passed) is switched to at once, with a line in the
+journal: `account main is usable again - switched to it, the wait on b ends`. Two account
+directories logged into the same subscription share one allowance, so switching between
+them gains nothing; `phasekit doctor` warns about that.
+
+### A fallback whose login is gone
+
+agy started without a valid Google login prints `Authentication required`, an OAuth URL
+(`accounts.google.com/o/oauth2/...`), waits for an authorization code, and ends with
+`authentication failed or timed out`. No wait brings that back, and it is the same for every
+`agy:` model. phasekit reads it as a lost login of that CLI:
+
+- every agy model is skipped for the rest of the run, said once in the journal and in a
+  notice: `the Antigravity (agy) login is gone - agy models are skipped for the rest of this
+  run. To log in again: run  agy  in a terminal, then log in`;
+- the next model in `limitFallback` carries on at once, told why it takes over;
+- with none left, the target goes back to its Claude model, in its own conversation, and
+  waits for the reset as it would with no fallback, the wait ending early when an account
+  becomes usable as above;
+- with no Claude model to go back to either, the sequence stops, and the stop note says how
+  to log in.
+
+agy is started with its standard input closed, so it cannot sit waiting for a code that no
+one will type. `phasekit doctor` asks agy for its model list, which is free, with
+`--log-file`, and reads whether agy's own log says `authenticated successfully`: a lost login
+is a warning, or an error when agy is all `limitFallback` has. To log in again, run `agy` in a
+terminal and follow its login, then `phasekit resume`.
 
 ## `auto` stopped on a target it had just merged
 

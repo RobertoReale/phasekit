@@ -23,10 +23,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
-from phasekit import accounts, agent, streams
+from phasekit import accounts, agent, models, streams
 from phasekit import prompt as prompt_module
 from phasekit.config import Config, ps_str, ps_truthy
-from phasekit.gates import join_path, write_host
+from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
 from phasekit.prompt import _has, _prop
 from phasekit.usage import NOTE_MARKER
@@ -37,9 +37,15 @@ from phasekit.usage import NOTE_MARKER
 
 LIMIT_PATTERN = r"usage limit|session limit|weekly limit|rate limit|resets at|resets \d|\b429\b"
 
-# What Claude Code says when the account's login is gone.
+# What agy says when its Google login is gone (agy 1.5.12, 2026-11-20): the OAuth URL, a wait
+# for a code, "authentication failed or timed out"; its own log, "not logged into Antigravity".
+AGY_AUTH_PATTERN = (r"Authentication required|authentication failed or timed out|accounts\.google\.com/o/oauth2|"
+                    r"not logged into Antigravity")
+
+# What Claude Code says when the account's login is gone, and agy's words for the same: the
+# backend that ran says whose login it is.
 AUTH_PATTERN = (r"Failed to authenticate|OAuth (session|token) (has )?expired|authentication_failed|"
-                r"Invalid API key|Please run /login|Not logged in")
+                r"Invalid API key|Please run /login|Not logged in|" + AGY_AUTH_PATTERN)
 
 # A dropped link: the one failure worth retrying at once. Kept narrow on purpose.
 TRANSIENT_PATTERN = (r"Connection closed mid-response|connection error|Unable to connect to API|ECONNRESET|"
@@ -159,13 +165,22 @@ def reset_wait_minutes(log_tail: str) -> int | None:
     """
     Get-ResetWaitMinutes: the minutes until the reset the limit message announces ("resets
     10:50pm"), two of margin included. None when no time can be read, or the answer is
-    implausible (more than 12 hours).
+    implausible (more than 12 hours). Antigravity's "Resets in 4h34m50s" (agy 1.5.12) is a
+    duration, read with the same margin and no such limit; the later of the two forms wins.
     """
     # The LAST match that has minutes or a meridiem: "resets 23 minutes from now" is no time.
     found = None
     for m in re.finditer(r"(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", log_tail):
         if m.group(2) is not None or m.group(3) is not None:
             found = m
+    durations = list(re.finditer(r"(?i)resets\s+in\s+((?:\d+[dhms])+)(?![a-z])", log_tail))
+    if durations and (found is None or durations[-1].start() > found.start()):
+        seconds = 0.0
+        for part in re.finditer(r"(?i)(\d+)([dhms])", durations[-1].group(1)):
+            seconds += float(part.group(1)) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[part.group(2).lower()]
+        if seconds <= 0:
+            return None
+        return int(math.ceil(seconds / 60) + 2)
     if found is None:
         return None
     hour = int(found.group(1))
@@ -193,12 +208,15 @@ def _add_content(path: str, value: str) -> None:
         f.write(value + os.linesep)
 
 
-def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60) -> None:
+def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
+                        switch_accounts: bool = False) -> None:
     """
     Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
     a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
     does not read as a dead run. With `account`, choosing another one with `phasekit account`
-    (or another login appearing in its directory) ends the wait at the next look.
+    (or another login appearing in its directory) ends the wait at the next look. With
+    `switch_accounts`, every account is looked at: one whose record no longer applies is chosen
+    and the wait ends, said in the log and the journal (2026-11-21).
     """
     last_note = datetime.now()
     account_dir = None
@@ -218,6 +236,7 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
                 write_host(note)
                 if log_path:
                     _add_content(log_path, note)
+                write_auto_progress(f"  account switched to {switched_to} - the wait on {account} ends")
                 break
             login_now = accounts.account_login(account_dir)
             if login_at_start and login_now and not ieq(login_now, login_at_start):
@@ -226,7 +245,20 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
                 write_host(note)
                 if log_path:
                     _add_content(log_path, note)
+                write_auto_progress(f"  account {account} holds another login - the wait ends")
                 break
+            if switch_accounts:
+                free = accounts.select_free_account(account)
+                if free:
+                    accounts.set_active_account(free.name)
+                    note = (f"{NOTE_MARKER} Account {free.name} is usable again (its limit no longer applies) - "
+                            f"switching to it and resuming now instead of waiting out the limit on {account}.")
+                    write_host(note)
+                    if log_path:
+                        _add_content(log_path, note)
+                    write_auto_progress(f"  account {free.name} is usable again - switched to it, the wait on "
+                                        f"{account} ends")
+                    break
         if (datetime.now() - last_note).total_seconds() / 60 >= 15:
             note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
                     f"(resuming ~{deadline:%H:%M})")
@@ -455,6 +487,31 @@ class LimitState:
 LIMITS = LimitState()
 
 
+LOGIN_GONE: dict[str, datetime] = {}  # $script:LoginGone: the CLIs whose login is gone in this run
+
+
+def test_agent_login_gone(model: str) -> bool:
+    """Test-AgentLoginGone: whether the CLI that runs `model` has lost its login in this run."""
+    return models.agent_backend(model) in LOGIN_GONE
+
+
+def set_agent_login_gone(backend: str, cfg: Config | None, phase: str) -> None:
+    """
+    Set-AgentLoginGone: writes down that `backend`'s login is gone. The first time, one line
+    in the journal and a notice that says how to log in again; after that, nothing more.
+    """
+    if backend in LOGIN_GONE:
+        return
+    LOGIN_GONE[backend] = datetime.now()
+    how = "run  agy  in a terminal, then log in"
+    write_auto_progress(f"{phase} : the Antigravity (agy) login is gone - agy models are skipped for the "
+                        f"rest of this run. To log in again: {how}")
+    if cfg is not None and ps_truthy(cfg.notify):
+        send_notice("phasekit: agy needs a login",
+                    f"agy asked for a new Google login, so the run goes on without it.\n\nTo log in again: {how}.",
+                    kind="attention")
+
+
 def _note(log_path: str, note: str) -> None:
     """A note on the console and in the log, each after an empty line."""
     write_host("")
@@ -515,6 +572,11 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
             write_host(f"Full log: {log_path}")
             return exit_code
 
+        # agy's login is gone: no wait brings it back, and it is the same for every agy model.
+        # Said once, in the journal and as a notice; the sequence skips agy from here on.
+        if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
+            set_agent_login_gone("agy", cfg, phase)
+
         # A Claude account's allowance ran out, or its login did: written down, then with
         # switchAccounts the same conversation carries on under an account that is not spent.
         if reason in ("limit", "auth") and ieq(agent.AGENT.backend, "claude"):
@@ -545,11 +607,26 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
         # Somewhere else to go: `phasekit auto` hands the target to the next model in
         # limitFallback instead of waiting. A run by hand waits as it always did.
         if reason in ("limit", "auth") and LIMITS.allow_limit_fallback and len(cfg.limit_fallback) > 0:
-            why = "The account's login has expired." if reason == "auth" else "Usage limit reached."
+            if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
+                why = "The Antigravity (agy) login is gone; agy is skipped for the rest of this run."
+            elif reason == "auth":
+                why = "The account's login has expired."
+            else:
+                why = "Usage limit reached."
             _note(log_path, f"{NOTE_MARKER} {why} Handing the target to the next model in limitFallback "
                             "instead of waiting.")
             LIMITS.limit_fallback_pending = True
             LIMITS.limit_fallback_list = list(cfg.limit_fallback)
+            return exit_code
+
+        if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
+            write_host("")
+            write_host("The Antigravity (agy) login is gone. Waiting would change nothing.")
+            write_host("Log in again, then carry on:")
+            write_host("    agy      in a terminal, then log in")
+            write_host(f"    phasekit continue {phase}")
+            write_host(f"Full log: {log_path}")
+            LIMITS.last_stop_reason = "auth"
             return exit_code
 
         if reason == "auth":
@@ -599,16 +676,21 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
             source = "until the announced reset" if announced else "fixed interval"
             note = (f"{NOTE_MARKER} Usage limit reached. Waiting {wait} min ({source}), resuming at "
                     f"~{datetime.now() + timedelta(minutes=wait):%H:%M} (attempt {attempt} of {cfg.max_retries}).")
-            # Only a spent allowance is worth leaving for another account.
-            wait_account = accounts.active_account().name
-            if len(accounts.claude_accounts()) > 1:
+            # Only a spent Claude allowance is worth leaving for another account; agy's quota
+            # is not a Claude account's.
+            wait_account = accounts.active_account().name if ieq(agent.AGENT.backend, "claude") else ""
+            if wait_account and len(accounts.claude_accounts()) > 1:
                 note += " Or carry on now under another account:  phasekit account next"
         _note(log_path, note)
+        # And into the journal, where a person looks first: a wait the machine slept through
+        # (2026-11-19) had no line there, and read as a runner that had stopped without a word.
+        write_auto_progress(f"{phase} : " + note[len(NOTE_MARKER) + 1:])
 
         set_machine_awake()
         try:
             wait_until_deadline(datetime.now() + timedelta(minutes=wait), log_path,
-                                "" if reason == "transient" else wait_account)
+                                "" if reason == "transient" else wait_account,
+                                switch_accounts=ps_truthy(cfg.switch_accounts))
         finally:
             set_machine_awake(off=True)
 

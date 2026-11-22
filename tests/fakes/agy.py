@@ -22,6 +22,16 @@ that says SUCCESS with an empty response and a denied_actions entry. A refused c
 up no verdict.
 
 PK_AGY_LIMIT=1 makes every call fail with a quota error, the way a spent plan would.
+PK_AGY_RESET=<4h34m50s> gives that error the reset agy 1.5.12 names ("Individual quota
+reached ... Resets in 4h34m50s.").
+
+PK_AGY_AUTH=1: the Google login is gone. Every call prints what agy 1.5.12 printed on
+2026-11-20 (an OAuth URL, "Waiting for authentication (timeout 60s)...", "Or, paste the
+authorization code here"), waits up to PK_AGY_AUTH_SECONDS (default 3) for a line on standard
+input and records what it found in stdin.txt ("eof", "line" or "open"), then fails with
+"authentication failed or timed out". `agy --log-file <path> models` still lists the models,
+as the real one does, and its log file holds no "authenticated successfully".
+
 Calls go to $PK_FAKE_DIR/calls.txt as "agy-<kind> <model> <mode>", prompts to
 prompts.txt, and the --settings JSON to settings.txt.
 """
@@ -29,6 +39,7 @@ import json
 import os
 import re
 import sys
+import threading
 import uuid
 
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
@@ -41,13 +52,69 @@ def out_event(event):
     print(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
 
 
+def read_stdin(seconds):
+    """What a wait of `seconds` for a line on standard input finds: eof, line or open."""
+    got = {}
+
+    def read():
+        try:
+            got["line"] = sys.stdin.readline()
+        except (OSError, ValueError):
+            got["line"] = ""
+
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    t.join(seconds)
+    if "line" not in got:
+        return "open"
+    return "line" if got["line"] else "eof"
+
+
+def lost_login(fake):
+    """A call when the Google login is gone, as agy 1.5.12 answered on 2026-11-20."""
+    for line in ("Authentication required. Please visit the URL to log in:",
+                 "  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=fake.apps."
+                 "googleusercontent.com&code_challenge=fake&code_challenge_method=S256&prompt=consent&"
+                 "redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=fake",
+                 "",
+                 "Waiting for authentication (timeout 60s)...",
+                 "Or, paste the authorization code here and press Enter:"):
+        print(line)
+    sys.stdout.flush()
+    seconds = float(env("PK_AGY_AUTH_SECONDS") or 3)
+    add_content(os.path.join(fake, "stdin.txt"), read_stdin(seconds))
+    print("Error: authentication timed out.")
+    sys.stdout.flush()
+    sys.stderr.write("error: authentication failed or timed out\n")
+    sys.stderr.flush()
+    out_event({"event": "result", "result": {
+        "conversation_id": "", "status": "ERROR", "response": "", "error": "authentication failed or timed out",
+        "duration_seconds": 0, "num_turns": 0, "finished_reason": "error"}})
+    return 1
+
+
 def main():
     setup_output()
     a = arguments()
 
+    # `--log-file <path>` before the subcommand: where agy writes its own log.
+    log_file = ""
+    if a[:1] == ["--log-file"] and len(a) >= 2:
+        log_file = a[1]
+        a = a[2:]
+
     # `agy models` (phasekit doctor), in agy 1.5.11's shape: a "Fetching" line, then
     # "<id><tab><label>". PK_AGY_MODELS=a,b replaces the list. Not a call: nothing is recorded.
+    # The log, when asked for, says whether the login held, as agy 1.5.12's does.
     if a[:1] == ["models"]:
+        if log_file:
+            with open(log_file, "w", encoding="utf-8", newline="") as f:
+                if env("PK_AGY_AUTH") == "1":
+                    f.write("W1120 09:15:44.929497      83 cache.go:157] Cache(userInfo): Singleflight refresh "
+                            "failed: error getting token source: You are not logged into Antigravity.\n")
+                else:
+                    f.write("I1122 12:32:01.495954       1 server_oauth.go:226] OAuth: authenticated "
+                            "successfully as fake@example.invalid\n")
         ids = list_env("PK_AGY_MODELS") or [
             "gemini-fake", "gemini-flash-fake", "claude-opus-fake", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
             "gemini-4-argon-high", "gemini-3.8-flash-medium", "claude-opus-5-5-high"]
@@ -78,11 +145,17 @@ def main():
 
     cid = conv if conv else str(uuid.uuid4())
 
+    if env("PK_AGY_AUTH") == "1":
+        return lost_login(fake)
+
     if env("PK_AGY_LIMIT") == "1":
+        error = "RESOURCE_EXHAUSTED: weekly quota for Gemini models reached"
+        if env("PK_AGY_RESET"):
+            error = ("Individual quota reached. Please upgrade your subscription to increase your limits. "
+                     "Resets in %s." % env("PK_AGY_RESET"))
         out_event({"event": "result", "result": {
-            "conversation_id": cid, "status": "ERROR", "response": "",
-            "error": "RESOURCE_EXHAUSTED: weekly quota for Gemini models reached"}})
-        sys.stderr.write("error: RESOURCE_EXHAUSTED: weekly quota for Gemini models reached\n")
+            "conversation_id": cid, "status": "ERROR", "response": "", "error": error}})
+        sys.stderr.write("error: %s\n" % error)
         return 1
 
     out_event({"event": "init", "conversation_id": cid, "init": {"model": model, "cwd": os.getcwd()}})

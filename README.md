@@ -162,7 +162,11 @@ without spending any quota, everything a sequence needs:
   name, and its CLI is installed;
 - `claude auth status` succeeds for the account runs use, or for every account when
   `"switchAccounts"` is on (one logged out of several is a warning; all of them, an error);
-- every `agy:<model>` is in the list `agy models` prints for this account;
+- no two account directories hold the same Claude login (a warning: they share one
+  allowance, so switching between them gains nothing);
+- every `agy:<model>` is in the list `agy models` prints for this account, and agy's Google
+  login still holds (read from agy's own log of that same free call; a warning, or an error
+  when agy is all `limitFallback` has; the fix is `agy` in a terminal, then log in);
 - every gate's `cwd` exists, the plan lints, and the git tree is clean (a dirty tree is a
   warning: `auto` resumes uncommitted work, and refuses a dirty tree where it has to).
 
@@ -914,7 +918,12 @@ the plan, using a model per **tier** that you set once:
   `"switchAccounts": true` and more than one Claude account on the machine, the other
   accounts come first: the same conversation carries on under one that is not spent, and
   the fallback is used only once every account is
-  ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)).
+  ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)). A fallback
+  whose CLI has lost its login (agy asking for a new Google login) is skipped for the rest
+  of the run, with one line in the journal and a notice that says how to log in; the next
+  one carries on, or, with none left, the target goes back to Claude and waits for its
+  reset. A wait ends early, within a minute, when an account becomes usable again
+  ([details](docs/troubleshooting.md#a-fallback-whose-login-is-gone)).
 
 What phasekit tells each family, from their own vendors' guidance and the measured
 differences between them:

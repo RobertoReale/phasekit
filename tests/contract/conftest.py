@@ -60,7 +60,8 @@ FAKE_VARS = (
     "PK_CLAUDE_AUTH_ACCOUNTS", "PK_CLAUDE_LOGGED_OUT", "PK_AGY_MODELS", "PK_AGY_LIMIT",
     "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
     "PK_STALL", "PK_STALL_SECONDS", "PK_CRASH", "PK_DEAD_SESSION", "PK_TRANSIENT", "PK_ORPHAN",
-    "PK_FINAL",
+    "PK_FINAL", "PK_AGY_AUTH", "PK_AGY_AUTH_SECONDS", "PK_AGY_RESET", "PK_CLAUDE_LIMIT_MODELS",
+    "PK_CLAUDE_LIMIT_LOGINS",
 )
 
 # How long one phasekit call may take before its process tree is killed and the test fails.

@@ -1572,11 +1572,18 @@ function Wait-UntilDeadline {
         -Account is the account whose allowance ran out. Choosing another one with
         `phasekit account` ends the wait at the next tick: the limit being waited for no
         longer applies to the claude that runs next.
+
+        -SwitchAccounts ("switchAccounts") looks at every account at each tick, not only
+        the one waited on: one whose record no longer applies - its time has passed, or its
+        directory holds another login now - is chosen and the wait ends, said in the log and
+        the journal. Measured 2026-11-21: account b got its own login back at 20:06, and the
+        run went on waiting for main until a person typed `phasekit account b`.
     #>
     param(
         [Parameter(Mandatory)] [datetime] $Deadline,
         [string] $LogPath,
         [string] $Account,
+        [switch] $SwitchAccounts,
         # How often the account is looked at again. Tests shorten it.
         [int] $PollSeconds = 60
     )
@@ -1596,6 +1603,7 @@ function Wait-UntilDeadline {
                 $note = "$script:NoteMarker Account switched to $switchedTo - resuming now instead of waiting out the limit on $Account."
                 Write-Host $note -ForegroundColor Yellow
                 if ($LogPath) { Add-Content -LiteralPath $LogPath -Value $note }
+                Write-AutoProgress "  account switched to $switchedTo - the wait on $Account ends"
                 break
             }
             $loginNow = Get-AccountLogin -Dir $accountDir
@@ -1603,7 +1611,19 @@ function Wait-UntilDeadline {
                 $note = "$script:NoteMarker Account $Account now holds another login - resuming now instead of waiting out the old one's limit."
                 Write-Host $note -ForegroundColor Yellow
                 if ($LogPath) { Add-Content -LiteralPath $LogPath -Value $note }
+                Write-AutoProgress "  account $Account holds another login - the wait ends"
                 break
+            }
+            if ($SwitchAccounts) {
+                $free = Select-FreeAccount -Exclude $Account
+                if ($free) {
+                    Set-ActiveAccount -Name $free.name | Out-Null
+                    $note = "$script:NoteMarker Account $($free.name) is usable again (its limit no longer applies) - switching to it and resuming now instead of waiting out the limit on $Account."
+                    Write-Host $note -ForegroundColor Yellow
+                    if ($LogPath) { Add-Content -LiteralPath $LogPath -Value $note }
+                    Write-AutoProgress "  account $($free.name) is usable again - switched to it, the wait on $Account ends"
+                    break
+                }
             }
         }
 
@@ -1620,10 +1640,18 @@ function Wait-UntilDeadline {
 
 $script:LimitPattern = 'usage limit|session limit|weekly limit|rate limit|resets at|resets \d|\b429\b'
 
+# What agy says when its Google login is gone. Measured 2026-11-20 on agy 1.5.12, a call
+# after the machine woke with no network yet: "Authentication required. Please visit the URL
+# to log in:", the OAuth URL, "Waiting for authentication (timeout 60s)... Or, paste the
+# authorization code here", then "error: authentication failed or timed out". Its own log
+# says "You are not logged into Antigravity". Read as a stop, it was worth nothing more.
+$script:AgyAuthPattern = 'Authentication required|authentication failed or timed out|accounts\.google\.com/o/oauth2|not logged into Antigravity'
+
 # What Claude Code says when the account's login is gone. Measured 2026-11-16: an account
 # unused for a while answered every call with the first of these, and the run read it as a
-# usage limit because an older limit message was still in the log's tail.
-$script:AuthPattern = 'Failed to authenticate|OAuth (session|token) (has )?expired|authentication_failed|Invalid API key|Please run /login|Not logged in'
+# usage limit because an older limit message was still in the log's tail. agy's words for
+# the same are part of it: the backend that ran says whose login it is.
+$script:AuthPattern = 'Failed to authenticate|OAuth (session|token) (has )?expired|authentication_failed|Invalid API key|Please run /login|Not logged in|' + $script:AgyAuthPattern
 
 # phasekit writes its own notes into the agent's log so `logs -Follow` shows a run that
 # is waiting rather than a log that simply stopped. Those notes say "usage limit" — so
@@ -1844,6 +1872,13 @@ function Get-ResetWaitMinutes {
         reaching it. So: sleep until the announced time when there is one, and fall back
         to the fixed interval when there is not.
 
+        Antigravity says how long instead, measured on agy 1.5.12 (2026-11-19):
+
+            Individual quota reached. ... Resets in 4h34m50s.
+
+        That is read too (days, hours, minutes and seconds, as many as it gives), with the
+        same margin. Waiting a fixed 20 minutes against it spent two retries for nothing.
+
         Returns $null when no reset time can be read.
     #>
     param([Parameter(Mandatory)] [string] $LogTail)
@@ -1855,9 +1890,24 @@ function Get-ResetWaitMinutes {
     $m = [regex]::Matches($LogTail, '(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?')
     $g = $null
     for ($i = $m.Count - 1; $i -ge 0; $i--) {
-        if ($m[$i].Groups[2].Success -or $m[$i].Groups[3].Success) { $g = $m[$i].Groups; break }
+        if ($m[$i].Groups[2].Success -or $m[$i].Groups[3].Success) { $g = $m[$i]; break }
     }
+
+    # "Resets in 4h34m50s": a duration, with no time zone to get wrong. The later of the two
+    # forms in the tail is the newer message.
+    $d = [regex]::Matches($LogTail, '(?i)resets\s+in\s+((?:\d+[dhms])+)(?![a-z])')
+    if ($d.Count -gt 0 -and (-not $g -or $d[$d.Count - 1].Index -gt $g.Index)) {
+        $seconds = 0.0
+        foreach ($part in [regex]::Matches($d[$d.Count - 1].Groups[1].Value, '(\d+)([dhms])', 'IgnoreCase')) {
+            $n = [double] $part.Groups[1].Value
+            $seconds += $n * @{ d = 86400; h = 3600; m = 60; s = 1 }[$part.Groups[2].Value.ToLowerInvariant()]
+        }
+        if ($seconds -le 0) { return $null }
+        return [int] ([math]::Ceiling($seconds / 60) + 2)
+    }
+
     if (-not $g) { return $null }
+    $g = $g.Groups
 
     $hour = [int] $g[1].Value
     $min = if ($g[2].Success) { [int] $g[2].Value } else { 0 }
@@ -2661,12 +2711,23 @@ function Invoke-Agent {
     try {
         $exe = $cmd.exe
         $runArgs = @($cmd.args)
-        & $exe @runArgs 2>&1 | ForEach-Object {
+        $agyLoginGone = $false
+        $render = {
             $line = [string] $_
             Add-LogLine -LogPath $LogPath -Line $line
             Write-StreamLine -Line $line -SessionFile $SessionFile
+            # What agy itself wrote outside its JSON stream: its words for a lost login.
+            if ($cmd.backend -eq 'agy' -and -not $line.TrimStart().StartsWith('{') -and $line -match $script:AgyAuthPattern) { $agyLoginGone = $true }
         }
+        if ($cmd.backend -eq 'agy') {
+            # Standard input closed: agy without a login asks for an authorization code on
+            # it, and an unattended run has nobody to type one (measured 2026-11-20).
+            @() | & $exe @runArgs 2>&1 | ForEach-Object -Process $render
+        }
+        else { & $exe @runArgs 2>&1 | ForEach-Object -Process $render }
         $code = $LASTEXITCODE
+        # A lost login is a failure whatever agy's exit code says, so the retry loop reads why.
+        if ($code -eq 0 -and $agyLoginGone) { $code = 1 }
         if (Stop-StallGuard -Guard $guard) {
             $script:LastAgentStalled = $true
             $note = "$script:NoteMarker No output for $($script:StallMinutes) min: the agent was stuck and has been stopped."
@@ -2878,6 +2939,33 @@ function Invoke-AgentWithLimitRetry {
     }
 }
 
+# The CLIs whose login went in this process: agy, once it asked for a new Google login. A
+# sequence skips their models in limitFallback for the rest of the run (Invoke-Auto), since
+# every one of them would meet the same refusal, and a person has to log in again.
+$script:LoginGone = @{}
+
+function Test-AgentLoginGone {
+    <# Whether the CLI that runs -Model has lost its login in this run. #>
+    param([string] $Model)
+    return $script:LoginGone.ContainsKey((Get-AgentBackend $Model))
+}
+
+function Set-AgentLoginGone {
+    <#
+        Writes down that -Backend's login is gone. The first time, one line in the journal
+        and a notice that says how to log in again; after that, nothing more is said.
+    #>
+    param([Parameter(Mandatory)] [string] $Backend, $Config, [string] $Phase)
+    if ($script:LoginGone.ContainsKey($Backend)) { return }
+    $script:LoginGone[$Backend] = Get-Date
+    $how = 'run  agy  in a terminal, then log in'
+    Write-AutoProgress "$Phase : the Antigravity (agy) login is gone - agy models are skipped for the rest of this run. To log in again: $how"
+    if ($Config -and $Config.notify) {
+        Send-PhaseKitNotice -Kind 'attention' -Title 'phasekit: agy needs a login' `
+            -Message "agy asked for a new Google login, so the run goes on without it.`n`nTo log in again: $how."
+    }
+}
+
 function Invoke-AgentRetries {
     <#
         Runs the agent, and when it stops because the subscription allowance ran out,
@@ -2943,6 +3031,12 @@ function Invoke-AgentRetries {
             return $exit
         }
 
+        # agy's login is gone: no wait brings it back, and it is the same for every agy model.
+        # Said once, in the journal and as a notice; the sequence skips agy from here on.
+        if ($reason -eq 'auth' -and $script:LastAgentBackend -eq 'agy') {
+            Set-AgentLoginGone -Backend 'agy' -Config $Config -Phase $Phase
+        }
+
         # A Claude account's allowance ran out, or its login did. Write it down, so no later
         # switch comes back to it too soon; then, with "switchAccounts", carry on at once
         # under an account that is not spent, in the same conversation. That comes before
@@ -2984,7 +3078,8 @@ function Invoke-AgentRetries {
         # Only the sequence asks for this; a run by hand waits as it always did.
         # A login that expired is the same for that: another CLI has its own.
         if ($reason -in @('limit', 'auth') -and $script:AllowLimitFallback -and @($Config.limitFallback).Count -gt 0) {
-            $why = if ($reason -eq 'auth') { 'The account''s login has expired.' } else { 'Usage limit reached.' }
+            $why = if ($reason -eq 'auth' -and $script:LastAgentBackend -eq 'agy') { 'The Antigravity (agy) login is gone; agy is skipped for the rest of this run.' }
+                   elseif ($reason -eq 'auth') { 'The account''s login has expired.' } else { 'Usage limit reached.' }
             $note = "$script:NoteMarker $why Handing the target to the next model in limitFallback instead of waiting."
             Write-Host ''
             Write-Host $note -ForegroundColor Yellow
@@ -2994,6 +3089,17 @@ function Invoke-AgentRetries {
             # The list as this run's config has it: the sequence may have read its own
             # copy before phasekit.json changed on the branch this target runs on.
             $script:LimitFallbackList = @($Config.limitFallback)
+            return $exit
+        }
+
+        if ($reason -eq 'auth' -and $script:LastAgentBackend -eq 'agy') {
+            Write-Host ''
+            Write-Host 'The Antigravity (agy) login is gone. Waiting would change nothing.' -ForegroundColor Red
+            Write-Host 'Log in again, then carry on:' -ForegroundColor Red
+            Write-Host '    agy      in a terminal, then log in' -ForegroundColor Cyan
+            Write-Host "    phasekit continue $Phase" -ForegroundColor Cyan
+            Write-Host "Full log: $LogPath" -ForegroundColor Red
+            $script:LastStopReason = 'auth'
             return $exit
         }
 
@@ -3060,24 +3166,28 @@ function Invoke-AgentRetries {
             $source = if ($announced) { 'until the announced reset' } else { 'fixed interval' }
             $resumeAt = (Get-Date).AddMinutes($wait).ToString('HH:mm')
             $note = "$script:NoteMarker Usage limit reached. Waiting $wait min ($source), resuming at ~$resumeAt (attempt $attempt of $($Config.maxRetries))."
-            # Only a spent allowance is worth leaving for another account; a dropped link
-            # is the same on all of them.
-            $waitAccount = (Get-ActiveAccount).name
-            if (@(Get-ClaudeAccounts).Count -gt 1) {
+            # Only a spent Claude allowance is worth leaving for another account; a dropped
+            # link is the same on all of them, and agy's quota is not a Claude account's.
+            $waitAccount = if ($script:LastAgentBackend -eq 'claude') { (Get-ActiveAccount).name } else { '' }
+            if ($waitAccount -and @(Get-ClaudeAccounts).Count -gt 1) {
                 $note += " Or carry on now under another account:  phasekit account next"
             }
         }
         Write-Host ''
         Write-Host $note -ForegroundColor Yellow
         # Into the log too, so `phasekit logs -Follow` shows a run that is waiting rather
-        # than a log that simply stopped.
+        # than a log that simply stopped; and into the journal, which is where a person looks
+        # first. Measured 2026-11-19: a wait the machine slept through for 16 hours had no
+        # line there, and read as a runner that had stopped without a word.
         Add-Content -LiteralPath $LogPath -Value ''
         Add-Content -LiteralPath $LogPath -Value $note
+        Write-AutoProgress ("$Phase : " + $note.Substring($script:NoteMarker.Length + 1))
 
         Set-MachineAwake
         try {
             $account = if ($reason -eq 'transient') { '' } else { $waitAccount }
-            Wait-UntilDeadline -Deadline (Get-Date).AddMinutes($wait) -LogPath $LogPath -Account $account
+            Wait-UntilDeadline -Deadline (Get-Date).AddMinutes($wait) -LogPath $LogPath -Account $account `
+                -SwitchAccounts:([bool] $Config.switchAccounts)
         }
         finally { Set-MachineAwake -Off }
 
@@ -6417,6 +6527,20 @@ function Get-DoctorFindings {
                 }
             }
         }
+
+        # Two account directories that hold the same login share one allowance: switching
+        # from one to the other gains nothing. Measured 2026-11-21: for hours main and b held
+        # the same login, and both were recorded spent until the one reset.
+        $seen = [ordered]@{}
+        foreach ($a in @(Get-ClaudeAccounts)) {
+            $login = Get-AccountLogin -Dir $a.dir
+            if (-not $login) { continue }
+            if ($seen.Contains($login)) { $seen[$login] = @($seen[$login]) + @($a) } else { $seen[$login] = @($a) }
+        }
+        foreach ($group in @($seen.Values | Where-Object { @($_).Count -gt 1 })) {
+            $names = (@($group | ForEach-Object { $_.name })) -join ' and '
+            & $add 'warning' "accounts $names" 'hold the same Claude login, so they share one allowance and switching between them gains nothing' "log one of them into its own subscription:  `$env:CLAUDE_CONFIG_DIR = '$(@($group)[-1].dir)'; claude auth login"
+        }
     }
 
     # Antigravity: the CLI, then every slug against the models this account has.
@@ -6427,9 +6551,35 @@ function Get-DoctorFindings {
             & $add 'error' 'agy' "$(& $list $agyModels) need the Antigravity CLI (agy), which is not installed" 'install it: https://antigravity.google/docs/getting-started?tab=cli'
         }
         else {
+            # The list, and whether agy's Google login still holds. `agy models` prints the
+            # list either way; its own log says whether it logged in ("OAuth: authenticated
+            # successfully as ..."), measured on agy 1.5.12, which takes --log-file before the
+            # subcommand. Free, as the list is. An agy that does not know the flag is asked
+            # for the list alone, and its login cannot be told.
+            $agyLog = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-agy-' + [guid]::NewGuid().ToString('N') + '.log')
             $lines = @(); $code = 0
-            try { $lines = @(& $agyExe models 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
+            try { $lines = @(@() | & $agyExe --log-file $agyLog models 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
             catch { $lines = @($_.Exception.Message); $code = 1 }
+            $loginKnown = $true
+            if ($code -ne 0 -and ($lines -join "`n") -match 'log-file') {
+                $loginKnown = $false
+                try { $lines = @(@() | & $agyExe models 2>&1 | ForEach-Object { [string] $_ }); $code = $LASTEXITCODE }
+                catch { $lines = @($_.Exception.Message); $code = 1 }
+            }
+            $loggedIn = $false
+            if (Test-Path -LiteralPath $agyLog) {
+                try { $loggedIn = [bool] ((Get-Content -LiteralPath $agyLog -Raw) -match 'authenticated successfully') } catch { }
+                Remove-Item -LiteralPath $agyLog -Force -ErrorAction SilentlyContinue
+            }
+            if ($code -eq 0 -and $loginKnown -and -not $loggedIn) {
+                # An error when agy is all limitFallback has: a spent Claude allowance would
+                # then have nowhere to go, and the run would wait for its reset.
+                $fallbacks = @(@($Config.limitFallback) | Where-Object { $_ })
+                $only = $fallbacks.Count -gt 0 -and @($fallbacks | Where-Object { (Get-AgentBackend $_) -ne 'agy' }).Count -eq 0
+                $level = if ($only) { 'error' } else { 'warning' }
+                $then = if ($only) { ', and agy is the only limitFallback' } else { '' }
+                & $add $level 'agy' "is not logged in (its Google login is gone or expired), so $(& $list $agyModels) would fail$then" 'run  agy  in a terminal, then log in'
+            }
             if ($code -ne 0) {
                 & $add 'error' 'agy' "agy models failed (exit $code): $(@($lines | Where-Object { $_.Trim() }) | Select-Object -Last 1)" 'run  agy models  in a terminal: agy may need a login'
             }

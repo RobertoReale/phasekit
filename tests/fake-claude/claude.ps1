@@ -57,7 +57,17 @@ if ($env:PK_CLAUDE_AUTH_ACCOUNTS -and (@($env:PK_CLAUDE_AUTH_ACCOUNTS -split ','
 }
 # PK_CLAUDE_LIMIT_KINDS=resume: only those kinds of call meet the limit (a fix round, say).
 $spentKind = $env:PK_CLAUDE_LIMIT_KINDS -and (@($env:PK_CLAUDE_LIMIT_KINDS -split ',') -contains $kind)
-if (($env:PK_CLAUDE_LIMIT -eq '1' -or $spentHere -or $spentKind) -and $kind -notin @('review', 'arbiter')) {
+# PK_CLAUDE_LIMIT_MODELS=sonnet: only calls on those models meet it.
+$spentModel = $env:PK_CLAUDE_LIMIT_MODELS -and (@($env:PK_CLAUDE_LIMIT_MODELS -split ',') -contains (Get-Arg '--model'))
+# PK_CLAUDE_LIMIT_LOGINS=<accountUuid>: the subscription logged into CLAUDE_CONFIG_DIR is
+# spent, whichever directory holds it. Another login in the same directory is not.
+$spentLogin = $false
+if ($env:PK_CLAUDE_LIMIT_LOGINS -and $env:CLAUDE_CONFIG_DIR) {
+    $cj = Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json'
+    $m = if (Test-Path -LiteralPath $cj) { [regex]::Match((Get-Content -LiteralPath $cj -Raw), '"accountUuid"\s*:\s*"([^"]+)"') }
+    $spentLogin = [bool] ($m -and $m.Success -and (@($env:PK_CLAUDE_LIMIT_LOGINS -split ',') -contains $m.Groups[1].Value))
+}
+if (($env:PK_CLAUDE_LIMIT -eq '1' -or $spentHere -or $spentKind -or $spentModel -or $spentLogin) -and $kind -notin @('review', 'arbiter')) {
     '{"type":"system","subtype":"init","session_id":"' + $sid + '","cwd":"."}'
     # The real CLI prints this on stderr, which the runner's 2>&1 captures; a script's
     # [Console]::Error would bypass that, so it goes to the output here.

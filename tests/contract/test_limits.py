@@ -162,6 +162,9 @@ def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo,
     # "resets 9pm" is honoured when it is at most twelve hours away; otherwise waitMinutes.
     assert (source == "fixed interval" and minutes == 45) or (source != "fixed interval" and 0 < minutes <= 722), note.group(0)
     assert "Or carry on now under another account:  phasekit account next" in note.group(0)
+    # In the journal too (PLAN.md 1.14): a wait with no line there reads as a stopped runner.
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting \d+ min .*resuming at ~\d\d:\d\d", line)
+               for line in state.journal()), state.journal()
 
     switched = time.monotonic()
     assert phasekit("account", "b").code == 0
@@ -242,6 +245,28 @@ def test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in(empty_
     assert calls(phasekit) == ["run sonnet medium"]
     assert "/login" in r.output
     assert not merged(empty_repo)
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_lost_agy_login_skips_agy_and_the_run_goes_on(empty_repo, phasekit, state):
+    """
+    PLAN.md 1.14: agy's Google login is gone (an OAuth URL, a wait for a code, "authentication
+    failed or timed out", as agy 1.5.12 said on 2026-11-20). Every agy model is skipped for the
+    rest of the run, said once in the journal with how to log in, and the next fallback carries
+    on. agy found its standard input closed, so it could not wait on it for a code.
+    """
+    add_plan(empty_repo, {"limitFallback": [FALLBACK, "agy:gemini-fake", "haiku"]}, good=True)
+    r = auto(phasekit, PK_CLAUDE_LIMIT_MODELS="sonnet", PK_AGY_AUTH=1, PK_AGY_AUTH_SECONDS=1)
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake ", "run haiku medium"]
+    journal = state.journal()
+    assert sum("the Antigravity (agy) login is gone" in line for line in journal) == 1, journal
+    assert any("To log in again: run  agy  in a terminal, then log in" in line for line in journal), journal
+    assert any("skipping agy:gemini-fake in limitFallback - its login is gone" in line for line in journal), journal
+    assert any(f"login gone on {FALLBACK} - handing over to haiku" in line for line in journal), journal
+    assert "that CLI's login is gone" in phasekit.fake_file("prompts.txt").split("=== run\n")[-1]
+    assert (phasekit.fake_file("stdin.txt") or "").strip() == "eof"
 
 
 # --- limitFallback ------------------------------------------------------------------------
