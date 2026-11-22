@@ -45,6 +45,16 @@ with open(sys.argv[2], "a", encoding="utf-8") as f:
 """
 
 
+def account_login(config_dir):
+    """The accountUuid Claude Code keeps in <config dir>/.claude.json, or '' (Get-AccountLogin)."""
+    try:
+        with open(os.path.join(config_dir, ".claude.json"), encoding="utf-8-sig") as f:
+            m = re.search(r'"accountUuid"\s*:\s*"([^"]+)"', f.read())
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
 def start_orphan(fake):
     """
     A sleeper naming the project on its command line, started by a process that exits at
@@ -150,7 +160,13 @@ def main():
         return 1
     # PK_CLAUDE_LIMIT_KINDS=resume: only those kinds of call meet the limit (a fix round, say).
     spent_kind = kind in [x.lower() for x in list_env("PK_CLAUDE_LIMIT_KINDS")]
-    if (env("PK_CLAUDE_LIMIT") == "1" or spent_here or spent_kind) and kind not in ("review", "arbiter"):
+    # PK_CLAUDE_LIMIT_MODELS=sonnet: only calls on those models meet it.
+    spent_model = get_arg(a, "--model").lower() in [x.lower() for x in list_env("PK_CLAUDE_LIMIT_MODELS")]
+    # PK_CLAUDE_LIMIT_LOGINS=<accountUuid>: the subscription logged into CLAUDE_CONFIG_DIR is
+    # spent, whichever directory holds it. Another login in the same directory is not.
+    spent_login = bool(config) and account_login(config).lower() in [x.lower() for x in list_env("PK_CLAUDE_LIMIT_LOGINS")]
+    if ((env("PK_CLAUDE_LIMIT") == "1" or spent_here or spent_kind or spent_model or spent_login)
+            and kind not in ("review", "arbiter")):
         print(init)
         # The real CLI prints this on stderr, which the runner's 2>&1 captures; the pwsh fake
         # writes it to its output, and so does this one.

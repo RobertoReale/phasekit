@@ -211,6 +211,63 @@ newest comes last.
   windows are a task of their own. Spend from other repositories on the same account (e.g.
   TabDeclutter) is not in these logs, which is why a measured size is smaller than the quota.
 
+## 1.14 A fallback CLI whose login is gone never stalls the run
+
+- **The premise, measured, is partly false.** The 16 hours of 2026-11-19/20 were the machine
+  asleep, not the runner waiting on agy. The phase log shows the second fixed 20-minute wait
+  beginning at 16:51, no 15-minute "still waiting" note, then agy's failure. The Windows System
+  log has `Kernel-Power` 187 at 16:58:40 (a user-mode process called `SetSuspendState`), sleep
+  at 16:58:46, wake at 09:14:44 the next morning. agy's own log (`cli-20261120_091544.log`)
+  starts at 09:15:44: DNS `no such host`, the token refresh fails, "Print mode: triggering
+  interactive OAuth", and at 09:16:50 the login times out. After that the runner did go on:
+  the next phase log is 2 min 17 s later, the network-error retry. What was real: none of the
+  waits wrote a journal line, and a lost agy login read as a plain stop (a scratch copy of
+  the old runner with the new fake: `run; resume; agy-fresh; agy-resume`, then "verify failed
+  - the branch has no commits on it", STOPPED, with "authentication failed or timed out" as the
+  agent's last words).
+- **Measured on agy 1.5.12**, for free: there is no `auth` or `login` subcommand;
+  `agy --log-file <f> models` works (the flag before the subcommand; `models --log-file` exits
+  1 with "flags provided but not defined"), and `<f>` has `OAuth: authenticated successfully
+  as <email>` when the login holds. In pwsh, `@() | & native` gives the child an EOF on
+  standard input, through a `.cmd` shim too.
+- **A lost agy login is `auth`** (`$script:AgyAuthPattern` / `AGY_AUTH_PATTERN`:
+  `Authentication required`, `authentication failed or timed out`, the OAuth URL, `not logged
+  into Antigravity`), added to the auth pattern. `$script:LoginGone` / `LOGIN_GONE` holds it for
+  the rest of the process; `Set-AgentLoginGone` writes the one journal line and the notice.
+  An agy run that prints such a line and exits 0 is read as exit 1.
+- **Decided: the duration form has no 12-hour cap.** "Resets in 4h34m50s" (d/h/m/s, units
+  attached) waits `ceil(seconds/60) + 2` minutes; the clock form keeps its cap. When both are in
+  the text, the later one wins.
+- **Decided: no fallback left after a lost login goes home.** `Invoke-RunWithFallback` skips
+  every model whose CLI's login is gone (a journal line each); with none left it goes back to
+  the target's own model and conversation (`continue`, or `finish` with no conversation of
+  that CLI), whose limit then waits as with no fallback. With the home model's CLI gone too, it
+  stops with `LastStopReason = 'auth'`, and `Invoke-Auto` says how to log in. Not in Python yet:
+  the sequence runner is not ported (3.13/3.14 copy this).
+- **The wait.** `Wait-UntilDeadline -SwitchAccounts` / `wait_until_deadline(switch_accounts=)`:
+  each poll also runs `Select-FreeAccount -Exclude $Account`, and one whose record no longer
+  applies is switched to, with a log note and a journal line. Every wait, a limit's or a
+  dropped link's, now writes its note to the journal too. An agy quota's wait names no Claude
+  account and offers no "phasekit account next".
+- **The doctor**: the same-login warning (accounts grouped by `Get-AccountLogin`) and the agy
+  login check (`agy --log-file <tmp> models`, falling back to plain `agy models` when the flag
+  is unknown, and then the login is not judged). Same wording and levels in `cli.py`.
+- **Tests.** pwsh: `models-agy-login.tests.ps1` (next fallback, the reset time, standard input
+  closed: the Python fake through `agy.cmd` records `eof`), `models-account-wait.tests.ps1`
+  (back to Claude, the wait ended by b's or main's new login, under a minute), shared
+  `agy-login.setup.ps1`; cases in `doctor`, `accounts` and `antigravity`. Contract:
+  `test_doctor_says_when_agy_is_not_logged_in` and
+  `test_doctor_warns_about_two_accounts_with_one_login` (models/limits/config: both impls),
+  `test_a_lost_agy_login_skips_agy_and_the_run_goes_on` and a journal check on the wait
+  (streams/runs/sequence: pwsh until those areas are ported). Hand checks: `stop_reason` and
+  `reset_wait_minutes` against pwsh on 14 texts, all the same; `wait_until_deadline` with
+  `switch_accounts` switched to main within 15 s, log and journal lines as pwsh's.
+- **Noticed, not changed:** `ES_SYSTEM_REQUIRED` does not refuse an explicit
+  `SetSuspendState`, so nothing in the runner can keep a machine up that is told to sleep.
+  agy's quota text "Individual quota reached ..." on its own (without `RESOURCE_EXHAUSTED` or a
+  result event) is not matched by the Claude limit pattern, so `Get-StopReason` on that line
+  alone says `stop`. In a real log it comes inside agy's result event and reads as `limit`.
+
 ## 2.2 The contract harness
 
 - **`pyproject.toml` has no `[build-system]`**, so `uv run --extra dev` installs only pytest and

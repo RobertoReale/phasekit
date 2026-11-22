@@ -31,7 +31,10 @@ root, `Test-Case`, `New-Project`, `Invoke-Sequence`) lives in `models.setup.ps1`
 `review.setup.ps1` and `arbiter.setup.ps1`. These are dot-sourced and are not test files
 themselves: the runner only picks up `*.tests.ps1`. `antigravity-readonly` (a read-only agy run
 refused a command) uses `arbiter.setup.ps1` too, with the fake agy put on `PATH` before the fake
-claude.
+claude. `models-agy-login` (a lost agy login, agy's reset time, agy's closed standard input) and
+`models-account-wait` (the way back to Claude, and a wait ended by another account's login)
+share `agy-login.setup.ps1`: a runner started in a process of its own, and a login changed
+while the run waits (PLAN.md 1.14).
 
 No test spends real quota. Everything that would call `claude` or `agy` calls a fake CLI
 found first on `PATH`.
@@ -102,8 +105,11 @@ and writes the stream-json the runner reads.
 Two more answer `phasekit doctor` and are not calls: nothing is recorded for them.
 `claude auth status` exits 0, or 1 for an account `PK_CLAUDE_LOGGED_OUT` names, and
 `agy models` prints agy 1.5.11's list shape (a `Fetching available models...` line, then
-`<id><tab><label>`) for the models `PK_AGY_MODELS` names. `doctor.tests.ps1` drives both; it
-never runs `doctor -Live`.
+`<id><tab><label>`) for the models `PK_AGY_MODELS` names. `agy --log-file <f> models` (the
+flag before the subcommand, as agy 1.5.12 takes it) also writes to `<f>` the line agy's own log
+has when its Google login holds (`OAuth: authenticated successfully as ...`), or with
+`PK_AGY_AUTH=1` one that says it is not logged in. `doctor.tests.ps1` drives both; it never
+runs `doctor -Live`.
 
 ### Environment variables
 
@@ -119,6 +125,8 @@ never runs `doctor -Live`.
 | `PK_CLAUDE_LIMIT` | claude | `1`: every run and resume meets the usage limit |
 | `PK_CLAUDE_LIMIT_ACCOUNTS` | claude | those accounts (the last segment of `CLAUDE_CONFIG_DIR`) meet the limit |
 | `PK_CLAUDE_LIMIT_KINDS` | claude | those kinds of call meet the limit (`resume`, say) |
+| `PK_CLAUDE_LIMIT_MODELS` | claude | calls with those `--model` values meet the limit (`sonnet`, say: the fallback `haiku` does not) |
+| `PK_CLAUDE_LIMIT_LOGINS` | claude | calls under an account whose `.claude.json` holds one of those `accountUuid`s meet the limit: a login, not a directory, is what is spent |
 | `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
 | `PK_CLAUDE_LOGGED_OUT` | claude | `claude auth status` reports those accounts (the last segment of `CLAUDE_CONFIG_DIR`, `.claude` when unset) logged out and exits 1 |
 | `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
@@ -130,6 +138,9 @@ never runs `doctor -Live`.
 | `PK_ORPHAN` | claude (Python fake only) | `1`: the first run leaves a sleeper running whose parent has exited, naming the project on its command line (Windows) |
 | `PK_FINAL` | claude (Python fake only) | `<text>`: a `run` call ends with this final message (newlines kept) instead of `Done.` and an empty `LESSONS` block; the contract's lessons tests put the block they need in it |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
+| `PK_AGY_RESET` | agy | with `PK_AGY_LIMIT`: the quota error says `Resets in <value>` (`4h34m50s`, say) |
+| `PK_AGY_AUTH` | agy | `1`: every call answers as agy 1.5.12 did with its login gone (`Authentication required`, an OAuth URL, a wait for a code, `authentication failed or timed out`), exit 1; and `agy --log-file <f> models` logs no login |
+| `PK_AGY_AUTH_SECONDS` | agy (Python fake only) | with `PK_AGY_AUTH`: how long it waits for a code on standard input (default 3) |
 | `PK_AGY_REVIEWS` | agy | the agy reviewer's own verdicts |
 | `PK_AGY_DENY` | agy | `n`: the first `n` `review` calls, and the first `n` `arbiter` calls, are refused a command the way agy 1.5.11 refuses one (a failed `run_command` step, a stderr line, a `SUCCESS` result with an empty response and `denied_actions`). A refused call uses up no verdict |
 
@@ -148,10 +159,12 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `times.txt` | claude (Python fake only) | `<kind> <epoch seconds>`: when the call started, with `PK_STALL` set |
 | `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1` |
 | `hosts.txt` | claude (Python fake only) | with `PK_STALL=killhost`: `runner <pid>` and `killed <pid>`, or `refused ...` when the repository or the runner fails the checks |
+| `stdin.txt` | agy (Python fake only) | with `PK_AGY_AUTH=1`: what the wait for a code found on standard input: `eof` (closed), `line` (one was typed) or `open` (nothing, until the wait ran out) |
 
 `PK_STALL` and `PK_ORPHAN` exist in the Python fake only: the pwsh fake is a script the runner
 runs inside its own process, which can neither go silent apart from it nor leave a process
-behind. `PK_FINAL` is there only because the contract is its only user. Every contract run
+behind. The same goes for `PK_AGY_AUTH_SECONDS` and `stdin.txt`: only a process of its own has
+a standard input of its own. `PK_FINAL` is there only because the contract is its only user. Every contract run
 uses the Python fake (`tests/fakes`), under either implementation.
 
 A prompt longer than phasekit puts on a command line (8,000 characters) comes as a short one

@@ -86,6 +86,28 @@ try {
     $prose = '{"event":"step_update","step_update":{"conversation_id":"c","state":"DONE","step_type":"agent_response","text_delta":"the quota module is exhausted of ideas"}}'
     Test-Case 'the agent''s own words never make a limit' (Get-StopReason -LogTail $prose) 'stop'
 
+    # agy 1.5.12 on 2026-11-20, its login gone: an OAuth URL, a wait for a code, then this.
+    $lost = @(
+        'Authentication required. Please visit the URL to log in:'
+        '  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com'
+        'Error: authentication timed out.'
+        'error: authentication failed or timed out'
+        '{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"finished_reason":"error"}'
+    ) -join "`n"
+    Test-Case 'a lost agy login is a login, not a stop' (Get-StopReason -LogTail $lost) 'auth'
+    Test-Case 'and so is the doctor''s word for it' (Get-StopReason -LogTail 'You are not logged into Antigravity.') 'auth'
+    # agy's quota says when it comes back, as a duration.
+    $resets = @(
+        '{"event":"result","result":{"conversation_id":"c-3","status":"ERROR","response":"","error":"RESOURCE_EXHAUSTED: Individual quota reached. Resets in 4h34m50s."}}'
+        'error: RESOURCE_EXHAUSTED: Individual quota reached. Resets in 4h34m50s.'
+    ) -join "`n"
+    Test-Case 'a quota with a reset time is a limit' (Get-StopReason -LogTail $resets) 'limit'
+    Test-Case 'whose wait is until then, with two minutes to spare' (Get-ResetWaitMinutes -LogTail (Get-LimitSignal -LogTail $resets)) 277
+    Test-Case 'minutes alone' (Get-ResetWaitMinutes -LogTail 'quota reached. Resets in 34m50s') 37
+    Test-Case 'seconds alone' (Get-ResetWaitMinutes -LogTail 'quota reached. Resets in 50s') 3
+    Test-Case 'no time given: the fixed wait' ($null -eq (Get-ResetWaitMinutes -LogTail 'quota reached. Resets soon')) 'True'
+    Test-Case 'the later of a clock and a duration wins' (Get-ResetWaitMinutes -LogTail "resets 9pm (Europe/Rome)`nResets in 10m") 12
+
     Write-Host 'the loop, end to end'
 
     function New-Project([string] $Name, [hashtable] $Settings, [switch] $Good) {

@@ -118,6 +118,51 @@ def test_doctor_checks_agy_models_against_agy_models(repo, phasekit):
     assert fix("agy models   lists the ids this account has; name one of those") in r.lines, r.output
 
 
+@pytest.mark.area("models", "limits", "config")
+def test_doctor_says_when_agy_is_not_logged_in(repo, phasekit):
+    # PLAN.md 1.14: agy's own log (`agy --log-file <f> models`) says whether its Google login
+    # held. Gone, with agy all limitFallback has: an error, as a spent Claude allowance would
+    # then have nowhere to go. With another model after it: a warning.
+    set_config(repo, limitFallback=["agy:claude-opus-fake"])
+    r = phasekit("doctor")
+    assert r.code == 0, r.output
+    assert not any("logged in" in l for l in r.lines), r.output
+
+    r = phasekit("doctor", env={"PK_AGY_AUTH": "1"})
+    assert r.code == 1, r.output
+    assert finding("error", "agy", "is not logged in (its Google login is gone or expired), so "
+                   "agy:claude-opus-fake would fail, and agy is the only limitFallback") in r.lines, r.output
+    assert fix("run  agy  in a terminal, then log in") in r.lines, r.output
+    assert phasekit.fake_file("calls.txt") == ""
+
+    set_config(repo, limitFallback=["agy:claude-opus-fake", "haiku"])
+    r = phasekit("doctor", env={"PK_AGY_AUTH": "1"})
+    assert r.code == 0, r.output
+    assert finding("warning", "agy", "is not logged in (its Google login is gone or expired), so "
+                   "agy:claude-opus-fake would fail") in r.lines, r.output
+
+
+@pytest.mark.area("models", "limits", "config")
+def test_doctor_warns_about_two_accounts_with_one_login(repo, phasekit):
+    # Two account directories logged into the same subscription share one allowance
+    # (2026-11-21): switching between them gains nothing.
+    accounts = phasekit.home / "accounts"
+    for name in (".claude", ".claude-b"):
+        (accounts / name / "projects").mkdir(parents=True, exist_ok=True)
+        write(accounts / name / ".claude.json", '{ "oauthAccount": { "accountUuid": "one-login" } }\n')
+    set_config(repo, switchAccounts=True)
+    r = phasekit("doctor")
+    assert r.code == 0, r.output
+    assert finding("warning", "accounts main and b", "hold the same Claude login, so they share one allowance "
+                   "and switching between them gains nothing") in r.lines, r.output
+    assert fix("log one of them into its own subscription:  $env:CLAUDE_CONFIG_DIR = "
+               f"'{accounts / '.claude-b'}'; claude auth login") in r.lines, r.output
+
+    write(accounts / ".claude-b" / ".claude.json", '{ "oauthAccount": { "accountUuid": "other-login" } }\n')
+    r = phasekit("doctor")
+    assert not any("same Claude login" in l for l in r.lines), r.output
+
+
 # --- doctor -Live: one read-only agy run, against the fake agy (invariants 6 and 7) ---------
 
 

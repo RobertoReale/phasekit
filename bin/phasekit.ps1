@@ -1151,13 +1151,21 @@ What to do: $Next
     # session waits for its reset. Measured 2026-11-17: a fix round met two spent accounts
     # and waited three hours, because only a target's first run fell back.
     # Returns the exit code and, if it handed over, the model the target now belongs to.
+    #
+    # A fallback whose CLI has lost its login (agy, 2026-11-20) is skipped from then on, for
+    # the rest of the run. With nothing left to hand over to, the step goes back to the model
+    # it started on and its own conversation, and waits for that model's reset as it would
+    # with no fallback at all: the resume meets the limit, and the retry loop waits.
     function Invoke-RunWithFallback([string] $RunMode, [string] $Note = '') {
         $script:AllowLimitFallback = $true
         $script:LimitFallbackPending = $false
         $script:LimitFallbackList = $null
         $handedOver = $false
+        $homeModel = $Model; $homeEffort = $Effort
         try {
             $code = @(Invoke-Run -Mode $RunMode)[-1]
+            # The conversation that met the limit, to come back to.
+            $homeSession = $script:SessionId
             # The list comes from the run that decided to fall back: this sequence's own copy
             # of the config was read when it started, possibly from another branch's
             # phasekit.json (2026-11-16: a runner restarted on an older branch read an empty one).
@@ -1166,18 +1174,59 @@ What to do: $Next
             $fb = 0
             while ($script:LimitFallbackPending) {
                 $script:LimitFallbackPending = $false
-                $from = Format-ModelLabel -Model $(if ($Model) { $Model } else { $cfg.model }) -Effort $Effort
+                $current = if ($Model) { $Model } else { $cfg.model }
+                $from = Format-ModelLabel -Model $current -Effort $Effort
+                while ($fb -lt $fallbacks.Count -and (Test-AgentLoginGone -Model $fallbacks[$fb].model)) {
+                    Write-AutoProgress "$Phase : skipping $(Format-ModelLabel -Model $fallbacks[$fb].model -Effort $fallbacks[$fb].effort) in limitFallback - its login is gone"
+                    $fb++
+                }
                 if ($fb -ge $fallbacks.Count) {
+                    $homeSpec = if ($homeModel) { $homeModel } else { $cfg.model }
+                    if (Test-AgentLoginGone -Model $current) {
+                        if (Test-AgentLoginGone -Model $homeSpec) {
+                            # Every model this step could use has lost its login: a person's to fix.
+                            Write-AutoProgress "$Phase : no model left with a login - $from cannot carry on"
+                            $script:LastStopReason = 'auth'
+                            break
+                        }
+                        # Back to where the step started, in its own conversation.
+                        $Model = $homeModel; $Effort = $homeEffort; $handedOver = $false
+                        $label = Format-ModelLabel -Model $homeSpec -Effort $(if ($homeEffort) { $homeEffort } else { $cfg.effort })
+                        Write-AutoProgress "$Phase : no model left in limitFallback - back to $label, waiting for its reset"
+                        $script:AllowLimitFallback = $false
+                        $sessionFile = Get-SessionFile -Config $cfg -Phase $Phase
+                        if ($homeSession -and -not ($homeSession -match '^(?i)agy:' -and (Get-AgentBackend $homeSpec) -ne 'agy')) {
+                            $script:SessionId = $homeSession
+                            try { Set-Content -LiteralPath $sessionFile -Value $homeSession } catch { }
+                            $code = @(Invoke-Run -Mode 'continue')[-1]
+                        }
+                        else {
+                            $script:ExtraPrompt = ("The session on $from stopped because that CLI's login is gone, in the middle of " +
+                                                   "the task. You continue it; nothing of its work is lost." +
+                                                   $(if ($Note) { "`n`nIt had just been told this, and was acting on it:`n$Note" } else { '' }))
+                            try { $code = @(Invoke-Run -Mode 'finish')[-1] } finally { $script:ExtraPrompt = '' }
+                        }
+                        break
+                    }
                     Write-AutoProgress "$Phase : limitFallback exhausted - waiting for the reset on $from"
                     $script:AllowLimitFallback = $false
                     $code = @(Invoke-Run -Mode 'continue')[-1]
+                    # The last fallback's login can go while it waits for its reset (2026-11-20):
+                    # then the step goes back to where it started, as above.
+                    if ($code -ne 0 -and $script:LastStopReason -eq 'auth' -and (Test-AgentLoginGone -Model $current)) {
+                        $script:LimitFallbackPending = $true
+                        continue
+                    }
                     break
                 }
                 $next = $fallbacks[$fb]; $fb++
                 $Model = $next.model; $Effort = $next.effort
                 $handedOver = $true
-                Write-AutoProgress "$Phase : usage limit on $from - handing over to $(Format-ModelLabel -Model $next.model -Effort $next.effort)"
-                $script:ExtraPrompt = ("The session on $from stopped because its usage allowance ran out, in the middle of " +
+                $loginGone = Test-AgentLoginGone -Model $current
+                $what = if ($loginGone) { 'login gone' } else { 'usage limit' }
+                Write-AutoProgress "$Phase : $what on $from - handing over to $(Format-ModelLabel -Model $next.model -Effort $next.effort)"
+                $because = if ($loginGone) { "that CLI's login is gone" } else { 'its usage allowance ran out' }
+                $script:ExtraPrompt = ("The session on $from stopped because $because, in the middle of " +
                                        "the task. You continue it on another model; nothing of its work is lost." +
                                        $(if ($Note) { "`n`nIt had just been told this, and was acting on it:`n$Note" } else { '' }))
                 try { $code = @(Invoke-Run -Mode 'finish')[-1] } finally { $script:ExtraPrompt = '' }
@@ -1337,6 +1386,12 @@ What to do: $Next
 
         # An expired login is a person's to fix: a resume, a reply or a fix round would
         # each meet the same refusal. Say so now, in words that say what to do.
+        if ($exit -ne 0 -and $script:LastStopReason -eq 'auth' -and $script:LastAgentBackend -eq 'agy') {
+            Stop-Auto -Target $target -Why 'the Antigravity (agy) login is gone, and no other model could carry on' `
+                -Next ("Log in again: run  agy  in a terminal, then log in; then  phasekit resume.`n" +
+                       "  Nothing of $target is lost: its branch and its conversation are kept.")
+            return 1
+        }
         if ($exit -ne 0 -and $script:LastStopReason -eq 'auth') {
             $who = Get-ActiveAccount
             Stop-Auto -Target $target -Why "the Claude login of account $($who.name) has expired" `
@@ -1381,6 +1436,11 @@ What to do: $Next
             } else {
                 Write-Host ''
                 Write-Host "  $target hit a network error — resuming in 2 min (attempt $($tries + 1) of 5)." -ForegroundColor Yellow
+                # A wait, so it is said where a person looks: the journal and the log too,
+                # with when it ends.
+                $note = "network error - resuming in 2 min, at ~$((Get-Date).AddMinutes(2).ToString('HH:mm')) (attempt $($tries + 1) of 5)."
+                Write-AutoProgress "$target : $note"
+                if ($logNow) { try { Add-Content -LiteralPath $logNow.FullName -Value "$script:NoteMarker A $note" } catch { } }
                 Start-Sleep -Seconds 120
             }
 

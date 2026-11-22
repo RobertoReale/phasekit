@@ -10,7 +10,7 @@
 
 function Invoke-DoctorCommand($P, [hashtable] $Env) {
     # The doctor as a person runs it, with the test's own accounts, never the machine's.
-    $vars = @{ PK_FAKE_DIR = $P.fake; PK_CLAUDE_LOGGED_OUT = ''; PK_AGY_MODELS = ''; PHASEKIT_HOME = (Join-Path $P.repo 'home')
+    $vars = @{ PK_FAKE_DIR = $P.fake; PK_CLAUDE_LOGGED_OUT = ''; PK_AGY_MODELS = ''; PK_AGY_AUTH = ''; PHASEKIT_HOME = (Join-Path $P.repo 'home')
                PHASEKIT_CLAUDE_HOME = (Join-Path $P.repo 'home' 'accounts'); CLAUDE_CONFIG_DIR = '' }
     foreach ($k in $Env.Keys) { $vars[$k] = $Env[$k] }
     $saved = @{}
@@ -40,6 +40,26 @@ try {
     Test-Case 'and how to fix it' ($r.out -match 'fix: agy models') 'True'
     $r = Invoke-DoctorCommand $p @{ PK_AGY_MODELS = 'gemini-fake,no-such-model' }
     Test-Case 'the same model, listed by agy: exit 0' $r.code 0
+
+    # agy's Google login is gone (its own log does not say "authenticated successfully"). As
+    # the only limitFallback, an error: a spent Claude allowance would have nowhere to go.
+    $p = New-Project 'agy-out-only' @{ limitFallback = @('agy:claude-opus-fake') } -Good
+    $r = Invoke-DoctorCommand $p @{ PK_AGY_AUTH = '1' }
+    Test-Case 'agy logged out, the only fallback: exit 1' "$($r.code)|$($r.out -match 'ERROR\s+agy\s+is not logged in')|$($r.out -match 'agy is the only limitFallback')" '1|True|True'
+    Test-Case 'and how to log in' ($r.out -match 'fix: run\s+agy\s+in a terminal, then log in') 'True'
+    $p = New-Project 'agy-out-more' @{ limitFallback = @('agy:claude-opus-fake', 'haiku') } -Good
+    $r = Invoke-DoctorCommand $p @{ PK_AGY_AUTH = '1' }
+    Test-Case 'with haiku after it: a warning, exit 0' "$($r.code)|$($r.out -match 'WARNING\s+agy\s+is not logged in')|$($r.out -match 'only limitFallback')" '0|True|False'
+
+    # Two account directories logged into one subscription share one allowance.
+    $p = New-Project 'same-login' @{ switchAccounts = $true } -Good
+    Add-Accounts $p
+    foreach ($n in @('.claude', '.claude-b')) {
+        Set-Content -LiteralPath (Join-Path $p.repo 'home' 'accounts' $n '.claude.json') -Value '{ "oauthAccount": { "accountUuid": "one-login" } }'
+    }
+    $r = Invoke-DoctorCommand $p @{}
+    Test-Case 'two accounts, one login: a warning, exit 0' "$($r.code)|$($r.out -match 'WARNING\s+accounts main and b\s+hold the same Claude login')" '0|True'
+    Test-Case 'with how to log one of them in' ($r.out -match "fix: log one of them into its own subscription") 'True'
 
     # A logged-out account while another works: a warning, the sequence can start.
     $p = New-Project 'one-out' @{ switchAccounts = $true } -Good

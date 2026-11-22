@@ -134,6 +134,32 @@ try {
         $relog | Wait-Job | Remove-Job
         Test-Case 'the wait ends when the login changes' (((Get-Date) - $started).TotalSeconds -lt 15) $true
         Test-Case 'and says why' ((Get-Content -LiteralPath $log -Raw) -match 'now holds another login') $true
+
+        Write-Host 'with switchAccounts, a new login on another account ends the wait'
+        # 2026-11-21: the wait was on b, and the login that came back was main's. Each poll
+        # looks at every account; one whose record no longer applies is switched to.
+        Set-Content -LiteralPath (Join-Path $main '.claude.json') -Value '{ "oauthAccount": { "accountUuid": "main-old" } }'
+        Remove-Item -LiteralPath (Get-AccountLimitsFile) -Force
+        Set-AccountLimited -Name 'main' -Until (Get-Date).AddMinutes(90) -Accounts $accounts
+        Set-AccountLimited -Name 'b' -Until (Get-Date).AddMinutes(90) -Accounts $accounts
+        Set-ActiveAccount -Name 'b' -HomeDir $fakeHome | Out-Null
+        $script:AutoJournal = Join-Path $root 'journal.log'
+        $relog = Start-ThreadJob -ArgumentList (Join-Path $main '.claude.json') -ScriptBlock {
+            param($f) Start-Sleep -Seconds 2; Set-Content -LiteralPath $f -Value '{ "oauthAccount": { "accountUuid": "main-new" } }'
+        }
+        $log = Join-Path $root 'switch.log'
+        $started = Get-Date
+        Wait-UntilDeadline -Deadline (Get-Date).AddMinutes(30) -LogPath $log -Account 'b' -PollSeconds 1 -SwitchAccounts
+        $relog | Wait-Job | Remove-Job
+        Test-Case 'the wait ends when main is usable again' (((Get-Date) - $started).TotalSeconds -lt 15) $true
+        Test-Case 'and the next claude runs under main' (Get-ChosenAccountName) 'main'
+        Test-Case 'said in the log' ((Get-Content -LiteralPath $log -Raw) -match 'Account main is usable again') $true
+        Test-Case 'and in the journal' ((Get-Content -LiteralPath $script:AutoJournal -Raw) -match 'account main is usable again - switched to it, the wait on b ends') $true
+
+        $started = Get-Date
+        Wait-UntilDeadline -Deadline (Get-Date).AddSeconds(2) -Account 'main' -PollSeconds 1
+        Test-Case 'without -SwitchAccounts the deadline is waited out' (((Get-Date) - $started).TotalSeconds -ge 1.5) $true
+        $script:AutoJournal = $null
     }
     finally { $env:PHASEKIT_CLAUDE_HOME = $savedClaudeHome }
 }

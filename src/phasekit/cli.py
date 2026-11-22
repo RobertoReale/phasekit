@@ -26,7 +26,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -296,26 +298,74 @@ def _claude_findings(cfg: config_module.Config, claude_models: list[NamedModel])
     return out
 
 
-def _agy_findings(agy_models: list[NamedModel], agy_exe: str | None) -> list[DoctorFinding]:
-    """The Antigravity CLI, then every slug against the models `agy models` lists."""
+def _same_login_findings() -> list[DoctorFinding]:
+    """
+    Two account directories that hold the same login share one allowance: switching from one
+    to the other gains nothing. Measured 2026-11-21: for hours main and b held the same login,
+    and both were recorded spent until the one reset.
+    """
+    seen: dict[str, list[accounts_module.Account]] = {}
+    for a in accounts_module.claude_accounts():
+        login = accounts_module.account_login(a.dir)
+        if login:
+            seen.setdefault(login, []).append(a)
+    return [DoctorFinding("warning", "accounts " + " and ".join(a.name for a in group),
+                          "hold the same Claude login, so they share one allowance and switching between them "
+                          "gains nothing",
+                          f"log one of them into its own subscription:  {_login_fix(group[-1].dir)}")
+            for group in seen.values() if len(group) > 1]
+
+
+def _agy_models_run(agy_exe: str, args: list[str]) -> tuple[list[str], int]:
+    try:
+        done = subprocess.run([agy_exe, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, check=False)
+        return done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
+    except OSError as exc:
+        return [str(exc)], 1
+
+
+def _agy_findings(cfg: config_module.Config, agy_models: list[NamedModel],
+                  agy_exe: str | None) -> list[DoctorFinding]:
+    """The Antigravity CLI, whether its login holds, then every slug against `agy models`."""
     if not agy_models:
         return []
     if not agy_exe:
         return [DoctorFinding("error", "agy",
                               f"{_unique_specs(agy_models)} need the Antigravity CLI (agy), which is not installed",
                               "install it: https://antigravity.google/docs/getting-started?tab=cli")]
-    try:
-        done = subprocess.run([agy_exe, "models"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, check=False)
-        lines, code = done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
-    except OSError as exc:
-        lines, code = [str(exc)], 1
+    # The list, and whether agy's Google login still holds: `agy models` prints the list either
+    # way; its own log says whether it logged in ("OAuth: authenticated successfully as ..."),
+    # measured on agy 1.5.12, which takes --log-file before the subcommand. Free, as the list
+    # is. An agy that does not know the flag is asked for the list alone.
+    agy_log = os.path.join(tempfile.gettempdir(), f"phasekit-agy-{uuid.uuid4().hex}.log")
+    lines, code = _agy_models_run(agy_exe, ["--log-file", agy_log, "models"])
+    login_known = True
+    if code != 0 and "log-file" in "\n".join(lines).lower():
+        login_known = False
+        lines, code = _agy_models_run(agy_exe, ["models"])
+    logged_in = False
+    if os.path.exists(agy_log):
+        with contextlib.suppress(OSError), open(agy_log, encoding="utf-8", errors="replace") as f:
+            logged_in = "authenticated successfully" in f.read().lower()
+        with contextlib.suppress(OSError):
+            os.remove(agy_log)
+    out: list[DoctorFinding] = []
+    if code == 0 and login_known and not logged_in:
+        # An error when agy is all limitFallback has: a spent Claude allowance would then have
+        # nowhere to go, and the run would wait for its reset.
+        fallbacks = [config_module.ps_str(f) for f in cfg.limit_fallback if config_module.ps_truthy(f)]
+        only = bool(fallbacks) and all(models_module.agent_backend(f) == "agy" for f in fallbacks)
+        out.append(DoctorFinding("error" if only else "warning", "agy",
+                                 f"is not logged in (its Google login is gone or expired), so "
+                                 f"{_unique_specs(agy_models)} would fail"
+                                 + (", and agy is the only limitFallback" if only else ""),
+                                 "run  agy  in a terminal, then log in"))
     if code != 0:
         last = ([line for line in lines if line.strip()] or [""])[-1]
         return [DoctorFinding("error", "agy", f"agy models failed (exit {code}): {last}",
                               "run  agy models  in a terminal: agy may need a login")]
     known = {re.split(r"\s+", line.strip())[0].lower() for line in lines if line.strip()}
-    out: list[DoctorFinding] = []
     for m in agy_models:
         slug = re.sub(r"/.*$", "", re.sub(r"^agy:", "", m.spec, flags=re.IGNORECASE))
         if slug.lower() not in known:
@@ -348,8 +398,10 @@ def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], lis
         (agy_models if models_module.agent_backend(m.spec) == "agy" else claude_models).append(m)
 
     findings += _claude_findings(cfg, claude_models)
+    if claude_models:
+        findings += _same_login_findings()
     agy_exe = models_module.agy_executable() if agy_models else None
-    findings += _agy_findings(agy_models, agy_exe)
+    findings += _agy_findings(cfg, agy_models, agy_exe)
 
     for g in cfg.gates:
         given = g if isinstance(g, dict) else {}
