@@ -198,7 +198,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.15 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.16 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -276,7 +276,8 @@ fixes a stall guard that killed the runner's own console. 1.14 (added 2026-11-21
 after 3.11) fixes a fallback CLI whose expired login left the runner silent for 16 hours; it
 fixes both implementations, since the port of that area was already under way. 1.15 (added
 2026-11-22, run right after 1.14, both implementations) catches an agent that loops on
-compaction, re-reading instead of writing. The others
+compaction, re-reading instead of writing. 1.16 (added 2026-11-22, run right after 1.15)
+resumes the conversation after a passing error mid-run instead of stopping the sequence. The others
 run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
 copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
@@ -702,6 +703,50 @@ higher ceiling and the nudge within a minute, and a third pair leads to a fresh 
 that receives the notes. A real `claude -p --resume` in a test repository shows the
 context notice. The new tests and the contract test are green under both implementations, and
 the gates are green.
+
+### 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
+
+**Problem.** Measured in this sequence three times: at 2.6 on 2026-11-20 at 09:49, at 3.11 on
+2026-11-21 at 20:24, and at 1.15 on 2026-11-22 at 20:49. Each time the runner died with
+"Stream was not readable" (a .NET I/O exception) while it was reading the agent's output, and
+the agent kept running as an orphan. The conversation and the branch were intact each time, and
+`phasekit continue` carried on without trouble. Only the external supervisor kept the sequence
+going. Without it, the sequence would have waited for a person, overnight, over an error that a
+plain resume cures. 1.13 already reports such an error honestly ("stopped mid-run on an error").
+But it still stops, and the log keeps only the message, not where the error was thrown, so the
+cause was never found.
+
+**Change.**
+- **Find the cause.** When the run of a target throws, write the whole exception to the log and
+  the journal: `$_.Exception.ToString()` and `$_.ScriptStackTrace` (Python: the traceback).
+  Then look for the cause in the agent pipeline: `& $exe @runArgs 2>&1 | ForEach-Object
+  $render` in `Invoke-Agent`, its stdin handling, the stall guard, and the log readers that
+  open the file the agent is appending to. Try to reproduce it with the fake claude, with
+  long output and a detached runner. If the cause is found, fix it and add a test that fails
+  without the fix. If it cannot be reproduced, write down what was ruled out in
+  `docs/port-notes.md`.
+- **Resume, do not stop.** A mid-run error that is not a precondition (`AgentLaunched`
+  true, native commands still work) no longer ends the sequence. The runner stops the agent's
+  process tree, so no orphan is left. It writes the error in the journal and resumes the pinned
+  conversation, after 30 seconds, then 2 minutes. If the same target throws a third time, that
+  is the honest stop with today's note. If a fix round or a limit wait was under way, it
+  carries on from there. Precondition failures and "cannot start native commands" keep their
+  1.13 behaviour.
+- **Port:** both implementations. The agent invocation and the stream reader are already in
+  Python (3.9). The runner loop is ported in 3.14, which copies this.
+- **Tests:** the fake claude learns to make the runner's read throw mid-stream. The tests cover
+  one error (the same session is resumed and the target finishes), three errors (the honest
+  stop, with the stack trace in the log), no orphan process after an error, and a precondition
+  failure (still "could not start", with no retry). Add a contract test in the runs area.
+
+**Blast radius.** The runner loop in `bin/phasekit.ps1` (`Invoke-Auto`, around the catch
+that calls `Stop-Auto`), `Get-RunFailureStop` and `Invoke-Agent` in `lib/PhaseKit.ps1`, the
+same places in `src/phasekit/`, tests, `docs/troubleshooting.md`, `docs/port-notes.md`.
+
+**Done when.** With the fake claude, an error mid-stream leads to a resume of the same session
+within a minute, and the target merges. Three errors lead to a stop whose log holds the stack
+trace. No agent process outlives the error. The new tests and the contract test are green
+under both implementations, and the gates are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -1328,7 +1373,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.15 fixed
+measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.16 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1368,6 +1413,8 @@ its date:
    - an agent compacted twice with no change to the files is resumed with a higher ceiling and
      a nudge, then given a fresh conversation, and after every compaction it is shown its
      notes (1.15);
+   - a passing error mid-run resumes the same conversation, leaves no orphan agent, and only
+     a third error stops, with the stack trace in the log (1.16);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1385,7 +1432,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 9 fixes (1.7–1.15), about a day and a half.
+- **Phases 0–1:** 4 tasks done, and 10 fixes (1.7–1.16), about a day and a half.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1437,5 +1484,6 @@ Ticked only when the commit exists.
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
 - [x] 1.14 A fallback CLI whose login is gone never stalls the run
 - [ ] 1.15 An agent that loops on compaction is noticed and set back to work
+- [ ] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed
