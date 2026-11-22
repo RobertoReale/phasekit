@@ -83,6 +83,7 @@
     { "target": "3.10", "tier": "hard" },
     { "target": "3.11", "tier": "hard" },
     { "target": "1.14", "tier": "hard", "note": "fix found during 2.6: agy's expired login left the runner silent 16 hours" },
+    { "target": "1.15", "tier": "hard", "note": "fix found during 3.11: 30 compactions in one night, no code written" },
     { "target": "3.12", "tier": "standard" },
     { "target": "3.13", "tier": "standard" },
     { "target": "3.14", "tier": "hard" },

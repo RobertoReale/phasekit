@@ -198,7 +198,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.14 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.15 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -274,7 +274,9 @@ measured: a slow gate, Antigravity reviewers that end without a verdict, problem
 late, and a plan error the lint did not see. 1.13 (added 2026-11-19, run right after 2.4)
 fixes a stall guard that killed the runner's own console. 1.14 (added 2026-11-21, run right
 after 3.11) fixes a fallback CLI whose expired login left the runner silent for 16 hours; it
-fixes both implementations, since the port of that area was already under way. The others
+fixes both implementations, since the port of that area was already under way. 1.15 (added
+2026-11-22, run right after 1.14, both implementations) catches an agent that loops on
+compaction, re-reading instead of writing. The others
 run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
 copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
@@ -614,6 +616,78 @@ same places in `src/phasekit/`, tests, `docs/port-notes.md`.
 a minute. A wait on one spent account ends within a minute of another account's directory
 getting a new login. A quota with a reset time waits until that time. The runner never stays silent. The
 new tests and the contract test are green under both implementations, and the gates are green.
+
+### 1.15 An agent that loops on compaction is noticed and set back to work
+
+**Problem.** Measured in this sequence on 2026-11-21/22 (log `phase-3.11-20261121-212602.log`).
+Task 3.11 ran for 13 hours with 515 tool calls (Bash and Read only, not one Edit or Write)
+and 30 `compact_boundary` events. Its last messages kept saying "now I'm writing usage.py",
+and it never did. The cause is what compaction keeps. phasekit passed `--autocompact
+150000`, and the task needs several thousand lines of pwsh read closely. After a compaction
+Claude Code re-reads at most five recent files, and a file over 5,000 tokens comes back only
+as a path (https://code.claude.com/docs/en/context-window#what-survives-compaction). So the
+agent re-read the same sources, reached 150k again, and was compacted again. Nothing in
+phasekit noticed: the stall guard watches only silence, and this agent was never silent. The
+2026-11-22 stopgap in this repository raised the ceiling to 400k and added a git-ignored
+SessionStart hook that prints a notes file after each compaction. Both belong in the product.
+
+**Facts this task relies on** (read 2026-11-22):
+- Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and the Fable models run with a native 1M
+  window and, left alone, compact at about 967K. Opus 4.6 and Sonnet 4.6 without `[1m]` compact
+  at 200K. Any window that is set is capped at the model's window
+  (https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds,
+  https://code.claude.com/docs/en/model-config#set-the-auto-compact-window).
+- Claude Code sends the whole conversation with every request, so a long context draws on
+  the plan with every turn, at the cached rate. Compacting is itself a large request
+  (https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session).
+- A `SessionStart` hook with the `compact` matcher runs after every compaction, and what it
+  prints is added to the context
+  (https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction). `--settings`
+  takes inline JSON for one session (https://code.claude.com/docs/en/cli-reference).
+
+**Change.**
+- **The ceiling.** The default `autoCompact` becomes 400000. That is high enough for a
+  port-sized reading set, below half of a 1M window so a request stays cheap, and capped to
+  200K by the CLI itself on 200K models. Doc comment with the sources above.
+- **Notes that survive compaction.** Each run gets, through `--settings`, a `SessionStart`
+  hook (matchers `compact` and `resume`) that runs a new hidden command, `phasekit
+  context-notice <target>`. It prints a short rule (do not re-read what you studied; your memory
+  is the notes file; write code now, in small pieces; read big sources through a subagent), then
+  `git status --short`, `git diff --stat` against the base, and the target's notes file
+  `.phasekit/notes/phase-<target>.md`, cut at 30,000 characters. The prompt template
+  (`templates/`) tells the agent to keep that file current. A project's own hooks stay as they
+  are, since `--settings` merges lists.
+- **The loop guard.** phasekit reads `compact_boundary` events from the stream it already
+  parses. At each one it notes the working tree's fingerprint (the porcelain status and HEAD).
+  After two compactions in a row with no change to the tree, it stops the agent and resumes the
+  same conversation. The resume gets a 1.5× ceiling (at most 900k) and a prompt saying the agent
+  is looping and must write the first piece now. A third such pair starts a fresh conversation
+  with the notes file as the hand-over, counted against `maxContextRestarts`. Each step writes a
+  line in the journal and the log. The last step also sends a notification.
+- **A progress watchdog.** An agent that has worked for `noProgressMinutes` (default 120, not
+  counting usage-limit waits) with no change to the tree and no new commit gets the same nudge
+  once. If another such stretch follows, it gets a fresh conversation. 0 turns the watchdog off.
+- **Visible.** `phasekit status` and the dashboard show compactions per target, and "looping"
+  while the guard is acting.
+- **Port:** both implementations. The agent invocation and the streams are already in Python
+  (3.9). The rest is in pwsh, and the port copies it.
+- **Tests:** the fake claude learns to emit `compact_boundary` events. The tests cover two
+  compactions with no change (the guard resumes with a higher ceiling and the nudge), a third
+  pair (a fresh conversation), compactions with changes between them (nothing happens), the
+  hook's output (rule, status, notes, the cut), and the watchdog with a short
+  `noProgressMinutes`. Add a contract test in the runs area, so `--impl python` holds the same.
+
+**Blast radius.** `Get-PhaseKitConfig` (defaults, `noProgressMinutes`), the claude argument
+builder, `Invoke-Agent` and the stream reader, the resume path, a new hidden
+`context-notice` command, `templates/`, status and dashboard, the same places in
+`src/phasekit/`, tests, `docs/port-notes.md`. Once this lands, remove the repository's stopgap:
+`.claude/settings.local.json` and `.phasekit/hooks/`.
+
+**Done when.** With the fake claude, two compactions with no change lead to a resume with a
+higher ceiling and the nudge within a minute, and a third pair leads to a fresh conversation
+that receives the notes. A real `claude -p --resume` in a test repository shows the
+context notice. The new tests and the contract test are green under both implementations, and
+the gates are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -1226,7 +1300,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.14 fixed
+measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.15 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1263,6 +1337,9 @@ its date:
    - a fallback CLI whose login is gone is skipped with a notice and the run goes on, an agy
      quota with a reset time waits until that time, the runner never stays silent, and a
      wait on a spent account ends when another account becomes usable (1.14);
+   - an agent compacted twice with no change to the files is resumed with a higher ceiling and
+     a nudge, then given a fresh conversation, and after every compaction it is shown its
+     notes (1.15);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1280,7 +1357,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 8 fixes (1.7–1.14), about a day and a half.
+- **Phases 0–1:** 4 tasks done, and 9 fixes (1.7–1.15), about a day and a half.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1331,5 +1408,6 @@ Ticked only when the commit exists.
 - [x] 1.12 Read both allowance windows from every reading
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
 - [ ] 1.14 A fallback CLI whose login is gone never stalls the run
+- [ ] 1.15 An agent that loops on compaction is noticed and set back to work
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed
