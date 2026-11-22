@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
-from phasekit import accounts, agent, models, streams
+from phasekit import accounts, agent, loopguard, models, streams
 from phasekit import prompt as prompt_module
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.gates import join_path, write_auto_progress, write_host
@@ -543,11 +543,76 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
         return agent.invoke_agent(claude_args, log_path, session_file, allow_credits=allow_credits,
                                   stall_minutes=stall)
 
+    # The loop guard watches a run that writes code; a reviewer or an arbiter never changes the
+    # tree. Every resume carries `live`: `common` with the ceiling a loop guard resume raised,
+    # until a fresh conversation.
+    live = list(common)
+    read_only = "--allowedTools" in [*first_args, *common]
+    loopguard.GUARD = None if read_only else loopguard.new_loop_guard(
+        cfg.code_dir or "", float(cfg.no_progress_minutes or 0), log_path)
     exit_code = run(first_args)
     attempt = 0
     restarts = 0
     switches = 0
     while exit_code != 0 and attempt < cfg.max_retries:
+        # Stopped by the loop guard (agent._guard_line): the first two pairs, or the first
+        # stretch, resume the same conversation with a nudge (a pair with a higher ceiling); the
+        # third pair, or the second stretch, a fresh conversation handed the notes file, counted
+        # against maxContextRestarts. Not counted against maxRetries.
+        loop = loopguard.GUARD
+        if loop is not None and loop.action:
+            action, loop.action = loop.action, ""
+            why = loopguard.loop_guard_why(loop, action)
+            fresh = loop.pairs >= 3 if action == "loop" else loop.stretches >= 2
+            loop.looping = True
+            loopguard.write_loop_guard_mark(loop, "looping")
+            if not fresh:
+                ceiling = None
+                if action == "loop":
+                    live, ceiling = loopguard.raised_ceiling_args(live)
+                what = f"pair {loop.pairs} of 3" if action == "loop" else "first stretch of 2"
+                higher = f", its context ceiling raised to {ceiling}" if ceiling else ""
+                note = (f"{NOTE_MARKER} Loop guard: {phase} {why} ({what}). Resuming the same conversation "
+                        f"with a nudge to write code now{higher}.")
+                _note(log_path, note)
+                write_auto_progress(f"{phase} : " + note[len(NOTE_MARKER) + 1:])
+                exit_code = run(prompt_module.resumed_command(prompt_module.resume_args(streams.STATE.session_id),
+                                                              loopguard.loop_nudge(phase, why, ceiling), live))
+                continue
+            nudged = "even after two nudges" if action == "loop" else "even after a nudge"
+            if restarts >= cfg.max_context_restarts:
+                note = (f"{NOTE_MARKER} Loop guard: {phase} {why}, {nudged}, and has had "
+                        f"{restarts} fresh conversation(s) of {cfg.max_context_restarts} already. Stopping: "
+                        "split the target, or narrow what it has to read, then run it again.")
+                _note(log_path, note)
+                write_auto_progress(f"{phase} : " + note[len(NOTE_MARKER) + 1:])
+                if ps_truthy(cfg.notify):
+                    send_notice(f"phasekit: {phase} keeps looping",
+                                f"{phase} {why}, {nudged} and {restarts} fresh conversation(s). "
+                                "The run stops here.", kind="attention")
+                write_host(f"Full log: {log_path}")
+                return exit_code
+            restarts += 1
+            note = (f"{NOTE_MARKER} Loop guard: {phase} {why}, {nudged}. Picking it up in a fresh "
+                    f"conversation (restart {restarts} of {cfg.max_context_restarts}), handed its notes file.")
+            _note(log_path, note)
+            write_auto_progress(f"{phase} : " + note[len(NOTE_MARKER) + 1:])
+            if ps_truthy(cfg.notify):
+                send_notice(f"phasekit: {phase} was looping",
+                            f"{phase} {why}, {nudged}. It goes on in a fresh conversation, "
+                            "handed its notes file.", kind="attention")
+            loopguard.reset_loop_guard(loop)
+            live = list(common)
+            streams.STATE.session_id = None
+            # The notes make this prompt long: past what a command line holds, it goes through a file.
+            directory = cfg.log_dir if cfg.log_dir else os.path.dirname(log_path)
+            handover, file = prompt_file_args(["-p", loopguard.loop_handover_prompt(cfg, phase, why), *live],
+                                              directory, phase)
+            if file:
+                loop.prompt_files.append(file)
+            exit_code = run(handover)
+            continue
+
         # Stopped by the stall guard: the conversation is intact up to where it hung.
         if agent.AGENT.stalled:
             attempt += 1
@@ -555,7 +620,7 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
                     f"(attempt {attempt} of {cfg.max_retries}).")
             write_host(note)
             _add_content(log_path, note)
-            exit_code = run(_resume(common))
+            exit_code = run(_resume(live))
             continue
 
         tail = last_attempt_tail(agent._tail(log_path, 40)) if os.path.exists(log_path) else ""
@@ -601,7 +666,7 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
                     what = f"Usage limit reached on account {spent.name} (back ~{until:%H:%M})."
                 _note(log_path, f"{NOTE_MARKER} {what} Carrying on now under account {free.name}, "
                                 "in the same conversation.")
-                exit_code = run(_resume(common))
+                exit_code = run(_resume(live))
                 continue
 
         # Somewhere else to go: `phasekit auto` hands the target to the next model in
@@ -662,6 +727,9 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
                             "the commits and the ledger carry what was done.")
             # The stream reader then pins the new conversation's id the moment it arrives.
             streams.STATE.session_id = None
+            # A new conversation: the loop guard counts its compactions from nothing.
+            loopguard.reset_loop_guard(loopguard.GUARD)
+            live = list(common)
             exit_code = run(["-p", prompt_module.CONTINUE_PROMPT, *common])
             continue
 
@@ -694,7 +762,7 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
         finally:
             set_machine_awake(off=True)
 
-        exit_code = run(_resume(common))
+        exit_code = run(_resume(live))
 
     return exit_code
 
@@ -713,3 +781,4 @@ def invoke_agent_with_limit_retry(cfg: Config, phase: str, first_args: list[str]
         if file:
             with contextlib.suppress(OSError):
                 os.remove(file)
+        loopguard.close_loop_guard()

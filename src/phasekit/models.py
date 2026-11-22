@@ -213,7 +213,7 @@ class AgentCommand:
 
 
 # Lower-cased: pwsh's -in compares case-insensitively.
-_WITH_VALUE = ("--permission-mode", "--effort", "--output-format", "--autocompact")
+_WITH_VALUE = ("--permission-mode", "--effort", "--output-format", "--autocompact", "--settings")
 _ALONE = ("--verbose", "--strict-mcp-config")
 _LISTS = ("--allowedtools", "--disallowedtools")
 

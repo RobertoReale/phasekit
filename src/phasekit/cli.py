@@ -40,6 +40,7 @@ from phasekit import forecast as forecast_module
 from phasekit import gates as gates_module
 from phasekit import git as git_module
 from phasekit import lessons as lessons_module
+from phasekit import loopguard as loopguard_module
 from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
@@ -608,9 +609,13 @@ def run_status(args: argparse.Namespace) -> int:
         if ledger:
             ticked = [bool(re.search(r"^\s*- \[x\]", line, re.I)) for line in ledger]
             out += ["", f"  Ledger    : {sum(ticked)} of {len(ledger)} tasks ticked"]
-            out += ["              [{}] {}".format("x" if t else " ",
-                                                   re.sub(r"^\s*- \[( |x)\]\s*", "", line, flags=re.I))
-                    for line, t in zip(ledger, ticked, strict=True)]
+            # Each target's compactions, and whether the loop guard is acting on it (PLAN.md 1.15).
+            compacted = loopguard_module.compaction_summary(cfg.log_dir)
+            for line, t in zip(ledger, ticked, strict=True):
+                text = re.sub(r"^\s*- \[( |x)\]\s*", "", line, flags=re.I)
+                row = loopguard_module.lookup(compacted, re.split(r"\s+", text, maxsplit=1)[0])
+                out.append("              [{}] {}{}".format("x" if t else " ", text,
+                                                            loopguard_module.format_compaction_note(row)))
 
     last = newest_log(cfg.log_dir)
     if last:
@@ -624,6 +629,24 @@ def run_status(args: argparse.Namespace) -> int:
         out.append("  claude    : none running (a run waiting out a usage limit also looks like this)")
     out += ["  How far along, and how much longer:  phasekit dashboard", ""]
     write_stdout("\n".join(out) + "\n")
+    return 0
+
+
+def run_context_notice(args: argparse.Namespace) -> int:
+    """
+    Hidden `context-notice <target> [compact|resume]`: what a run's SessionStart hook prints after
+    a compaction or a resume, which Claude Code adds to the agent's context (PLAN.md 1.15), kept
+    under the hook's 10,000-character cap. Never fails the hook: exit 0 whatever happens.
+    """
+    try:
+        if not args.phase:
+            raise ValueError("Which target? e.g.  phasekit context-notice 1.15")
+        cfg = config_module.load_config(args.config)
+        source = args.item if args.item else "compact"
+        text = loopguard_module.context_notice(cfg, args.phase, source, max_chars=loopguard_module.HOOK_OUTPUT_MAX)
+        write_stdout(text + os.linesep)
+    except Exception as exc:  # pwsh's catch of everything
+        write_stdout(f"phasekit context-notice: {exc}\n")
     return 0
 
 
@@ -797,7 +820,7 @@ def _invoke_run(args: argparse.Namespace) -> int:
         if not args.phase:
             raise prompt_module.PromptError(f"Which phase? e.g.  phasekit {mode} 0")
         cfg = initialize_run(args)
-        common = prompt_module.common_args(cfg)
+        common = prompt_module.common_args(cfg, args.phase)
         session = args.session
         if mode == "run":
             prompt = prompt_module.build_phase_prompt(cfg, args.phase)
@@ -1028,8 +1051,12 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
         for r in running:
             assert r.latest is not None
             since = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.latest))
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}running {since}")
-            out.append(on_line(r))
+            # Its compactions so far, and whether the loop guard is acting on it (PLAN.md 1.15).
+            rows = loopguard_module.compaction_summary(frame.log_dir, str(r.target))
+            row = loopguard_module.lookup(rows, str(r.target))
+            state = f"looping, running {since}" if row is not None and row.looping else f"running {since}"
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}{state}")
+            out.append(on_line(r) + loopguard_module.format_compaction_note(row))
     elif stalled:
         for r in stalled:
             assert r.last is not None
@@ -1172,6 +1199,8 @@ HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doct
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
                  "forecast": run_forecast, "dashboard": run_dashboard})
+# Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
+HANDLERS["context-notice"] = run_context_notice
 
 
 def main(argv: Sequence[str] | None = None) -> int:

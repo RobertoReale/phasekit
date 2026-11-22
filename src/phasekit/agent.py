@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from phasekit import accounts, streams
+from phasekit import accounts, loopguard, streams
 from phasekit.gates import write_host
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import AgentCommand, command_line, convert_to_agent_command
@@ -355,7 +355,25 @@ def _exit_code(code: int) -> int:
     return code - (1 << 32) if code > 0x7FFFFFFF else code
 
 
-def _stream(cmd: AgentCommand, log_path: str, session_file: str) -> int:
+def _guard_line(line: str, launched_at: float) -> None:
+    """
+    The loop guard on one line of the stream (Invoke-Agent's render block): compacted twice
+    with no change to the tree, or no change for noProgressMinutes, stops the agent here, and
+    invoke_agent_retries sets it back to work.
+    """
+    guard = loopguard.GUARD
+    if guard is None or guard.action:
+        return
+    step = loopguard.step_compaction(guard) if loopguard.is_compaction_line(line) else ""
+    if not step:
+        step = loopguard.step_watch(guard)
+    if step:
+        guard.action = step
+        for pid in select_agent_process(os.getpid(), launched_at):
+            stop_process_tree(pid)
+
+
+def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: float = 0.0) -> int:
     """
     `& $exe @runArgs 2>&1 | % { Add-LogLine; Write-StreamLine }`: every line the agent writes,
     standard error merged in, logged and rendered as it comes. UTF-8 on the pipe, whatever the
@@ -381,6 +399,7 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str) -> int:
                 if (agy and not line.lstrip().startswith("{")
                         and re.search(AGY_AUTH_PATTERN, line, re.IGNORECASE)):
                     login_gone = True
+                _guard_line(line, launched_at)
         proc.wait()
     except BaseException:
         # The pipeline stopped part way (an error rendering a line, Ctrl+C): pwsh stops the
@@ -448,8 +467,14 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     # the runner's children by the moment, as pwsh's has to.
     launched_at = time.time()
     guard = start_stall_guard(log_path, stall_minutes, since=launched_at)
+    # The loop guard counts only the time an agent runs, never a wait between two attempts.
+    loop = loopguard.GUARD
+    if loop is not None:
+        loop.action = ""
+        loop.segment_start = launched_at
+        loop.last_check = None
     try:
-        code = _stream(cmd, log_path, session_file)
+        code = _stream(cmd, log_path, session_file, launched_at)
         if stop_stall_guard(guard):
             AGENT.stalled = True
             note = (f"{NOTE_MARKER} No output for {net_double(stall_minutes)} min: "
@@ -461,8 +486,15 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
                 f.write(note + os.linesep)
             if code == 0:
                 code = 1
+        if loop is not None and loop.action and code == 0:
+            code = 1
         return code
     finally:
+        if loop is not None and loop.segment_start:
+            # What an agent the guard stopped did after that is not part of the next stretch.
+            if not loop.action:
+                loop.idle_seconds += time.time() - loop.segment_start
+            loop.segment_start = None
         stop_stall_guard(guard)
         # pwsh's $env:X = $null and $env:X = '' both remove it.
         if previous_config_dir:

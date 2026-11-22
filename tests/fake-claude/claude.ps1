@@ -96,6 +96,44 @@ if ($firstRun -and $env:PK_TRANSIENT) {
     exit 1
 }
 
+# The loop guard (PLAN.md 1.15), as tests/fakes/claude.py has it. Every call's --autocompact
+# and --settings go to flags.txt. PK_COMPACT=2,2,0: the n-th run or resume call (1 = first) is
+# compacted that many times with no change to the tree and ends with nothing done; this fake
+# runs inside the runner's process, so it cannot hang for the guard to stop.
+# PK_COMPACT_WRITE=1: it writes a file after each compaction instead, and goes on to work.
+# PK_BUSY=5: the n-th run or resume call talks for that many seconds, changes nothing, and ends.
+$flags = if ($a -contains '--settings') { Get-Arg '--settings' } else { '-' }
+Add-Content -LiteralPath (Join-Path $dir 'flags.txt') -Value ("{0} autocompact={1} settings={2}" -f $kind, (Get-Arg '--autocompact'), $flags)
+$nth = @(Get-Content -LiteralPath (Join-Path $dir 'calls.txt') | Where-Object { $_ -match '^(run|resume) ' }).Count
+$pick = {
+    param([string] $Spec)
+    $v = @(($Spec -split ',') | ForEach-Object { $_.Trim() })
+    if ($kind -in @('run', 'resume') -and $Spec -and $nth -le $v.Count -and $v[$nth - 1]) { return [double] $v[$nth - 1] }
+    return 0
+}
+$compactions = [int] (& $pick $env:PK_COMPACT)
+$busy = [double] (& $pick $env:PK_BUSY)
+if ($compactions -gt 0) {
+    for ($c = 1; $c -le $compactions; $c++) {
+        '{"type":"system","subtype":"compact_boundary","uuid":"' + [guid]::NewGuid().ToString() + '","compact_metadata":{"trigger":"auto","pre_tokens":400123,"post_tokens":21000},"session_id":"' + $sid + '"}'
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the sources again."}]},"session_id":"' + $sid + '"}'
+        if ($env:PK_COMPACT_WRITE -eq '1') { Set-Content -LiteralPath "draft-$nth-$c.txt" -Value 'a piece' }
+    }
+    if ($env:PK_COMPACT_WRITE -ne '1') {
+        [pscustomobject]@{ type = 'result'; subtype = 'success'; result = 'Still reading.'; session_id = $sid } | ConvertTo-Json -Compress
+        exit 0
+    }
+}
+if ($busy -gt 0) {
+    $until = (Get-Date).AddSeconds($busy)
+    while ((Get-Date) -lt $until) {
+        Start-Sleep -Milliseconds 500
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Reading."}]},"session_id":"' + $sid + '"}'
+    }
+    [pscustomobject]@{ type = 'result'; subtype = 'success'; result = 'Still reading.'; session_id = $sid } | ConvertTo-Json -Compress
+    exit 0
+}
+
 $text = ''
 # A resume of a run that never got to work (its first call met a usage limit) does the
 # run's work: that is what the real conversation would carry on with.

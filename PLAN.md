@@ -703,6 +703,25 @@ that receives the notes. A real `claude -p --resume` in a test repository shows 
 context notice. The new tests and the contract test are green under both implementations, and
 the gates are green.
 
+**As done (2026-11-22).** Built in pwsh and copied into Python (`src/phasekit/loopguard.py`, the
+guard in `agent.py` and `limits.py`, the hidden `context-notice`, `status` and the dashboard).
+Two parts of the premise did not hold. Claude Code keeps only 10,000 characters of a hook's
+output and replaces anything longer with a path and a 2,000-character preview
+(https://code.claude.com/docs/en/hooks), so the notice the hook prints stays under 9,500
+characters, the notes giving way first; the 30,000 cut applies to the fresh conversation's
+hand-over prompt. And the guard's `git status` took `index.lock` while the agent committed, which
+made the agent's commit fail, so the guard reads git with `--no-optional-locks`. Decided: each
+loop-guard resume raises the ceiling it found (400k, 600k, then 900k at most); progress resets
+the counts; the watchdog's fresh conversation counts against `maxContextRestarts` too; read-only
+runs get neither the guard nor the hook; none of it counts against `maxRetries`. With no fresh
+conversation left the run stops, and `auto` then gives it the one resume it gives any
+undiagnosed stop. The four end-to-end contract tests are marked `runs` and `sequence`, so they
+wait for 3.13 and 3.14 under Python; the Python guard was checked by hand against the Python
+fake. A real `claude -p --resume` (haiku, in a scratch repository) ran the `SessionStart:resume`
+hook and quoted the notice and the notes' marker back. The repository's stopgap
+(`.claude/settings.local.json`, `.phasekit/hooks/`) is removed. Details in `docs/port-notes.md`
+(1.15).
+
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
 **Why this phase exists:** to make the port checkable. Today's tests dot-source the pwsh library
@@ -1436,6 +1455,6 @@ Ticked only when the commit exists.
 - [x] 1.12 Read both allowance windows from every reading
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
 - [x] 1.14 A fallback CLI whose login is gone never stalls the run
-- [ ] 1.15 An agent that loops on compaction is noticed and set back to work
+- [x] 1.15 An agent that loops on compaction is noticed and set back to work
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

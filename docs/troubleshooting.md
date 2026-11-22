@@ -148,6 +148,32 @@ agent that writes "my context is getting long" is describing its situation, not 
 and restarting a session that was still working is worse than the problem. Only the
 runtime's own error counts.
 
+## The agent is compacted again and again and writes nothing
+
+`phasekit status` shows a target with many compactions, the dashboard says `looping`, or the
+journal has lines like:
+
+```
+A.1 : Loop guard: A.1 was compacted twice in a row with no change to the files (pair 1 of 3).
+Resuming the same conversation with a nudge to write code now, its context ceiling raised to 600000.
+```
+
+That is the loop guard at work. A compaction keeps little: at most five recent files, and a
+file over 5,000 tokens only as a path. An agent that needs several large sources reads them
+again, fills the window again and is compacted again, without ever being silent, so the stall
+guard never sees it. At each compaction phasekit notes HEAD and `git status`; two in a row with
+no change stop the agent and resume it with a nudge and a 1.5 times higher ceiling (at most
+900k). The third such pair starts a fresh conversation handed the target's notes file,
+counted against `maxContextRestarts`; with none left, the run stops and says so.
+`"noProgressMinutes"` (120 by default; 0 turns it off) does the same for an agent that works
+that long, waits not counted, without changing the tree.
+
+What helps the agent most is its notes file, `.phasekit/notes/phase-<target>.md`. A hook
+prints it after every compaction and resume (cut to fit Claude Code's 10,000 characters of
+hook output), together with the tree and the branch's changes. `templates/PROMPTS.md` asks the
+agent to keep it; a prompt block of your own should too. If a target loops anyway, it is asking
+the agent to hold too much at once: split it, or point it at less to read.
+
 ## The allowance goes far faster than the work explains
 
 Nothing has failed. The sequence is merging targets and the gates are green — and the
@@ -173,7 +199,7 @@ take an ordinary afternoon and cost eight times an ordinary target.
 
 Two settings hold it down, and both are on by default:
 
-- **`"autoCompact": 150000`** in `phasekit.json` is passed to every session, resumes
+- **`"autoCompact": 400000`** in `phasekit.json` is passed to every session, resumes
   included. Set it lower on a small allowance; `"auto"` hands the ceiling back to the CLI,
   which is what produced the 542k above.
 - **`{{SECTION}}` in the task prompt block.** If your prompt still says "read PLAN.md",

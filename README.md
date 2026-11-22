@@ -370,6 +370,31 @@ stopped: never the runner, and never the runner's console host, without which a 
 runner cannot start another command. If a runner does lose its console anyway, its stop note
 says so and the watchdog restarts it rather than reporting a target that "could not start".
 
+**An agent that loops** is never silent, so the stall guard cannot see it. One target ran
+for 13 hours, made 515 tool calls, was compacted 30 times and wrote nothing: after each
+compaction it read the same large sources again, because a file over 5,000 tokens comes back
+only as a path, filled the window again, and was compacted again. Three things now work
+against that:
+
+- **Notes that survive compaction.** Every run that writes code gets, through `--settings`,
+  a `SessionStart` hook that runs after each compaction and each resume. It prints a short
+  rule (do not re-read what you studied; write code now, in small pieces), the tree, what the
+  branch changed, and the target's notes file `.phasekit/notes/phase-<target>.md`, which the
+  prompt template asks the agent to keep. Claude Code keeps 10,000 characters of a hook's
+  output, so the notes are cut to fit. The project's own hooks stay as they are.
+- **The loop guard.** At each compaction phasekit notes HEAD and `git status`. Two compactions
+  in a row with no change stop the agent and resume the same conversation with a nudge to
+  write the first piece now and a ceiling 1.5 times higher (at most 900k). The second such pair
+  does it again; the third starts a fresh conversation handed the notes file, counted against
+  `maxContextRestarts`. Each step is a line in the journal and the log, and the fresh
+  conversation sends a notice.
+- **A progress watchdog.** An agent that works for `"noProgressMinutes"` (120 by default,
+  usage-limit waits not counted; 0 turns it off) with no change to the tree and no new commit
+  gets the same nudge once, and a fresh conversation if another such stretch follows.
+
+`phasekit status` shows each target's compactions on its ledger line, and the dashboard
+shows them for the running target, with "looping" while the guard is acting on it.
+
 A log is also dated by its own clock rather than by the reader's. Not every event in the
 stream carries a timestamp — the one that says the phase ended carries none at all — and
 filling that in from `Get-Date` printed a run that died at ten as one still working at
@@ -601,7 +626,7 @@ matters off the bottom.
   "effort": "high",
   "branchPrefix": "plan/phase-",
   "requireCleanTree": true,
-  "autoCompact": 150000,
+  "autoCompact": 400000,
   "usageLimit": { "maxRetries": 6, "waitMinutes": 20, "maxContextRestarts": 2 },
   "gates": [
     { "name": "tests", "cwd": "backend",  "run": "pytest -q" },
@@ -981,9 +1006,11 @@ number exists to put two targets next to each other honestly.
 
 Two things keep that curve flat, and both are on by default:
 
-- **`autoCompact`** (default `150000`) is passed to every session, resumes included, and
+- **`autoCompact`** (default `400000`) is passed to every session, resumes included, and
   caps the conversation instead of leaving the ceiling to the CLI. The context then
-  sawtooths under the ceiling rather than climbing past half a million.
+  sawtooths under the ceiling rather than climbing past half a million. 400k leaves room
+  for a port-sized reading set, which 150k did not, stays below half of a 1M window, and on
+  a 200K model the CLI caps it to the window by itself.
 - **`{{SECTION}}` in a prompt block** is replaced with that target's own section of the
   plan. A prompt that says "read PLAN.md" costs about 16k tokens on a real plan — and
   unlike a one-off cost it is then re-read by every request the session goes on to make.

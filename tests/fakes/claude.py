@@ -111,6 +111,31 @@ def kill_runner_hosts(fake):
                        capture_output=True, timeout=60, check=False)
 
 
+def log_count(text):
+    """How many times `text` appears in the runner's agent logs of this repository so far."""
+    try:
+        with open("phasekit.json", encoding="utf-8-sig") as f:
+            log_dir = json.load(f).get("logDir") or ".phasekit/logs"
+        names = [n for n in os.listdir(log_dir) if n.endswith(".log")]
+    except (OSError, ValueError):
+        return 0
+    count = 0
+    for name in names:
+        try:
+            with open(os.path.join(log_dir, name), encoding="utf-8", errors="replace") as f:
+                count += f.read().count(text)
+        except OSError:
+            pass
+    return count
+
+
+def wait_for_log_count(text, count, seconds=60.0):
+    """Waits until the runner has logged `text` `count` times, or `seconds` have gone by."""
+    until = time.time() + seconds
+    while log_count(text) < count and time.time() < until:
+        time.sleep(0.1)
+
+
 def main():
     setup_output()
     a = arguments()
@@ -217,6 +242,61 @@ def main():
             time.sleep(1)
             print('{"type":"system","subtype":"status","status":"working"}')
             sys.stdout.flush()
+
+    # The loop guard (PLAN.md 1.15). Every call's --autocompact and --settings go to flags.txt.
+    # PK_COMPACT=2,2,0: the n-th run or resume call (1 = first) is compacted that many times
+    # with no change to the tree, and goes on reading: it hangs for PK_LOOP_SECONDS (default 90)
+    # and ends with nothing done - only the guard stops it sooner. PK_COMPACT_WRITE=1: it writes
+    # a file after each compaction instead, and goes on to do its work. PK_BUSY=60: the n-th
+    # run or resume call talks for that many seconds, changes nothing, and ends with nothing done.
+    flags = get_arg(a, "--settings") if has_arg(a, "--settings") else "-"
+    add_content(os.path.join(fake, "flags.txt"), "%s autocompact=%s settings=%s" % (kind, get_arg(a, "--autocompact"), flags))
+    with open(calls, encoding="utf-8") as f:
+        nth = sum(1 for line in f if re.match(r"(run|resume) ", line))
+
+    def pick(name):
+        values = [v.strip() for v in env(name).split(",")] if env(name) else []
+        if kind in ("run", "resume") and nth <= len(values) and values[nth - 1]:
+            return float(values[nth - 1])
+        return 0.0
+
+    compactions = int(pick("PK_COMPACT"))
+    busy = pick("PK_BUSY")
+    if compactions > 0:
+        writes = env("PK_COMPACT_WRITE") == "1"
+        logged = log_count('"Reading the sources again."') if writes else 0
+        for c in range(1, compactions + 1):
+            print('{"type":"system","subtype":"compact_boundary","uuid":"' + str(uuid.uuid4()) +
+                  '","compact_metadata":{"trigger":"auto","pre_tokens":400123,"post_tokens":21000},'
+                  '"session_id":"' + sid + '"}')
+            print('{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the sources again."}]},'
+                  '"session_id":"' + sid + '"}')
+            sys.stdout.flush()
+            if writes:
+                # After the runner has looked at the tree for this compaction, not before: a
+                # process of its own writes faster than the runner reads its lines. The runner
+                # logs a line only once it has handled the one before, so the c-th "Reading"
+                # line in its log means the c-th compaction has been checked. A fixed sleep was
+                # not enough on a loaded machine.
+                wait_for_log_count('"Reading the sources again."', logged + c)
+                set_content("draft-%d-%d.txt" % (nth, c), "a piece")
+        if not writes:
+            time.sleep(float(env("PK_LOOP_SECONDS") or 90))
+            # Only a call the guard did not stop gets here: tests check this, not the clock.
+            add_content(os.path.join(fake, "outlasted.txt"), "%s %d" % (kind, nth))
+            print(json.dumps({"type": "result", "subtype": "success", "result": "Still reading.", "session_id": sid},
+                             ensure_ascii=False, separators=(",", ":")))
+            return 0
+    if busy > 0:
+        until = time.time() + busy
+        while time.time() < until:
+            time.sleep(0.5)
+            print('{"type":"assistant","message":{"content":[{"type":"text","text":"Reading."}]},"session_id":"' + sid + '"}')
+            sys.stdout.flush()
+        add_content(os.path.join(fake, "outlasted.txt"), "%s %d" % (kind, nth))
+        print(json.dumps({"type": "result", "subtype": "success", "result": "Still reading.", "session_id": sid},
+                         ensure_ascii=False, separators=(",", ":")))
+        return 0
 
     text = ""
     # A resume of a run that never got to work (its first call met a usage limit) does the
