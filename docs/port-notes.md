@@ -1445,8 +1445,8 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
 `status` and on the dashboard's running row.
 
 - **Decisions** (the task leaves them open):
-  - A "pair" is two compactions in a row with the same fingerprint (HEAD and `git status
-    --porcelain` of codeDir). After the guard acts, the next pair is two new compactions; any
+  - A "pair" is two compactions in a row with the same fingerprint of codeDir (below). After
+    the guard acts, the next pair is two new compactions; any
     change to the tree sets the pair and stretch counts back to 0, since the agent is writing.
   - Pairs 1 and 2 resume the same conversation with the nudge; pair 3 starts the fresh one.
     Each resume raises the ceiling from the one in force: 400k -> 600k -> 900k (1.5 times, at
@@ -1479,6 +1479,25 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     2,000-character preview (https://code.claude.com/docs/en/hooks, read 2026-11-22). So the
     notice the hook prints stays under 9,500 characters in all, the notes giving way first; the
     30,000 cut applies to the fresh conversation's hand-over prompt, which has no such cap.
+  - **The fingerprint is more than the porcelain status** (the task says "the porcelain status
+    and HEAD"). The status names a file's state, not its content: ` M lib.ps1`, `?? notes.txt`
+    and `?? src/` stay the same while the agent keeps writing them, so a working agent read as a
+    looping one, and the watchdog made the same mistake (the reviewer's finding, fix round 1).
+    The fingerprint is now HEAD, `git status --porcelain -z -uall` (every untracked file named,
+    no name quoted), and each listed file's size and last write time (.NET ticks in pwsh,
+    `st_mtime_ns` in Python: it is compared only within one run, never across). A rename's
+    source name is skipped, as it is not a file. Tested in pieces in
+    `tests/loopguard.tests.ps1` (an untracked file grown, a file added to an untracked
+    directory, a dirty tracked file edited again, a staged rename), and end to end with
+    `PK_COMPACT_WRITE` `same`, `dir` and `tracked` and with `PK_BUSY_WRITE` (pwsh and contract).
+    The Python fingerprint was checked by hand on the same four cases, and the three content
+    cases were checked to read as "no change" with the old `HEAD|status` fingerprint.
+  - **The watchdog measures on the runner's clock.** When the runner falls behind the agent's
+    output, the lines it is still reading carry a tree the agent has long finished with, and
+    the delay counts as idle time. Under the full parallel contract suite the runner was a
+    minute behind, and `PK_BUSY_WRITE` at a 12 s watchdog was nudged after its work was done.
+    At the default 120 minutes no runner falls that far behind, so the guard is left as it is.
+    The Python fake instead goes on editing until the runner has logged every line it printed.
   - **Index lock.** The fingerprint and the notice read git with `--no-optional-locks`. With a
     plain `git status`, the runner took `index.lock` while the agent's own `git commit` ran, and
     the commit failed (the fake claude's first end-to-end run left the work staged).

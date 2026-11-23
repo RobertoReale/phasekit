@@ -710,7 +710,10 @@ output and replaces anything longer with a path and a 2,000-character preview
 (https://code.claude.com/docs/en/hooks), so the notice the hook prints stays under 9,500
 characters, the notes giving way first; the 30,000 cut applies to the fresh conversation's
 hand-over prompt. And the guard's `git status` took `index.lock` while the agent committed, which
-made the agent's commit fail, so the guard reads git with `--no-optional-locks`. Decided: each
+made the agent's commit fail, so the guard reads git with `--no-optional-locks`. The porcelain
+status alone does not change while the agent keeps editing a dirty file or writing inside a new
+directory, so the fingerprint also holds every listed file's size and last write time (with
+`-uall`, every untracked file listed). Decided: each
 loop-guard resume raises the ceiling it found (400k, 600k, then 900k at most); progress resets
 the counts; the watchdog's fresh conversation counts against `maxContextRestarts` too; read-only
 runs get neither the guard nor the hook; none of it counts against `maxRetries`. With no fresh

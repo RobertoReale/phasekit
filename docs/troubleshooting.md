@@ -161,7 +161,8 @@ Resuming the same conversation with a nudge to write code now, its context ceili
 That is the loop guard at work. A compaction keeps little: at most five recent files, and a
 file over 5,000 tokens only as a path. An agent that needs several large sources reads them
 again, fills the window again and is compacted again, without ever being silent, so the stall
-guard never sees it. At each compaction phasekit notes HEAD and `git status`; two in a row with
+guard never sees it. At each compaction phasekit notes HEAD, `git status`, and the size and
+time of every changed or untracked file; two in a row with
 no change stop the agent and resume it with a nudge and a 1.5 times higher ceiling (at most
 900k). The third such pair starts a fresh conversation handed the target's notes file,
 counted against `maxContextRestarts`; with none left, the run stops and says so.

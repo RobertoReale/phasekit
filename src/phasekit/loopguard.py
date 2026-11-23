@@ -19,6 +19,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from stat import S_ISREG
 
 from phasekit import git as git_module
 from phasekit import prompt as prompt_module
@@ -51,10 +52,33 @@ def notes_file(config: Config, target: str) -> str:
 
 
 def tree_fingerprint(directory: str) -> str:
-    """Get-TreeFingerprint: HEAD and the porcelain status, as the loop guard compares them."""
+    """
+    Get-TreeFingerprint: HEAD, the porcelain status with every untracked file listed, and the
+    size and last write time of each file it lists. The status alone names a file's state, not
+    its content: ` M lib.py` and `?? src/` stay the same while the agent keeps writing them.
+    """
     head = "".join(git_module.git(directory, "rev-parse", "HEAD", quiet=True).lines)
-    status = "\n".join(git_module.git(directory, "--no-optional-locks", "status", "--porcelain", quiet=True).lines)
-    return f"{head}|{status}"
+    # Porcelain paths are relative to the top of the repository, whatever -C names.
+    top = "".join(git_module.git(directory, "rev-parse", "--show-toplevel", quiet=True).lines) or directory
+    status = git_module.git(directory, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", quiet=True)
+    entries = "\n".join(status.lines).split("\0")
+    parts: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        stamp = "-"
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(top, entry[3:]))
+            if S_ISREG(st.st_mode):
+                stamp = f"{st.st_size}@{st.st_mtime_ns}"
+        parts.append(f"{entry}|{stamp}")
+        # A rename or a copy names its source next: part of this entry, not one of its own.
+        if re.search("[RC]", entry[:2]):
+            i += 1
+    return f"{head}|" + "\n".join(parts)
 
 
 def _read_notes(path: str) -> str:

@@ -3375,14 +3375,35 @@ function Get-NotesFileName {
 
 function Get-TreeFingerprint {
     <#
-        The working tree as the loop guard compares it: HEAD and the porcelain status. Read
-        with --no-optional-locks: a plain status takes index.lock to refresh the index, and the
+        The working tree as the loop guard compares it: HEAD, the porcelain status with every
+        untracked file listed (-uall), and the size and last write time of each file it lists.
+        The status alone names a file's state, not its content: ` M lib.ps1`, `?? notes.txt`
+        and `?? src/` stay the same while the agent keeps writing them, and a working agent
+        looked like a looping one. -z, so that no name comes quoted. Read with
+        --no-optional-locks: a plain status takes index.lock to refresh the index, and the
         agent's own `git commit` at that moment failed on it (measured with the fake claude).
     #>
     param([Parameter(Mandatory)] [string] $Dir)
     $head = @(git -C $Dir rev-parse HEAD 2>$null) -join ''
-    $status = @(git -C $Dir --no-optional-locks status --porcelain 2>$null) -join "`n"
-    return "$head|$status"
+    # Porcelain paths are relative to the top of the repository, whatever -C names.
+    $top = @(git -C $Dir rev-parse --show-toplevel 2>$null) -join ''
+    if (-not $top) { $top = $Dir }
+    $entries = (@(git -C $Dir --no-optional-locks status --porcelain -z -uall 2>$null) -join "`n") -split "`0"
+    $parts = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        $entry = $entries[$i]
+        if ($entry.Length -lt 4) { continue }
+        $stamp = '-'
+        try {
+            $file = [System.IO.FileInfo]::new((Join-Path $top $entry.Substring(3)))
+            if ($file.Exists) { $stamp = "$($file.Length)@$($file.LastWriteTimeUtc.Ticks)" }
+        }
+        catch { $stamp = '-' }
+        $parts.Add("$entry|$stamp")
+        # A rename or a copy names its source next: part of this entry, not one of its own.
+        if ($entry.Substring(0, 2) -cmatch '[RC]') { $i++ }
+    }
+    return "$head|$($parts -join "`n")"
 }
 
 function Get-ContextNotice {

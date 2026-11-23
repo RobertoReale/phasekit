@@ -82,6 +82,23 @@ try {
     $hookOut = (& pwsh -NoProfile -Command ('& ' + $hooks[0].hooks[0].command) 2>&1) -join "`n"
     Test-Case 'and the command it runs works' ($hookOut -match '^PHASEKIT CONTEXT NOTICE \(task A\.1, after a compaction\)') 'True'
 
+    # The fingerprint the guard compares: it changes when a file's content does, even where the
+    # porcelain status stays the same.
+    $p = New-LoopProject 'print'
+    $fp = { Get-TreeFingerprint -Dir $p.repo }
+    $same = { param([scriptblock] $Change) $before = & $fp; & $Change; "$($before -eq (& $fp))" }
+    Test-Case 'a tree left alone keeps its fingerprint' (& $same { }) 'True'
+    Set-Content -LiteralPath (Join-Path $p.repo 'draft.txt') -Value 'one'
+    Test-Case 'an untracked file written again changes it' (& $same { Add-Content -LiteralPath (Join-Path $p.repo 'draft.txt') -Value 'two' }) 'False'
+    New-Item -ItemType Directory -Path (Join-Path $p.repo 'drafts') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $p.repo 'drafts' 'a.txt') -Value 'a'
+    Test-Case 'a new file in an untracked directory changes it' (& $same { Set-Content -LiteralPath (Join-Path $p.repo 'drafts' 'b.txt') -Value 'b' }) 'False'
+    Add-Content -LiteralPath (Join-Path $p.repo '.gitignore') -Value '# one'
+    Test-Case 'a dirty tracked file edited again changes it' (& $same { Add-Content -LiteralPath (Join-Path $p.repo '.gitignore') -Value '# two' }) 'False'
+    git -C $p.repo mv phasekit.json moved.json 2>$null
+    $f = & $fp
+    Test-Case 'a staged rename: steady, the file looked at, its source not' "$(& $same { })|$($f -match 'R  moved\.json\|\d+@\d+')|$($f -match '(?m)^phasekit\.json')" 'True|True|False'
+
     # Counting, from the logs: compactions per target, and "looping" while the guard acts.
     $logs = Join-Path $root 'count-logs'
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
@@ -132,10 +149,14 @@ try {
     Test-Case 'the run stops, and the journal says why' "$($r.journal -match 'even after two nudges, and has had 0 fresh conversation\(s\) of 0 already\. Stopping')|$($r.journal -match 'A\.1 : the agent ended with exit 1')" 'True|True'
     Test-Case 'then the sequence''s one resume' ($r.prompts -match '(?s)=== resume\s+PHASEKIT LOOP GUARD.*=== resume\s+PHASEKIT LOOP GUARD.*=== resume\s+Continue where you stopped') 'True'
 
-    # Work between the compactions: nothing to do.
-    $p = New-LoopProject 'working'
-    $r = Invoke-Sequence $p @{ PK_COMPACT = '3'; PK_COMPACT_WRITE = '1' }
-    Test-Case 'compactions with changes between them: one run, no guard' "$($r.code)|$(Get-AgentCalls $r)|$($r.journal -match 'Loop guard')" '0|run sonnet medium|False'
+    # Work between the compactions: nothing to do. A new file each time, and the three kinds of
+    # work the porcelain status does not show after the first write: one untracked file growing,
+    # new files in one untracked directory, one dirty tracked file growing.
+    foreach ($mode in '1', 'same', 'dir', 'tracked') {
+        $p = New-LoopProject "working-$mode"
+        $r = Invoke-Sequence $p @{ PK_COMPACT = '3'; PK_COMPACT_WRITE = $mode }
+        Test-Case "compactions with changes between them ($mode): one run, no guard" "$($r.code)|$(Get-AgentCalls $r)|$($r.journal -match 'Loop guard')" '0|run sonnet medium|False'
+    }
 
     Write-Host 'the progress watchdog'
 
@@ -146,6 +167,11 @@ try {
     Test-Case 'nudged once, then a fresh conversation' (Get-AgentCalls $r) 'run sonnet medium;resume sonnet medium;run sonnet medium'
     Test-Case 'the nudge says why' ($r.prompts -match 'PHASEKIT LOOP GUARD: you worked 0\.05 min with no change to the files and no new commit') 'True'
     Test-Case 'the journal says both' "$($r.journal -match 'worked 0\.05 min with no change to the files and no new commit \(first stretch of 2\)')|$($r.journal -match 'fresh conversation \(restart 1 of 2\)')" 'True|True'
+
+    # Busy, and writing one file all the while: work, however long the status stays ` ?? draft.txt`.
+    $p = New-LoopProject 'busy-writing' @{ noProgressMinutes = 0.05 }
+    $r = Invoke-Sequence $p @{ PK_BUSY = '8'; PK_BUSY_WRITE = '1' }
+    Test-Case 'an agent that keeps editing one file is left alone' "$($r.code)|$(Get-AgentCalls $r)|$((Get-LogText $p) -match 'Loop guard')" '0|run sonnet medium|False'
 
     # 0: off.
     $p = New-LoopProject 'idle-off' @{ noProgressMinutes = 0 }

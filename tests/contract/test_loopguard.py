@@ -187,9 +187,13 @@ def test_a_third_pair_starts_a_fresh_conversation_handed_the_notes(empty_repo, p
 
 
 @pytest.mark.area("streams", "limits", "runs", "sequence")
-def test_compactions_with_work_between_them_change_nothing(empty_repo, phasekit, state):
+# A new file each time, and the three kinds of work the porcelain status does not show after
+# the first write: one untracked file growing, new files in one untracked directory, one dirty
+# tracked file growing (tests/README.md, PK_COMPACT_WRITE).
+@pytest.mark.parametrize("mode", ["1", "same", "dir", "tracked"])
+def test_compactions_with_work_between_them_change_nothing(empty_repo, phasekit, state, mode):
     add_plan(empty_repo, good=True)
-    r = phasekit("auto", env={"PK_COMPACT": "3", "PK_COMPACT_WRITE": "1"})
+    r = phasekit("auto", env={"PK_COMPACT": "3", "PK_COMPACT_WRITE": mode})
     assert r.code == 0, r.output
     assert agent_calls(phasekit) == ["run sonnet medium"]
     assert "Loop guard" not in phase_logs(state)
@@ -208,3 +212,14 @@ def test_the_progress_watchdog_nudges_once_then_starts_a_fresh_conversation(empt
     j = journal(state)
     assert "worked 0.2 min with no change to the files and no new commit (first stretch of 2)" in j, j
     assert "fresh conversation (restart 1 of 2)" in j, j
+
+
+@pytest.mark.area("streams", "limits", "runs", "sequence")
+def test_an_agent_that_keeps_editing_one_file_is_not_stopped_by_the_watchdog(empty_repo, phasekit, state):
+    # 20 s of adding to draft.txt, its status `?? draft.txt` all the while, against a 12 s watchdog.
+    add_plan(empty_repo, {"noProgressMinutes": 0.2}, good=True)
+    r = phasekit("auto", env={"PK_BUSY": "20", "PK_BUSY_WRITE": "1"})
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert agent_calls(phasekit) == ["run sonnet medium"]
+    assert "Loop guard" not in phase_logs(state)

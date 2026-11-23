@@ -205,6 +205,10 @@ def main():
     if kind == "resume" and env("PK_DEAD_SESSION") == "1":
         print("No conversation found with session ID: %s" % sid)
         return 1
+    if env("PK_BUSY_WRITE") == "1" and kind in ("run", "resume"):
+        # Editing from the start: the runner's first look at the tree, at the line below, sees it
+        # even when this process was slow to start.
+        add_content("draft.txt", "start")
     print(init)
     sys.stdout.flush()
     # PK_CRASH=1: the first run dies with nothing done and nothing said; =dirty: after
@@ -246,9 +250,25 @@ def main():
     # The loop guard (PLAN.md 1.15). Every call's --autocompact and --settings go to flags.txt.
     # PK_COMPACT=2,2,0: the n-th run or resume call (1 = first) is compacted that many times
     # with no change to the tree, and goes on reading: it hangs for PK_LOOP_SECONDS (default 90)
-    # and ends with nothing done - only the guard stops it sooner. PK_COMPACT_WRITE=1: it writes
-    # a file after each compaction instead, and goes on to do its work. PK_BUSY=60: the n-th
-    # run or resume call talks for that many seconds, changes nothing, and ends with nothing done.
+    # and ends with nothing done - only the guard stops it sooner. PK_COMPACT_WRITE: it writes
+    # after each compaction instead, and goes on to do its work: 1 a new file each time, same one
+    # untracked file growing, dir new files in one new untracked directory, tracked one tracked
+    # file growing (.gitignore). The last three leave the porcelain status as it was after the
+    # first write: only the files' content changes. PK_BUSY=60: the n-th run or resume call
+    # talks for that many seconds, changes nothing, and ends with nothing done. PK_BUSY_WRITE=1:
+    # it adds a line to one file each half second instead, and goes on to do its work.
+    def write_piece(piece):
+        mode = env("PK_COMPACT_WRITE")
+        if mode == "1":
+            set_content("draft-%d-%d.txt" % (nth, piece), "a piece")
+        elif mode == "same":
+            add_content("draft.txt", "piece %d-%d" % (nth, piece))
+        elif mode == "dir":
+            os.makedirs("drafts", exist_ok=True)
+            set_content(os.path.join("drafts", "%d-%d.txt" % (nth, piece)), "a piece")
+        elif mode == "tracked":
+            add_content(".gitignore", "# piece %d-%d" % (nth, piece))
+
     flags = get_arg(a, "--settings") if has_arg(a, "--settings") else "-"
     add_content(os.path.join(fake, "flags.txt"), "%s autocompact=%s settings=%s" % (kind, get_arg(a, "--autocompact"), flags))
     with open(calls, encoding="utf-8") as f:
@@ -263,7 +283,7 @@ def main():
     compactions = int(pick("PK_COMPACT"))
     busy = pick("PK_BUSY")
     if compactions > 0:
-        writes = env("PK_COMPACT_WRITE") == "1"
+        writes = bool(env("PK_COMPACT_WRITE"))
         logged = log_count('"Reading the sources again."') if writes else 0
         for c in range(1, compactions + 1):
             print('{"type":"system","subtype":"compact_boundary","uuid":"' + str(uuid.uuid4()) +
@@ -279,7 +299,7 @@ def main():
                 # line in its log means the c-th compaction has been checked. A fixed sleep was
                 # not enough on a loaded machine.
                 wait_for_log_count('"Reading the sources again."', logged + c)
-                set_content("draft-%d-%d.txt" % (nth, c), "a piece")
+                write_piece(c)
         if not writes:
             time.sleep(float(env("PK_LOOP_SECONDS") or 90))
             # Only a call the guard did not stop gets here: tests check this, not the clock.
@@ -289,14 +309,29 @@ def main():
             return 0
     if busy > 0:
         until = time.time() + busy
-        while time.time() < until:
+        writing = env("PK_BUSY_WRITE") == "1"
+        reading = '"text":"Reading."'
+        logged = log_count(reading)
+        printed = tick = 0
+        # Writing, it goes on editing past `busy`, with no more lines, until the runner has
+        # handled every line it printed: a runner far behind on a loaded machine would otherwise
+        # read the last of them with a tree that no longer changes, and count its own delay as
+        # the agent's idle time.
+        while time.time() < until or (writing and log_count(reading) < logged + printed
+                                       and time.time() < until + 120):
             time.sleep(0.5)
-            print('{"type":"assistant","message":{"content":[{"type":"text","text":"Reading."}]},"session_id":"' + sid + '"}')
-            sys.stdout.flush()
-        add_content(os.path.join(fake, "outlasted.txt"), "%s %d" % (kind, nth))
-        print(json.dumps({"type": "result", "subtype": "success", "result": "Still reading.", "session_id": sid},
-                         ensure_ascii=False, separators=(",", ":")))
-        return 0
+            if writing:
+                tick += 1
+                add_content("draft.txt", "line %d-%d" % (nth, tick))
+            if time.time() < until:
+                print('{"type":"assistant","message":{"content":[{"type":"text","text":"Reading."}]},"session_id":"' + sid + '"}')
+                sys.stdout.flush()
+                printed += 1
+        if not writing:
+            add_content(os.path.join(fake, "outlasted.txt"), "%s %d" % (kind, nth))
+            print(json.dumps({"type": "result", "subtype": "success", "result": "Still reading.", "session_id": sid},
+                             ensure_ascii=False, separators=(",", ":")))
+            return 0
 
     text = ""
     # A resume of a run that never got to work (its first call met a usage limit) does the

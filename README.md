@@ -382,7 +382,8 @@ against that:
   branch changed, and the target's notes file `.phasekit/notes/phase-<target>.md`, which the
   prompt template asks the agent to keep. Claude Code keeps 10,000 characters of a hook's
   output, so the notes are cut to fit. The project's own hooks stay as they are.
-- **The loop guard.** At each compaction phasekit notes HEAD and `git status`. Two compactions
+- **The loop guard.** At each compaction phasekit notes HEAD, `git status`, and the size and
+  time of every changed or untracked file, so a file the agent keeps editing counts. Two compactions
   in a row with no change stop the agent and resume the same conversation with a nudge to
   write the first piece now and a ceiling 1.5 times higher (at most 900k). The second such pair
   does it again; the third starts a fresh conversation handed the notes file, counted against
