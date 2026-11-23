@@ -1775,3 +1775,96 @@ the parts that live in the areas it already has.
     this reason.
   - A reviewer that fails ("the reviewer failed: <message>") reports Python's exception text,
     which is not .NET's. No contract test reads that message.
+
+## 3.13 Single runs
+
+- **`src/phasekit/run.py`** (new) ports, from `bin/phasekit.ps1`:
+  - `Initialize-Run` (`initialize_run`, moved here from `cli.py`, which now delegates to it);
+  - `Get-GitTopLevel` (`git_top_level`) and `Assert-NotInstallation` (`refuse_installation`),
+    the guard of 0.3, with `guarded` for the condition the dispatch checks it on;
+  - `Invoke-Run` (`invoke_run`) and `Show-RunResult` (`show_run_result`);
+  - `Invoke-Merge` (`invoke_merge`), with `-Quiet` and `-AllowNoCommits` as parameters for the
+    sequence (3.14).
+
+  `Get-CommonArgs` was already ported with the prompt (`prompt.common_args`, 3.7), as were
+  `Assert-CleanTreeAndBranch` and `Restore-PhaseBranch` with git (3.4) and `New-LogPath` with
+  the streams (3.9). `run.py` calls them where pwsh does.
+- **Wired in `cli.py`:**
+  - `run`, `reply`, `continue` and `finish` (`run_agent`) now run the whole of `Invoke-Run`, not
+    only `-DryRun`.
+  - `merge` (`run_merge`) is new.
+  - An error from either is pwsh's uncaught throw: the message on stderr and exit 1. pwsh's
+    error-record frame around the message is not copied, as for every throw since 3.2.
+  - The guard runs in `main`, before any handler, as pwsh's dispatch runs it before detaching:
+    always for `merge`, and for `run`, `reply`, `continue`, `finish` and `auto` unless `-DryRun`.
+- **State:** `$script:SessionId` is `streams.STATE.session_id`, which `run_agent` sets from
+  `-Session`, as line 99 of `bin/phasekit.ps1` does. `$script:ExtraPrompt`, why a `finish` takes
+  over, is `invoke_run`'s `extra_prompt`, which the sequence passes.
+- **Not ported here:** `-Detach` (`Start-Detached`) belongs to 3.15. `run -Detach` still says
+  "not ported yet".
+- **The guard's installation** is the folder that holds `src/phasekit`
+  (`Path(__file__).parents[2]`), pwsh's `$root`. A wheel in `site-packages` is never a
+  repository top-level, so it is never refused, like a vendored pwsh copy. Decision: the refusal
+  text is pwsh's word for word, its `pwsh -NoProfile -File "<root>/bin/phasekit.ps1" <command>`
+  line included. A port changes no behaviour, and the checkout still ships `bin/phasekit.ps1`.
+- **`Read-Host` in `merge`** behaves as pwsh's:
+  - on a console, the prompt is shown;
+  - from a redirected stdin, no prompt is shown and the line read is echoed;
+  - on a closed stdin, nothing is returned and the merge goes ahead (pinned in 2.4);
+  - the answer is matched against `^(y|yes)$` case-insensitively.
+
+  On Windows, a console is told apart with `GetConsoleMode`: `isatty()` is also true for `NUL`,
+  which is the stdin of the contract tests, and would have shown the prompt there.
+- **Deviation: three `test_merge.py` tests are re-marked.** The file is marked
+  `runs, git, plan`, but `test_auto_skips_a_target_ticked_on_main_with_no_branch`,
+  `test_auto_runs_a_target_ticked_over_an_empty_branch` and
+  `test_auto_stops_on_a_dirty_tree_with_a_note` drive `auto`. Like the `auto` tests of 3.8, 3.10
+  and 3.12, they now also carry `area("sequence")`, and they still run and pass under pwsh.
+- **What the contract tests cover.** With `runs` in `ported.txt`, 35 more tests run under
+  `--impl python` (230 in all), and all pass:
+  - `test_merge.py`, 25:
+    - `check`: `test_check_before_the_branch_exists`, `test_check_a_finished_branch`,
+      `test_check_runs_no_gate`, `test_check_from_another_branch`,
+      `test_check_with_uncommitted_changes`, `test_check_an_empty_branch`,
+      `test_check_reports_every_problem`;
+    - the ledger tick: `test_a_phase_with_an_unticked_task_is_blocked`,
+      `test_a_phase_with_every_task_ticked_is_ready`,
+      `test_a_target_with_an_unticked_sub_task_is_blocked`,
+      `test_a_task_level_target_is_not_blocked_by_its_own_unticked_box`;
+    - `merge`: `test_merge_a_finished_branch_on_green_gates`,
+      `test_merge_records_the_gates_green_on_the_branch_tree`,
+      `test_merge_refuses_on_a_failing_gate`, `test_merge_refuses_on_a_blocked_branch_and_says_why`,
+      `test_merge_without_force_on_a_closed_stdin_merges_all_the_same`;
+    - `run`: `test_run_starts_the_branch_and_the_agent_commits_on_it`,
+      `test_run_then_check_then_merge`, `test_run_restarts_a_stale_empty_branch_from_main`,
+      `test_run_refuses_a_dirty_tree_by_default`, `test_require_clean_tree_false_runs_on_a_dirty_tree`;
+    - `finish` and `reply`: `test_finish_picks_up_work_left_by_a_lost_conversation`,
+      `test_finish_works_on_the_branch_already_checked_out`, `test_finished_work_then_merges`,
+      `test_reply_needs_something_to_say`.
+  - `test_lessons.py`, 4: `test_a_run_applies_the_lessons_block_of_its_final_message`,
+    `test_only_the_last_lessons_block_counts`, `test_a_lessons_block_of_none_writes_an_empty_store`,
+    `test_with_lessons_off_a_run_collects_nothing`.
+  - `test_midrun.py`, 2: `test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_thrown`
+    and `test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run`.
+  - `test_prompt.py`, 1: `test_a_dry_run_runs_nothing`.
+  - `test_rendering.py`, 3: the dashboard golden files `test_dashboard_mid_sequence`,
+    `test_dashboard_finished` and `test_dashboard_stopped_and_killed`.
+
+  No contract test reaches the guard: `tests/installation.tests.ps1` pins it for pwsh only.
+- **Hand checks, not tests:**
+  - **The run paths and `merge`, against pwsh.** A throwaway test file drove both
+    implementations through the same fakes, and the outputs were compared. The commands were
+    `run`, `check` on a dirty tree, `merge -Force` blocked, `merge` on a closed stdin, `merge`
+    with no target, `reply` with nothing to say, `continue`, `finish` after a lost
+    conversation, `merge -Force` on a failing gate, `run` on a dirty tree, and `merge` answered
+    `n` and `YES` through a pipe. Once hashes, times, session ids and log stamps were masked, the
+    only differences were:
+    - the em dash, which pwsh's redirected stdout writes as `-`;
+    - pwsh's error-record frame around a throw;
+    - the SessionStart hook command, which names each implementation's own executable (3.7).
+
+    The first comparison found the `Read-Host` prompt printed on a redirected stdin, and then
+    the answer not echoed. Both are fixed.
+  - **The guard, against pwsh**, in a scratch clone of this repository with the new sources
+    copied in: `merge` printed the same refusal in both implementations and exited 1. Under
+    Python, `run -DryRun` was let through and `auto` was refused.

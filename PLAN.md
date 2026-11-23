@@ -1307,6 +1307,19 @@ Tier: S.
 
 **Done when.** Every contract test marked `runs` passes with `--impl python`.
 
+**As done (2026-11-23).** `run`, `reply`, `continue`, `finish` and `merge` are ported and wired,
+and so is the guard of 0.3, which also covers `auto`. With `runs` in `ported.txt`, 35 more
+contract tests run under `--impl python`, and all pass. Every function the task names is in
+`src/phasekit/run.py`, except `Get-CommonArgs`, which was ported with the prompt in 3.7. Compared
+with pwsh through the same fakes, the output of every run path and of `merge` differed only in
+known ways: the em dash, pwsh's error-record frame and the hook command. The guard was compared
+by hand in a scratch clone, with the same refusal from both. The premise did not fully hold:
+- Three `test_merge.py` tests drive `auto`. As in 3.8, 3.10 and 3.12, they are re-marked to also
+  wait for `sequence`.
+- `-Detach` stays unported: it belongs to 3.15.
+
+Details are in `docs/port-notes.md`, 3.13.
+
 ### 3.14 The sequence
 
 Tier: H.
@@ -1529,7 +1542,7 @@ Ticked only when the commit exists.
 - [x] 3.10 Limits and accounts
 - [x] 3.11 Usage and forecast
 - [x] 3.12 Review, fix rounds and the arbiter
-- [ ] 3.13 Single runs
+- [x] 3.13 Single runs
 - [ ] 3.14 The sequence
 - [ ] 3.15 Pause, resume, watchdog, detach, resume-at-logon
 - [ ] 3.16 draft, init

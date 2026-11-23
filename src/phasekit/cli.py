@@ -20,7 +20,6 @@ import contextlib
 import fnmatch
 import json
 import os
-import pathlib
 import platform
 import re
 import shutil
@@ -45,6 +44,7 @@ from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
 from phasekit import review as review_module
+from phasekit import run as run_module
 from phasekit import streams as streams_module
 from phasekit import usage as usage_module
 from phasekit.helptext import HELP_TEXT
@@ -723,28 +723,17 @@ def run_models(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_options(args: argparse.Namespace) -> run_module.RunOptions:
+    """The parameters the run paths read, from the command line."""
+    return run_module.RunOptions(config=args.config, model=args.model, effort=args.effort,
+                                 max_retries=args.max_retries, wait_minutes=args.wait_minutes,
+                                 text=args.text, file=args.file, no_branch=args.no_branch,
+                                 dry_run=args.dry_run, force=args.force)
+
+
 def initialize_run(args: argparse.Namespace) -> config_module.Config:
-    """
-    Initialize-Run: the config with this run's overrides, the log folder made, and the working
-    folder entered (a relative -File or path resolves against it, as after pwsh's Set-Location).
-    """
-    try:
-        cfg = config_module.load_config(args.config)
-    except config_module.ConfigError as exc:
-        raise prompt_module.PromptError(str(exc)) from exc
-    if args.model:
-        cfg.model = args.model
-    if args.effort:
-        cfg.effort = args.effort
-    if args.max_retries:
-        cfg.max_retries = args.max_retries
-    if args.wait_minutes:
-        cfg.wait_minutes = args.wait_minutes
-    os.makedirs(cfg.log_dir, exist_ok=True)
-    if not os.path.isdir(cfg.working_dir):
-        raise prompt_module.PromptError(f"Cannot find path '{cfg.working_dir}' because it does not exist.")
-    os.chdir(cfg.working_dir)
-    return cfg
+    """Initialize-Run (run_module.initialize_run) with this command line's overrides."""
+    return run_module.initialize_run(run_options(args))
 
 
 def run_account(args: argparse.Namespace) -> int:
@@ -801,56 +790,32 @@ def run_account(args: argparse.Namespace) -> int:
 
 def run_agent(args: argparse.Namespace) -> int:
     """
-    `run`, `reply`, `continue` and `finish` (Invoke-Run): the prompt and the claude command
-    line. Only -DryRun is ported, which prints both and starts nothing; the run itself is
-    PLAN.md 3.13's. As in pwsh, the machine is asked to stay awake around it, even for a dry run.
+    `run`, `reply`, `continue` and `finish` (Invoke-Run). As in pwsh, the machine is asked to
+    stay awake around it, even for a dry run. -Detach is PLAN.md 3.15's.
+
+    Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
-    if not args.dry_run or args.detach:
+    if args.detach:
         return not_ported(args)
+    # `$script:SessionId = $Session`: the conversation -Session names, else the pinned one.
+    streams_module.STATE.session_id = args.session or None
     set_machine_awake()
     try:
-        return _invoke_run(args)
+        return run_module.invoke_run(args.command, args.phase, run_options(args))
+    except Exception as exc:
+        throw(str(exc))
+        return 1
     finally:
         set_machine_awake(off=True)
 
 
-def _invoke_run(args: argparse.Namespace) -> int:
-    """Invoke-Run, -DryRun only."""
-    mode = args.command
+def run_merge(args: argparse.Namespace) -> int:
+    """`merge` (Invoke-Merge): the merge preconditions and the gates, then the merge itself."""
     try:
-        if not args.phase:
-            raise prompt_module.PromptError(f"Which phase? e.g.  phasekit {mode} 0")
-        cfg = initialize_run(args)
-        common = prompt_module.common_args(cfg, args.phase)
-        session = args.session
-        if mode == "run":
-            prompt = prompt_module.build_phase_prompt(cfg, args.phase)
-            first = ["-p", prompt, *common]
-        elif mode == "reply":
-            text = args.text
-            if args.file:
-                if not os.path.exists(args.file):
-                    raise prompt_module.PromptError(
-                        f"Answer file not found: {args.file}. Write the answer into that file first, "
-                        'or pass the answer inline with -Text "...".')
-                text = lessons_module._read_text(pathlib.Path(args.file))
-            if not text:
-                raise prompt_module.PromptError('Nothing to say. Pass -Text "..." or -File path.')
-            session = session or prompt_module.pinned_session(cfg, args.phase)
-            prompt = text
-            first = prompt_module.resumed_command(prompt_module.resume_args(session), prompt, common)
-        elif mode == "continue":
-            session = session or prompt_module.pinned_session(cfg, args.phase)
-            prompt = prompt_module.CONTINUE_PROMPT
-            first = prompt_module.resumed_command(prompt_module.resume_args(session), prompt, common)
-        else:
-            prompt = prompt_module.orphaned_work_prompt(cfg, args.phase)
-            first = ["-p", prompt, *common]
-    except (prompt_module.PromptError, git_module.GitError, OSError) as exc:
+        return run_module.invoke_merge(args.phase, run_options(args))
+    except Exception as exc:
         throw(str(exc))
         return 1
-    write_stdout(prompt_module.clean(f"\n--- prompt ---\n{prompt}\n--- command ---\nclaude {' '.join(first)}\n"))
-    return 0
 
 
 def newest_log(log_dir: str) -> tuple[str, datetime] | None:
@@ -1203,7 +1168,7 @@ def run_review(args: argparse.Namespace) -> int:
         if not args.phase:
             raise prompt_module.PromptError("Which target? e.g.  phasekit review 4.2")
         cfg = initialize_run(args)
-    except (prompt_module.PromptError, OSError) as exc:
+    except (prompt_module.PromptError, run_module.RunError, OSError) as exc:
         throw(str(exc))
         return 1
     set_machine_awake()
@@ -1223,7 +1188,8 @@ HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doct
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
-                 "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review})
+                 "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
+                 "merge": run_merge})
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 
@@ -1231,4 +1197,9 @@ HANDLERS["context-notice"] = run_context_notice
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     args.command = resolve_command(args.command)
+    # Invariant 1: never a sequence on the installation itself (PLAN.md 0.3). Checked before
+    # anything else, as pwsh checks it before detaching. A dry run changes nothing and is let
+    # through; merge has no dry run, so it is always checked.
+    if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
+        return 1
     return HANDLERS[args.command](args)
