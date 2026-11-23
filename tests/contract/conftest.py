@@ -62,6 +62,7 @@ FAKE_VARS = (
     "PK_STALL", "PK_STALL_SECONDS", "PK_CRASH", "PK_DEAD_SESSION", "PK_TRANSIENT", "PK_ORPHAN",
     "PK_FINAL", "PK_AGY_AUTH", "PK_AGY_AUTH_SECONDS", "PK_AGY_RESET", "PK_CLAUDE_LIMIT_MODELS",
     "PK_CLAUDE_LIMIT_LOGINS", "PK_COMPACT", "PK_COMPACT_WRITE", "PK_BUSY", "PK_BUSY_WRITE", "PK_LOOP_SECONDS",
+    "PK_STREAM_FAULT", "PK_LOG_HOLD",
 )
 
 # How long one phasekit call may take before its process tree is killed and the test fails.
@@ -318,9 +319,10 @@ class PhaseKit:
         base = {k: v for k, v in os.environ.items() if k not in FAKE_VARS}
         # PHASEKIT_DETACHED: set when the gate runs inside a detached sequence, where it would
         # keep every test's -Detach in the foreground. PHASEKIT_NOW: a frozen clock is a test's
-        # own choice (test_rendering.py), never one left in the caller's shell.
+        # own choice (test_rendering.py), never one left in the caller's shell; so is a line
+        # that makes the runner's read fail (PHASEKIT_TEST_STREAM_FAULT, test_midrun.py).
         for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
-                  "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PK_CONTRACT_TIMEOUT"):
+                  "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PHASEKIT_TEST_STREAM_FAULT", "PK_CONTRACT_TIMEOUT"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)

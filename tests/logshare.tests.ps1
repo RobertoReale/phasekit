@@ -53,6 +53,37 @@ try {
     $job | Wait-Job | Remove-Job
     Test-Case 'a short hold is waited out, not thrown' $threw 'False'
     Test-Case 'and the line lands' ((Get-Content -LiteralPath $log -Raw) -match '"n":2') 'True'
+
+    Write-Host ''
+    Write-Host 'a holder that shares writing but not reading (1.16)'
+
+    # Add-Content meets it with "Stream was not readable", an ArgumentException the retry
+    # never saw (PowerShell issue 27947): the error that stopped the runner at 2.6, 3.11 and 1.15.
+    foreach ($access in @('Read', 'ReadWrite')) {
+        $holder = [System.IO.FileStream]::new($log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::$access,
+                                              [System.IO.FileShare]::Write)
+        $threw = ''
+        try { Add-LogLine -LogPath $log -Line "{`"type`":`"x`",`"held`":`"$access`"}" } catch { $threw = $_.Exception.Message }
+        finally { $holder.Dispose() }
+        Test-Case "an append past a $access holder does not throw" $threw ''
+        Test-Case '  and the line lands' ((Get-Content -LiteralPath $log -Raw) -match "`"held`":`"$access`"") 'True'
+    }
+
+    Write-Host ''
+    Write-Host 'the bytes are the ones Add-Content wrote'
+
+    $mine = Join-Path $root 'mine.log'
+    $theirs = Join-Path $root 'theirs.log'
+    foreach ($l in @('{"a":"caffè – ok"}', '', 'plain')) {
+        Add-LogLine -LogPath $mine -Line $l
+        Add-Content -LiteralPath $theirs -Value $l
+    }
+    Test-Case 'UTF-8 without a BOM, one line ending each' `
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($mine)) -eq [Convert]::ToBase64String([IO.File]::ReadAllBytes($theirs))) 'True'
+
+    Push-Location $root
+    try { Add-LogLine -LogPath 'relative.log' -Line 'here' } finally { Pop-Location }
+    Test-Case 'a relative path is read from the current location' (Test-Path -LiteralPath (Join-Path $root 'relative.log')) 'True'
 }
 finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

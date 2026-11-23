@@ -111,6 +111,53 @@ def kill_runner_hosts(fake):
                        capture_output=True, timeout=60, check=False)
 
 
+# The line PK_STREAM_FAULT prints: a runner with PHASEKIT_TEST_STREAM_FAULT set to it fails to
+# read it, as it failed on "Stream was not readable" (PLAN.md 1.16).
+STREAM_FAULT = '{"type":"system","subtype":"stream_fault"}'
+
+
+def hold_newest_log():
+    """
+    The runner's newest agent log in this repository, opened for reading and sharing only
+    writing (Windows only): the holder that made pwsh's Add-Content throw "Stream was not
+    readable" (PLAN.md 1.16). A binary file on that handle, or None: it is the only way left to
+    read the log, since the hold shares no reading.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    try:
+        with open("phasekit.json", encoding="utf-8-sig") as f:
+            log_dir = json.load(f).get("logDir") or ".phasekit/logs"
+        logs = [os.path.join(log_dir, n) for n in os.listdir(log_dir) if n.startswith("phase-") and n.endswith(".log")]
+    except (OSError, ValueError):
+        return None
+    if not logs:
+        return None
+    newest = max(logs, key=os.path.getmtime)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    # GENERIC_READ, FILE_SHARE_WRITE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    handle = k32.CreateFileW(os.path.abspath(newest), 0x80000000, 0x2, None, 3, 0x80, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return None
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
+
+
+def wait_for_held_count(held, text, count, seconds=60.0):
+    """wait_for_log_count, read through the hold itself."""
+    until = time.time() + seconds
+    while time.time() < until:
+        held.seek(0)
+        if held.read().count(text.encode("utf-8")) >= count:
+            return
+        time.sleep(0.1)
+
+
 def log_count(text):
     """How many times `text` appears in the runner's agent logs of this repository so far."""
     try:
@@ -279,6 +326,37 @@ def main():
         if kind in ("run", "resume") and nth <= len(values) and values[nth - 1]:
             return float(values[nth - 1])
         return 0.0
+
+    # PK_STREAM_FAULT=1,1: the n-th run or resume call (1 = first) prints some output, then
+    # STREAM_FAULT, and goes on working, silent, for PK_LOOP_SECONDS (default 90); only a call
+    # nobody stopped writes outlasted.txt, and ends with nothing done. Its pid goes to pids.txt
+    # as "fault <pid>". PK_LOG_HOLD=1: the n-th call holds the runner's newest log, sharing
+    # only writing, while it prints 200 lines (Windows), then does its work (PLAN.md 1.16).
+    def say(text):
+        return ('{"type":"assistant","message":{"content":[{"type":"text","text":"' + text + '"}]},'
+                '"session_id":"' + sid + '"}')
+
+    if pick("PK_STREAM_FAULT") > 0:
+        add_content(os.path.join(fake, "pids.txt"), "fault %d" % os.getpid())
+        for part in range(1, 21):
+            print(say("Reading part %d of the sources." % part))
+        print(STREAM_FAULT)
+        sys.stdout.flush()
+        time.sleep(float(env("PK_LOOP_SECONDS") or 90))
+        add_content(os.path.join(fake, "outlasted.txt"), "%s %d" % (kind, nth))
+        return 1
+    if pick("PK_LOG_HOLD") > 0:
+        held = hold_newest_log()
+        add_content(os.path.join(fake, "held.txt"), "%s %d %s" % (kind, nth, "held" if held is not None else "none"))
+        for line in range(1, 201):
+            print(say("Held line %d." % line))
+        sys.stdout.flush()
+        if held is not None:
+            # Held until the runner has written them all, however far behind it is.
+            try:
+                wait_for_held_count(held, "Held line 200.", 1)
+            finally:
+                held.close()
 
     compactions = int(pick("PK_COMPACT"))
     busy = pick("PK_BUSY")

@@ -771,6 +771,31 @@ within a minute, and the target merges. Three errors lead to a stop whose log ho
 trace. No agent process outlives the error. The new tests and the contract test are green
 under both implementations, and the gates are green.
 
+**As done (2026-11-23).** The cause was found and fixed. It is PowerShell issue 27947: when
+`Add-Content` meets a holder of the file, it retries for writing alone, then throws "Stream was
+not readable", an `ArgumentException`. `Add-LogLine` retried only an `IOException`, so the
+error left the pipeline and the agent was orphaned: pwsh does not stop a native command whose
+reader throws. A holder that shares only writing reproduces it every time, through the fake
+claude and `phasekit run`. Who held the log was not found: nothing in phasekit holds it that
+way. What was ruled out is in `docs/port-notes.md`. `Add-LogLine` now writes through a
+`FileStream` of its own, with the same bytes. `Invoke-Agent` stops the agent's tree on any
+error, and writes the whole error to the log (the exception, its .NET stack, and where in
+phasekit it was thrown). `Invoke-Auto` writes it to the journal and resumes the pinned
+conversation, after 30 s, then 2 min. This applies to every step: the run, a fix round, an
+answer, a fallback hand-over, the network-error retry loop. A third error on the same target
+is the stop with 1.13's note and the whole error. A refusal to start and a runner without
+native commands keep their 1.13 stop.
+
+Deviation: once the cause was fixed, no fake could make the read throw from outside. So the
+runner reads `PHASEKIT_TEST_STREAM_FAULT`, for tests only, like `PHASEKIT_NOW`, and fails on
+the line that matches it. The Python fake prints that line (`PK_STREAM_FAULT`) and also
+reproduces the real holder (`PK_LOG_HOLD`).
+
+Python is not affected by the cause. It gets the hook and the traceback in the log
+(`agent.py`), and already stopped the tree. The resume itself waits for the runner loop of 3.14,
+and the five contract tests in `tests/contract/test_midrun.py` wait for 3.13 and 3.14 under
+Python. Details in `docs/port-notes.md` (1.16).
+
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
 **Why this phase exists:** to make the port checkable. Today's tests dot-source the pwsh library
@@ -1507,6 +1532,6 @@ Ticked only when the commit exists.
 - [x] 1.13 The stall guard stops the agent, not the runner's own console
 - [x] 1.14 A fallback CLI whose login is gone never stalls the run
 - [x] 1.15 An agent that loops on compaction is noticed and set back to work
-- [ ] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
+- [x] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

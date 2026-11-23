@@ -75,8 +75,8 @@ PK_FAKES=python pwsh -NoProfile -File tools/run-tests.ps1
 `PK_PYTHON` picks the interpreter the shims start. The default is `python` on Windows and
 `python3` elsewhere.
 
-`stall.tests.ps1` and `version.tests.ps1` build their own throwaway `claude` stubs. They do not
-use either set, so `PK_FAKES` does not change them.
+`stall.tests.ps1`, `midrun.tests.ps1` and `version.tests.ps1` build their own throwaway `claude`
+stubs. They do not use either set, so `PK_FAKES` does not change them.
 
 ### What the fakes do
 
@@ -142,6 +142,8 @@ runs `doctor -Live`.
 | `PK_BUSY_WRITE` | claude | `1`: with `PK_BUSY`, each half second also adds a line to `draft.txt`, and the call then goes on to do its work. The Python fake also writes it before its first line, and goes on editing past `PK_BUSY` until the runner has logged every line it printed, so a runner far behind never reads them with a tree that stands still |
 | `PK_ORPHAN` | claude (Python fake only) | `1`: the first run leaves a sleeper running whose parent has exited, naming the project on its command line (Windows) |
 | `PK_FINAL` | claude (Python fake only) | `<text>`: a `run` call ends with this final message (newlines kept) instead of `Done.` and an empty `LESSONS` block; the contract's lessons tests put the block they need in it |
+| `PK_STREAM_FAULT` | claude (Python fake only) | `1,1`: the n-th `run` or `resume` call (1 = first) prints 20 lines, then `{"type":"system","subtype":"stream_fault"}`, the line a runner with `PHASEKIT_TEST_STREAM_FAULT` set to it fails to read; then it stays silent for `PK_LOOP_SECONDS` (default 90) and ends, exit 1, with nothing done, so only an agent nobody stopped writes `outlasted.txt` |
+| `PK_LOG_HOLD` | claude (Python fake only) | `1`: the n-th `run` or `resume` call holds the runner's newest `phase-*.log`, open for reading and sharing only writing, while it prints 200 lines and until the runner has logged them all (Windows), then does its work: the holder that made `Add-Content` throw "Stream was not readable" |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_RESET` | agy | with `PK_AGY_LIMIT`: the quota error says `Resets in <value>` (`4h34m50s`, say) |
 | `PK_AGY_AUTH` | agy | `1`: every call answers as agy 1.5.12 did with its login gone (`Authentication required`, an OAuth URL, a wait for a code, `authentication failed or timed out`), exit 1; and `agy --log-file <f> models` logs no login |
@@ -163,14 +165,15 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `settings.txt` | agy | the `--settings` JSON |
 | `promptfiles.txt` | both | `<length> <path>`: a prompt that came through a file, the length of the short prompt on the command line and the file it named |
 | `times.txt` | claude (Python fake only) | `<kind> <epoch seconds>`: when the call started, with `PK_STALL` set |
-| `outlasted.txt` | claude (Python fake only) | `<kind> <n>`: a `PK_COMPACT` hang or a `PK_BUSY` stretch that ran to its end, so nothing stopped it; a test of the loop guard expects none, whatever the machine's load |
-| `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1` |
+| `outlasted.txt` | claude (Python fake only) | `<kind> <n>`: a `PK_COMPACT` hang, a `PK_BUSY` stretch or a `PK_STREAM_FAULT` silence that ran to its end, so nothing stopped it; a test of the loop guard, or of an error mid-run, expects none, whatever the machine's load |
+| `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1`; `fault <pid>`, for a call that printed the `PK_STREAM_FAULT` line |
+| `held.txt` | claude (Python fake only) | `<kind> <n> held`, or `none` when no log was there to hold, with `PK_LOG_HOLD` |
 | `hosts.txt` | claude (Python fake only) | with `PK_STALL=killhost`: `runner <pid>` and `killed <pid>`, or `refused ...` when the repository or the runner fails the checks |
 | `stdin.txt` | agy (Python fake only) | with `PK_AGY_AUTH=1`: what the wait for a code found on standard input: `eof` (closed), `line` (one was typed) or `open` (nothing, until the wait ran out) |
 
-`PK_STALL` and `PK_ORPHAN` exist in the Python fake only: the pwsh fake is a script the runner
-runs inside its own process, which can neither go silent apart from it nor leave a process
-behind. The same goes for `PK_AGY_AUTH_SECONDS` and `stdin.txt`: only a process of its own has
+`PK_STALL`, `PK_ORPHAN` and `PK_STREAM_FAULT` exist in the Python fake only: the pwsh fake is a
+script the runner runs inside its own process, which can neither go silent apart from it nor
+leave a process behind. `PK_LOG_HOLD` is there for the contract, its only user. The same goes for `PK_AGY_AUTH_SECONDS` and `stdin.txt`: only a process of its own has
 a standard input of its own. `PK_FINAL` is there only because the contract is its only user. Every contract run
 uses the Python fake (`tests/fakes`), under either implementation.
 
@@ -235,7 +238,7 @@ is green.
 | `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
 
 Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
-and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR`, `PHASEKIT_DETACHED` and `PHASEKIT_NOW` unset, and none of the
+and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR`, `PHASEKIT_DETACHED`, `PHASEKIT_NOW` and `PHASEKIT_TEST_STREAM_FAULT` unset, and none of the
 fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
 "approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
 and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
@@ -338,3 +341,32 @@ runs.
   read from the real clock (`PHASEKIT_NOW` does not change it). The output is decoded the same
   way as in the rendering tests. The tests also check that no `claude` was started and that
   nothing was written to the folder.
+
+### An error mid-run (1.16)
+
+"Stream was not readable" stopped three sequences while the runner read the agent's output.
+The cause was `Add-Content` meeting a holder of the log (docs/port-notes.md, 1.16). Two things
+make a run fail in the same place on purpose:
+
+- **`PHASEKIT_TEST_STREAM_FAULT`**, read by the runner, for tests only: the line of the agent's
+  output that is exactly this text makes the read fail with "Stream was not readable" (an
+  `ArgumentException` in pwsh, a `ValueError` in Python). The fakes print such a line
+  (`PK_STREAM_FAULT` in the Python fake, the `fault` mode of `midrun.tests.ps1`'s own stub).
+  The contract leaves it unset unless a test passes it.
+- **A holder of the log** that shares only writing (`PK_LOG_HOLD`, and the `hold` mode of the
+  stub): the real cause. Before 1.16 it made the runner stop; now it must not.
+
+| `midrun.tests.ps1` section | Contract test (`test_midrun.py`) |
+|---|---|
+| when to resume | `test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges`, `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error` |
+| the whole error | `test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_thrown` |
+| an error reading the agent's output | `test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_thrown` |
+| a holder of the log that shares only writing (the cause) | `test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run` |
+| one error in a detached sequence | `test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges` |
+| a refusal to start (1.13) | `test_a_refusal_to_start_is_still_could_not_start_with_no_retry` |
+| a holder of the log in a detached sequence | `test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run` (a single run) |
+| three errors in a detached sequence | `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error` |
+
+The contract's single runs are in the runs area, and its sequences in the sequence area too, so
+under `--impl python` they wait for PLAN.md 3.13 and 3.14. The resumes wait their real 30 s and
+2 min: the three-error tests take about three minutes.

@@ -370,6 +370,13 @@ stopped: never the runner, and never the runner's console host, without which a 
 runner cannot start another command. If a runner does lose its console anyway, its stop note
 says so and the watchdog restarts it rather than reporting a target that "could not start".
 
+**An error while the agent works** does not stop the sequence either. Such an error is rare,
+like "Stream was not readable" from a log held open at the wrong moment, and the conversation
+and the branch survive it. phasekit stops the agent's processes and writes the whole error,
+with where it was thrown, to the log and to the journal. Then it resumes the same
+conversation: after 30 seconds the first time, after 2 minutes the second. A third error on
+the same target stops the sequence, and its stop note holds the error.
+
 **An agent that loops** is never silent, so the stall guard cannot see it. One target ran
 for 13 hours, made 515 tool calls, was compacted 30 times and wrote nothing: after each
 compaction it read the same large sources again, because a file over 5,000 tokens comes back

@@ -117,6 +117,35 @@ The second line is the one worth waiting for. A killed run writes no `auto-stopp
 and sounds no notice, because the process that would have done both is the one that died —
 this line is the only place it is ever said.
 
+## `Stream was not readable`, or another error in the middle of a run
+
+Until 1.16 this was a stop: `A.1 stopped mid-run on an error: Stream was not readable.` It
+happened three times in one week, and each time the conversation and the branch were intact
+and `phasekit continue` carried on. The cause was in PowerShell: `Add-Content`, which wrote each
+line of the agent's output to the log, throws exactly that when another process holds the log
+at the wrong moment (PowerShell issue 27947). The log is now written without `Add-Content`, so
+a reader of the log no longer stops anything.
+
+Any other error the runner meets while the agent is working is handled the same way now:
+
+- **The agent is stopped.** PowerShell leaves the CLI running when the pipeline reading it
+  fails; the runner stops its whole process tree, so nothing goes on writing to the branch.
+- **The whole error is written down**: in the log of that attempt, as `[phasekit]` notes
+  under `The run stopped on an error: ...`, and in the journal, under the line that says what
+  the runner does next. It is the exception with its stack, then `where in phasekit:` and the
+  script's own stack.
+- **The same conversation is resumed**, after 30 seconds, and after 2 minutes the second time.
+  If a fix round, a hand-over to a fallback model or a usage-limit wait was under way, it
+  carries on from there.
+- **A third error on the same target is the stop**, with the note above and the whole error in
+  `auto-stopped.txt` under `--- the error, in full ---`. Read it, remove the cause, then
+  `phasekit resume`: nothing of the target is lost.
+
+Two failures keep their own stop, and are not resumed: a run that could not start (`A.1 could
+not start: ...`, usually a tree left dirty by the target before; see
+[`run` refuses because the tree is dirty](#run-refuses-because-the-tree-is-dirty)), and a runner
+that can no longer start native commands, which the watchdog cures with a fresh runner.
+
 ## The context window filled up
 
 The log ends with something like `prompt is too long: 214431 tokens > 200000 maximum`, or

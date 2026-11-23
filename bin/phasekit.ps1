@@ -1149,6 +1149,96 @@ What to do: $Next
         finally { $Text = ''; $script:ExtraPrompt = '' }
         return $a
     }
+
+    # Errors mid-run so far, per target: the first two resume the conversation, a third stops
+    # the sequence (Get-RunErrorWait). $script:RunGaveUp is the error that was not resumed,
+    # because it was the third or no conversation was left: every step that catches its
+    # run's errors stops the sequence on it (Stop-OnRunError), whatever it does with others.
+    $runErrors = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::OrdinalIgnoreCase)
+    $script:RunGaveUp = $null
+    $script:RunErrorLogged = $null
+    $script:RunErrorJournaled = $null
+
+    # The whole error in the journal, under what happened (Format-RunError). Once per error.
+    function Write-RunErrorJournal([System.Management.Automation.ErrorRecord] $ErrorRecord, [string] $Summary) {
+        Write-AutoProgress "$Phase : $Summary"
+        foreach ($l in (Format-RunError -ErrorRecord $ErrorRecord)) { Write-AutoProgress "    $l" }
+        $script:RunErrorJournaled = $ErrorRecord.Exception
+    }
+
+    # One run of a step (Invoke-Run) that survives an error mid-run. Measured three times,
+    # "Stream was not readable" at 2.6, 3.11 and 1.15: the conversation and the branch were
+    # intact each time, and a plain resume carried on. Invoke-Agent has already stopped the
+    # agent's tree and logged the error. Here it goes into the journal and, after a wait, the
+    # same conversation is resumed: the run's, a fix round's, a fallback model's, whichever
+    # this step was in, so a fix round or a limit wait carries on from where it was. A
+    # refusal to start and a runner without native commands are thrown on, as before (1.13).
+    function Invoke-RunResuming([string] $RunMode) {
+        $how = $RunMode
+        while ($true) {
+            # Per attempt: a fix round that cannot start is a refusal, whatever ran before it.
+            $script:AgentLaunched = $false
+            try { return @(Invoke-Run -Mode $how)[-1] }
+            catch {
+                $err = $_
+                $launched = [bool] $script:AgentLaunched
+                $native = if ($launched) { Test-NativeCommand } else { $true }
+                $midRun = $launched -and $native
+                $count = 0
+                $pinned = $null
+                if ($midRun) {
+                    $count = 1 + $(if ($runErrors.ContainsKey($Phase)) { $runErrors[$Phase] } else { 0 })
+                    $runErrors[$Phase] = $count
+                    $pinned = Get-PinnedSession -Config $cfg -Phase $Phase
+                }
+                $wait = Get-RunErrorWait -Count $count -AgentLaunched $launched -NativeWorks $native -HasSession ([bool] $pinned)
+                $msg = $err.Exception.Message
+                $of = "$count of $($script:RunErrorWaits.Count + 1)"
+                $label = if ($wait -ge 60) { "$($wait / 60) min" } else { "$wait s" }
+                $at = (Get-Date).AddSeconds($wait).ToString('HH:mm:ss')
+                $summary = if (-not $launched) { "could not start: $msg" }
+                           elseif (-not $native) { "stopped mid-run: this runner can no longer start native commands ($msg)" }
+                           elseif ($wait -gt 0) { "stopped mid-run on an error ($of): $msg - the agent is stopped; resuming the same conversation in $label, at ~$at" }
+                           elseif (-not $pinned) { "stopped mid-run on an error ($of): $msg - no conversation is left to resume" }
+                           else { "stopped mid-run on an error ($of): $msg - not resumed again" }
+                Write-RunErrorJournal -ErrorRecord $err -Summary $summary
+                # Thrown outside the agent's pipeline, it is not in the log yet.
+                $log = [string] $script:StreamLogPath
+                if ($launched -and $log -and -not [object]::ReferenceEquals($err.Exception, $script:RunErrorLogged)) {
+                    Write-RunErrorLog -LogPath $log -ErrorRecord $err
+                    $script:RunErrorLogged = $err.Exception
+                }
+                if ($wait -le 0) {
+                    if ($midRun) { $script:RunGaveUp = $err }
+                    throw
+                }
+                Write-Host ''
+                Write-Host "  $Phase stopped mid-run on an error ($msg) - resuming the same conversation in $label (error $of)." -ForegroundColor Yellow
+                if ($log) { try { Add-LogLine -LogPath $log -Line "$script:NoteMarker Resuming the same conversation in $label, at ~$at (error $of)." } catch { } }
+                Start-Sleep -Seconds $wait
+                $script:SessionId = $pinned
+                $how = 'continue'
+            }
+        }
+    }
+
+    # The stop for an error a step's run threw: Get-RunFailureStop's note, with the whole error
+    # in it when the agent had been launched. An error thrown outside a run goes to the journal
+    # here, since Invoke-RunResuming never saw it.
+    function Stop-OnRunError([System.Management.Automation.ErrorRecord] $ErrorRecord) {
+        $launched = [bool] $script:AgentLaunched
+        $native = if ($launched) { Test-NativeCommand } else { $true }
+        $msg = $ErrorRecord.Exception.Message
+        if (-not [object]::ReferenceEquals($ErrorRecord.Exception, $script:RunErrorJournaled)) {
+            Write-RunErrorJournal -ErrorRecord $ErrorRecord -Summary "the run threw: $msg"
+        }
+        $stop = Get-RunFailureStop -Target $Phase -Message $msg -AgentLaunched $launched -NativeWorks $native
+        $detail = if ($launched) {
+            [pscustomobject]@{ name = 'the error, in full'; code = $null; tail = ((Format-RunError -ErrorRecord $ErrorRecord) -join "`n") }
+        } else { $null }
+        Stop-Auto -Target $Phase -Why $stop.why -Next $stop.next -KeepRunnerMark:$stop.keepMark -Detail $detail
+    }
+
     # One step of a target - its run, a fix round, the arbiter's answer - with limitFallback
     # behind it: when every Claude account is spent, the step goes on, on the next model in
     # the list, in a fresh session over the branch, told what it was in the middle of
@@ -1168,7 +1258,7 @@ What to do: $Next
         $handedOver = $false
         $homeModel = $Model; $homeEffort = $Effort
         try {
-            $code = @(Invoke-Run -Mode $RunMode)[-1]
+            $code = Invoke-RunResuming -RunMode $RunMode
             # The conversation that met the limit, to come back to.
             $homeSession = $script:SessionId
             # The list comes from the run that decided to fall back: this sequence's own copy
@@ -1203,19 +1293,19 @@ What to do: $Next
                         if ($homeSession -and -not ($homeSession -match '^(?i)agy:' -and (Get-AgentBackend $homeSpec) -ne 'agy')) {
                             $script:SessionId = $homeSession
                             try { Set-Content -LiteralPath $sessionFile -Value $homeSession } catch { }
-                            $code = @(Invoke-Run -Mode 'continue')[-1]
+                            $code = Invoke-RunResuming -RunMode 'continue'
                         }
                         else {
                             $script:ExtraPrompt = ("The session on $from stopped because that CLI's login is gone, in the middle of " +
                                                    "the task. You continue it; nothing of its work is lost." +
                                                    $(if ($Note) { "`n`nIt had just been told this, and was acting on it:`n$Note" } else { '' }))
-                            try { $code = @(Invoke-Run -Mode 'finish')[-1] } finally { $script:ExtraPrompt = '' }
+                            try { $code = Invoke-RunResuming -RunMode 'finish' } finally { $script:ExtraPrompt = '' }
                         }
                         break
                     }
                     Write-AutoProgress "$Phase : limitFallback exhausted - waiting for the reset on $from"
                     $script:AllowLimitFallback = $false
-                    $code = @(Invoke-Run -Mode 'continue')[-1]
+                    $code = Invoke-RunResuming -RunMode 'continue'
                     # The last fallback's login can go while it waits for its reset (2026-11-20):
                     # then the step goes back to where it started, as above.
                     if ($code -ne 0 -and $script:LastStopReason -eq 'auth' -and (Test-AgentLoginGone -Model $current)) {
@@ -1234,7 +1324,7 @@ What to do: $Next
                 $script:ExtraPrompt = ("The session on $from stopped because $because, in the middle of " +
                                        "the task. You continue it on another model; nothing of its work is lost." +
                                        $(if ($Note) { "`n`nIt had just been told this, and was acting on it:`n$Note" } else { '' }))
-                try { $code = @(Invoke-Run -Mode 'finish')[-1] } finally { $script:ExtraPrompt = '' }
+                try { $code = Invoke-RunResuming -RunMode 'finish' } finally { $script:ExtraPrompt = '' }
             }
         }
         finally { $script:AllowLimitFallback = $false }
@@ -1366,7 +1456,8 @@ What to do: $Next
         # That leaves a runner mark with no stop note, which reads as a killed runner, so
         # the watchdog restarts it into the very same refusal. Stopping on purpose says
         # what happened once and leaves it said. An exception after the agent was launched
-        # is not a refusal to start, and says so (Get-RunFailureStop).
+        # is not a refusal to start, and says so (Get-RunFailureStop); twice it is resumed
+        # instead (Invoke-RunResuming), and only the third reaches here.
         $script:AgentLaunched = $false
         try {
             $res = Invoke-RunWithFallback -RunMode $mode
@@ -1379,11 +1470,7 @@ What to do: $Next
             }
         }
         catch {
-            $failure = $_.Exception.Message
-            # Only asked after a launch: a precondition's refusal says nothing about the console.
-            $native = if ($script:AgentLaunched) { Test-NativeCommand } else { $true }
-            $stop = Get-RunFailureStop -Target $target -Message $failure -AgentLaunched ([bool] $script:AgentLaunched) -NativeWorks $native
-            Stop-Auto -Target $target -Why $stop.why -Next $stop.next -KeepRunnerMark:$stop.keepMark
+            Stop-OnRunError -ErrorRecord $_
             return 1
         }
         finally { $script:AllowLimitFallback = $false }
@@ -1454,7 +1541,11 @@ What to do: $Next
                 Write-Host "  ...and there is no conversation left to resume, so this is where it stops." -ForegroundColor Yellow
                 break
             }
-            $exit = @(Invoke-Run -Mode 'continue')[-1]
+            try { $exit = Invoke-RunResuming -RunMode 'continue' }
+            catch {
+                Stop-OnRunError -ErrorRecord $_
+                return 1
+            }
         }
 
         # A run can end non-zero after its work already landed — the usual way is a runner
@@ -1505,6 +1596,7 @@ What to do: $Next
                 $null = Invoke-RunWithFallback -RunMode $how -Note $note
             }
             catch {
+                if ($script:RunGaveUp) { Stop-OnRunError -ErrorRecord $script:RunGaveUp; return 1 }
                 Write-Host "  that did not get through ($($_.Exception.Message))." -ForegroundColor Yellow
             }
             finally { $Text = '' }
@@ -1520,6 +1612,7 @@ What to do: $Next
         $arb = $null
         if (-not $report.ok) {
             $arb = Invoke-ArbiterStep -StopTarget $target -Problems ($report.problems -join '; ')
+            if ($script:RunGaveUp) { Stop-OnRunError -ErrorRecord $script:RunGaveUp; return 1 }
             if ($arb -and $arb.decision -eq 'ANSWER') {
                 if (Test-TargetDone -Config $cfg -Target $target -AllowNoCommits:$item.allowNoCommits) {
                     Write-AutoProgress "$target : landed after the arbiter's answer - moving on"
@@ -1634,7 +1727,10 @@ What to do: $Next
                     $pick = [pscustomobject]@{ model = $res.model; effort = $res.effort; tier = $pick.tier; source = 'limitFallback' }
                 }
             }
-            catch { Write-Host "  the fix round did not get through ($($_.Exception.Message))." -ForegroundColor Yellow }
+            catch {
+                if ($script:RunGaveUp) { Stop-OnRunError -ErrorRecord $script:RunGaveUp; return 1 }
+                Write-Host "  the fix round did not get through ($($_.Exception.Message))." -ForegroundColor Yellow
+            }
             finally { $Text = ''; $script:ExtraPrompt = '' }
 
             if ($rejection.kind -eq 'review') {
@@ -1651,6 +1747,7 @@ What to do: $Next
                 # The fix round stopped to ask - a reading of the plan the review forced, or a
                 # requirement that cannot be met as written. The arbiter may answer that too.
                 $arb = Invoke-ArbiterStep -StopTarget $target -Problems ("after fix round ${round}: " + ($report.problems -join '; '))
+                if ($script:RunGaveUp) { Stop-OnRunError -ErrorRecord $script:RunGaveUp; return 1 }
                 if ($arb -and $arb.decision -eq 'ANSWER') {
                     if (Test-TargetDone -Config $cfg -Target $target -AllowNoCommits:$item.allowNoCommits) { $landed = $true; break }
                     $report = Test-PhaseReady -Config $cfg -Phase $target -AllowNoCommits:$item.allowNoCommits
