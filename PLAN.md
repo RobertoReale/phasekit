@@ -716,7 +716,8 @@ directory, so the fingerprint also holds every listed file's size and last write
 `-uall`, every untracked file listed). Decided: each
 loop-guard resume raises the ceiling it found (400k, 600k, then 900k at most); progress resets
 the counts; the watchdog's fresh conversation counts against `maxContextRestarts` too; read-only
-runs get neither the guard nor the hook; none of it counts against `maxRetries`. With no fresh
+runs get neither the guard nor the hook; none of it counts against `maxRetries`, and a guard stop
+is handled even after stalls and waits have used `maxRetries` up. With no fresh
 conversation left the run stops, and `auto` then gives it the one resume it gives any
 undiagnosed stop. The four end-to-end contract tests are marked `runs` and `sequence`, so they
 wait for 3.13 and 3.14 under Python; the Python guard was checked by hand against the Python

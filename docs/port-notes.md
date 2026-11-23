@@ -1458,6 +1458,14 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
   - None of the guard's actions count against `maxRetries`: each conversation gets at most three
     pairs or two stretches, and fresh conversations are bounded by `maxContextRestarts`. With
     none left, the run stops, writes why in the log and the journal, and sends a notice.
+    Nor are they bounded by it: the retry loop also runs while the guard has an action pending,
+    whatever `$attempt` says. Until the second review's finding it ran only
+    while `$attempt -lt maxRetries`, and stall resumes and usage-limit or connection waits raise
+    `$attempt`; with them used up, a guard stop was a bare exit 1, with no nudge, no fresh
+    conversation and no line anywhere. Tested in `tests/loopguard.tests.ps1` ("retries spent",
+    a stubbed `Invoke-Agent` with `maxRetries` 1: a stall, then the watchdog, a third pair, or a
+    third pair with no restart left), five of whose six checks fail on the old loop. The Python
+    loop (`limits.invoke_agent_retries`) was checked by hand on the same cases, old and new.
     `phasekit auto` then treats that stop as it treats a full context window with no restart
     left: a non-zero exit with no diagnosis, so one resume of the same conversation, then a stop.
   - The guard is off for read-only runs (`--allowedTools`: the reviewer, the arbiter): they never

@@ -3058,14 +3058,17 @@ function Invoke-AgentRetries {
     $attempt = 0
     $restarts = 0
     $switches = 0
-    while ($exit -ne 0 -and $attempt -lt $Config.maxRetries) {
+    # A stop by the loop guard is handled even once stalls and waits have used up maxRetries:
+    # it is no retry, and left alone it read as a plain exit 1 with nothing said.
+    while ($exit -ne 0 -and ($attempt -lt $Config.maxRetries -or ($script:LoopGuard -and $script:LoopGuard.action))) {
 
         # Stopped by the loop guard (Invoke-Agent): compacted twice in a row with no change to
         # the tree, or noProgressMinutes of work without one. The first two pairs, or the first
         # stretch, resume the same conversation with a nudge, a pair with a higher ceiling too;
         # the third pair, or the second stretch, starts a fresh conversation handed the notes
         # file, counted against maxContextRestarts like a full context window. Not counted
-        # against maxRetries: each conversation gets at most three pairs.
+        # against maxRetries: each conversation gets at most three pairs, and this branch
+        # always ends in a resume, a fresh conversation or a stop.
         $loop = $script:LoopGuard
         if ($loop -and $loop.action) {
             $action = $loop.action

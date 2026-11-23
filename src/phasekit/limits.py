@@ -554,11 +554,15 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
     attempt = 0
     restarts = 0
     switches = 0
-    while exit_code != 0 and attempt < cfg.max_retries:
+    # A stop by the loop guard is handled even once stalls and waits have used up maxRetries:
+    # it is no retry, and left alone it read as a plain exit 1 with nothing said.
+    while exit_code != 0 and (attempt < cfg.max_retries
+                              or (loopguard.GUARD is not None and bool(loopguard.GUARD.action))):
         # Stopped by the loop guard (agent._guard_line): the first two pairs, or the first
         # stretch, resume the same conversation with a nudge (a pair with a higher ceiling); the
         # third pair, or the second stretch, a fresh conversation handed the notes file, counted
-        # against maxContextRestarts. Not counted against maxRetries.
+        # against maxContextRestarts. Not counted against maxRetries; this branch always ends in
+        # a resume, a fresh conversation or a stop.
         loop = loopguard.GUARD
         if loop is not None and loop.action:
             action, loop.action = loop.action, ""

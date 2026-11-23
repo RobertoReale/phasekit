@@ -4,7 +4,8 @@
     `phasekit auto` against the fake claude: two compactions with no change to the tree resume
     the same conversation with a nudge and a higher ceiling, a third such pair starts a fresh
     conversation handed the notes file, compactions with work between them change nothing, and
-    the progress watchdog nudges an agent that works without changing anything.
+    the progress watchdog nudges an agent that works without changing anything; and a stop by
+    the guard is handled even once stalls and waits have used up maxRetries.
 
         pwsh -NoProfile -File tests/loopguard.tests.ps1
 #>
@@ -148,6 +149,52 @@ try {
     Test-Case 'with maxContextRestarts 0 the third pair starts no fresh conversation' (Get-AgentCalls $r) 'run sonnet medium;resume sonnet medium;resume sonnet medium;resume sonnet medium'
     Test-Case 'the run stops, and the journal says why' "$($r.journal -match 'even after two nudges, and has had 0 fresh conversation\(s\) of 0 already\. Stopping')|$($r.journal -match 'A\.1 : the agent ended with exit 1')" 'True|True'
     Test-Case 'then the sequence''s one resume' ($r.prompts -match '(?s)=== resume\s+PHASEKIT LOOP GUARD.*=== resume\s+PHASEKIT LOOP GUARD.*=== resume\s+Continue where you stopped') 'True'
+
+    # maxRetries used up by stalls and waits: a stop by the guard is handled all the same. The
+    # agent is a stub here (Invoke-Agent, in this block's scope only), so the order is exact:
+    # a stall, its resume - attempt 1 of 1 - stopped by the guard, then whatever follows.
+    $p = New-LoopProject 'retries-spent'
+    $spent = {
+        param([string[]] $Steps, [int] $Restarts = 2)
+        $cfg = Get-PhaseKitConfig -Path (Join-Path $p.repo 'phasekit.json')
+        $cfg.maxRetries = 1; $cfg.maxContextRestarts = $Restarts; $cfg.stallMinutes = 0; $cfg.noProgressMinutes = 0.5
+        $cfg.notify = $false
+        $name = "spent-$($Steps -join '-')-$Restarts"
+        $log = Join-Path $root "$name.log"
+        $script:AutoJournal = Join-Path $root "$name.journal"
+        $script:SessionId = 's1'; $script:ContinuePrompt = 'carry on'
+        $script:stubCalls = [System.Collections.Generic.List[string]]::new()
+        $script:stubSteps = $Steps
+        function Invoke-Agent {
+            param([string[]] $ClaudeArgs, [string] $LogPath, [string] $SessionFile)
+            $i = $script:stubCalls.Count
+            $script:stubCalls.Add(($ClaudeArgs -join ' '))
+            $step = if ($i -lt $script:stubSteps.Count) { $script:stubSteps[$i] } else { 'ok' }
+            $script:LastAgentStalled = $step -eq 'stall'
+            if ($step -eq 'loop') { $script:LoopGuard.pairs = 3; $script:LoopGuard.action = 'loop' }
+            if ($step -eq 'idle') { $script:LoopGuard.stretches = 1; $script:LoopGuard.action = 'idle' }
+            return [int] ($step -ne 'ok')
+        }
+        try {
+            $code = Invoke-AgentRetries -Config $cfg -Phase 'X' -FirstArgs @('-p', 'go', '--autocompact', '400000') -LogPath $log `
+                -SessionFile (Join-Path $root "$name.session") -Common @('--autocompact', '400000') 6>$null
+        }
+        finally {
+            $journal = if (Test-Path $script:AutoJournal) { Get-Content -LiteralPath $script:AutoJournal -Raw } else { '' }
+            $script:AutoJournal = $null; $script:LoopGuard = $null
+        }
+        [pscustomobject]@{ code = $code; calls = @($script:stubCalls); log = (Get-Content -LiteralPath $log -Raw); journal = $journal }
+    }
+    $r = & $spent @('stall', 'fail')
+    Test-Case 'retries spent, no guard: the run ends as before' "$($r.code)|$($r.calls.Count)" '1|2'
+    $r = & $spent @('stall', 'idle')
+    Test-Case 'retries spent, the watchdog stops it: nudged all the same' "$($r.code)|$($r.calls.Count)|$($r.calls[2] -match '^--resume s1 -p PHASEKIT LOOP GUARD: you worked')" '0|3|True'
+    Test-Case 'and the journal and the log say so' "$($r.journal -match 'X : Loop guard: X worked .* \(first stretch of 2\)')|$($r.log -match '\[phasekit\] Loop guard: X worked')" 'True|True'
+    $r = & $spent @('stall', 'loop')
+    Test-Case 'retries spent, a third pair: a fresh conversation all the same' "$($r.code)|$($r.calls.Count)|$($r.calls[2] -match '^-p carry on\s+PHASEKIT LOOP GUARD: the conversation before this one')" '0|3|True'
+    Test-Case 'counted as a restart' ($r.journal -match 'fresh conversation \(restart 1 of 2\)') 'True'
+    $r = & $spent @('stall', 'loop') 0
+    Test-Case 'retries spent, no fresh conversation left: it stops and says why' "$($r.code)|$($r.calls.Count)|$($r.journal -match 'has had 0 fresh conversation\(s\) of 0 already\. Stopping')" '1|2|True'
 
     # Work between the compactions: nothing to do. A new file each time, and the three kinds of
     # work the porcelain status does not show after the first write: one untracked file growing,
