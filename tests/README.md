@@ -135,6 +135,11 @@ runs `doctor -Live`.
 | `PK_TRANSIENT` | claude | `<text>`: the first run ends on an `error_during_execution` result with that text, exit 1 |
 | `PK_STALL` | claude (Python fake only) | the first run goes quiet: `hang` (no output), `idle` (Antigravity's idle line, then none), each for `PK_STALL_SECONDS` (default 300); `talk`: a status line a second, for `PK_STALL_SECONDS` (default 6); `killhost` (Windows): stops the console hosts of the runner named in the temporary repository's mark, once that runner's command line names the repository, then hangs like `hang`. Then it does its work |
 | `PK_STALL_SECONDS` | claude (Python fake only) | how long `PK_STALL` lasts, in seconds |
+| `PK_COMPACT` | claude | `2,2,0`: the n-th `run` or `resume` call (1 = first) is compacted that many times (a `compact_boundary` event each) with no change to the tree, then ends with nothing done; the Python fake first hangs for `PK_LOOP_SECONDS` (default 90), so only the loop guard ends it sooner |
+| `PK_COMPACT_WRITE` | claude | with `PK_COMPACT`, the call writes after each compaction instead, and goes on to do its work. `1`: a new file each time (`draft-<n>-<c>.txt`); `same`: one untracked file growing (`draft.txt`); `dir`: new files in one new untracked directory (`drafts/`); `tracked`: one tracked file growing (`.gitignore`). The last three leave the porcelain status as it was after the first write: only the content changes |
+| `PK_LOOP_SECONDS` | claude (Python fake only) | how long a `PK_COMPACT` call hangs after its compactions, in seconds |
+| `PK_BUSY` | claude | `6,6`: the n-th `run` or `resume` call writes a line every half second for that many seconds, changes nothing, and ends with nothing done |
+| `PK_BUSY_WRITE` | claude | `1`: with `PK_BUSY`, each half second also adds a line to `draft.txt`, and the call then goes on to do its work. The Python fake also writes it before its first line, and goes on editing past `PK_BUSY` until the runner has logged every line it printed, so a runner far behind never reads them with a tree that stands still |
 | `PK_ORPHAN` | claude (Python fake only) | `1`: the first run leaves a sleeper running whose parent has exited, naming the project on its command line (Windows) |
 | `PK_FINAL` | claude (Python fake only) | `<text>`: a `run` call ends with this final message (newlines kept) instead of `Done.` and an empty `LESSONS` block; the contract's lessons tests put the block they need in it |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
@@ -154,9 +159,11 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `calls.txt` | agy | `agy-<kind> <model> <mode>` |
 | `prompts.txt` | both | `=== <kind>` (or `=== agy-<kind>`), then the prompt |
 | `accounts.txt` | claude | the account: the last segment of `CLAUDE_CONFIG_DIR`, else `.claude` |
+| `flags.txt` | claude | `<kind> autocompact=<value> settings=<the --settings JSON, or ->`: the ceiling and the context hook each call got |
 | `settings.txt` | agy | the `--settings` JSON |
 | `promptfiles.txt` | both | `<length> <path>`: a prompt that came through a file, the length of the short prompt on the command line and the file it named |
 | `times.txt` | claude (Python fake only) | `<kind> <epoch seconds>`: when the call started, with `PK_STALL` set |
+| `outlasted.txt` | claude (Python fake only) | `<kind> <n>`: a `PK_COMPACT` hang or a `PK_BUSY` stretch that ran to its end, so nothing stopped it; a test of the loop guard expects none, whatever the machine's load |
 | `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1` |
 | `hosts.txt` | claude (Python fake only) | with `PK_STALL=killhost`: `runner <pid>` and `killed <pid>`, or `refused ...` when the repository or the runner fails the checks |
 | `stdin.txt` | agy (Python fake only) | with `PK_AGY_AUTH=1`: what the wait for a code found on standard input: `eof` (closed), `line` (one was typed) or `open` (nothing, until the wait ran out) |

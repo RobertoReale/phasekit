@@ -61,7 +61,7 @@ FAKE_VARS = (
     "PK_AGY_REVIEWS", "PK_AGY_DENY", "PK_FAKES", "PK_FAKE_VIA_CMD",
     "PK_STALL", "PK_STALL_SECONDS", "PK_CRASH", "PK_DEAD_SESSION", "PK_TRANSIENT", "PK_ORPHAN",
     "PK_FINAL", "PK_AGY_AUTH", "PK_AGY_AUTH_SECONDS", "PK_AGY_RESET", "PK_CLAUDE_LIMIT_MODELS",
-    "PK_CLAUDE_LIMIT_LOGINS",
+    "PK_CLAUDE_LIMIT_LOGINS", "PK_COMPACT", "PK_COMPACT_WRITE", "PK_BUSY", "PK_BUSY_WRITE", "PK_LOOP_SECONDS",
 )
 
 # How long one phasekit call may take before its process tree is killed and the test fails.
@@ -353,6 +353,17 @@ class PhaseKit:
 # ---------------------------------------------------------------------------
 # Repositories
 # ---------------------------------------------------------------------------
+
+# The SessionStart hook every run that writes code gets (PLAN.md 1.15): the last argument of
+# a dry run's command. Its command names each implementation's own executable, so the tests that
+# compare command lines leave it out (without_hook); test_loopguard.py checks it.
+HOOK_ARG = re.compile(r' --settings \{"hooks":\{"SessionStart":.*\}$')
+
+
+def without_hook(command: str) -> str:
+    """A dry run's command line without the trailing --settings hook argument."""
+    return HOOK_ARG.sub("", command)
+
 
 def git(repo: Path, *args: str) -> str:
     proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,

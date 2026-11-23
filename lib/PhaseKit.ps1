@@ -103,13 +103,29 @@ function Get-PhaseKitConfig {
         # stopped and resumed in the same conversation. Long enough for a full gates run
         # inside one tool call; 0 turns the guard off. See Invoke-Agent.
         stallMinutes     = 45
+        # Minutes an agent may work - usage-limit waits not counted - with no change to the
+        # tree and no new commit. The first such stretch gets a nudge in the same
+        # conversation, the next a fresh one. An agent that loops is never silent, so the
+        # stall guard cannot see it (measured 2026-11-21: 13 hours, 515 tool calls, no edit).
+        # 0 turns the watchdog off. See Invoke-AgentRetries.
+        noProgressMinutes = 120
         # Where the conversation is compacted, in tokens. Left to the CLI's own default a
         # long task grows its context monotonically - one measured target reached 542k and
         # spent its last 174 requests above 460k. Nothing in that tail was harder than the
         # work at the start; it was just carrying every earlier turn again, and a request
         # costs what its context costs. Compacting at a ceiling turns that curve into a
         # sawtooth. Set 'auto' to hand the decision back to the CLI.
-        autoCompact      = 150000
+        # 400k, not the 150k it was: a port reads several thousand lines closely, and after a
+        # compaction only the five most recent files come back, a file over 5,000 tokens as a
+        # path alone (https://code.claude.com/docs/en/context-window#what-survives-compaction).
+        # At 150k one target re-read the same sources and was compacted 30 times in a night.
+        # 400k still sits below half of a 1M window, so a request stays cheap - every turn
+        # sends the whole conversation (https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)
+        # - and on a 200K model the CLI caps it to the model's window by itself
+        # (https://code.claude.com/docs/en/model-config#set-the-auto-compact-window; left alone,
+        # the 1M models compact at about 967K:
+        # https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds).
+        autoCompact      = 400000
         # Off by default, so a project whose agents use an MCP server keeps it. On, the
         # session gets no MCP server at all - not the user's claude.ai connectors either,
         # which an unattended agent writing code has no use for and which put a mail
@@ -224,6 +240,14 @@ function Get-PhaseKitConfig {
             throw "phasekit.json: `"stallMinutes`" is '$($raw.stallMinutes)'. It must be a number of minutes, 0 to turn the guard off."
         }
         $cfg.stallMinutes = $n
+    }
+    if ($raw.PSObject.Properties.Name -contains 'noProgressMinutes' -and $null -ne $raw.noProgressMinutes) {
+        $n = 0.0
+        if (-not [double]::TryParse("$($raw.noProgressMinutes)", [Globalization.NumberStyles]::Float,
+                [cultureinfo]::InvariantCulture, [ref] $n) -or $n -lt 0) {
+            throw "phasekit.json: `"noProgressMinutes`" is '$($raw.noProgressMinutes)'. It must be a number of minutes, 0 to turn the watchdog off."
+        }
+        $cfg.noProgressMinutes = $n
     }
     foreach ($k in @('lessonsMax', 'lessonsMaxChars')) {
         if ($raw.PSObject.Properties.Name -contains $k -and $null -ne $raw.$k) {
@@ -2081,6 +2105,15 @@ function Write-StreamLine {
             if ($ev.subtype -eq 'init') {
                 Write-Host "$t  session $($ev.session_id)  cwd $($ev.cwd)" -ForegroundColor DarkGray
             }
+            elseif ($ev.subtype -eq 'compact_boundary') {
+                # A conversation that compacts again and again without writing is looping
+                # (PLAN.md 1.15): each compaction gets a line, so the log shows it.
+                $m = $ev.compact_metadata
+                $sizes = if ($m -and $m.pre_tokens -and $m.post_tokens) {
+                    " ($(Format-TokenCount ([double] $m.pre_tokens)) -> $(Format-TokenCount ([double] $m.post_tokens)) tokens)"
+                } else { '' }
+                Write-Host "$t  context compacted$sizes" -ForegroundColor DarkGray
+            }
         }
         'assistant' {
             foreach ($c in $ev.message.content) {
@@ -2314,7 +2347,7 @@ function ConvertTo-AgentCommand {
     if (-not $exe) { throw 'The Antigravity CLI (agy) is not installed or not on PATH: see https://antigravity.google/docs/getting-started?tab=cli' }
 
     $readOnly = $a -contains '--allowedTools'
-    $withValue = @('--permission-mode', '--effort', '--output-format', '--autocompact')
+    $withValue = @('--permission-mode', '--effort', '--output-format', '--autocompact', '--settings')
     $alone = @('--verbose', '--strict-mcp-config')
     $lists = @('--allowedTools', '--disallowedTools')
     $out = [System.Collections.Generic.List[string]]::new()
@@ -2708,6 +2741,9 @@ function Invoke-Agent {
     # moment instead, and finds the agent among the runner's children by it.
     $launchedAt = Get-Date
     $guard = Start-StallGuard -LogPath $LogPath -Minutes $script:StallMinutes -Since $launchedAt
+    # The loop guard counts only the time an agent runs, never a wait between two attempts.
+    $loop = $script:LoopGuard
+    if ($loop) { $loop.action = ''; $loop.segmentStart = $launchedAt; $loop.lastCheck = $null }
     try {
         $exe = $cmd.exe
         $runArgs = @($cmd.args)
@@ -2718,6 +2754,16 @@ function Invoke-Agent {
             Write-StreamLine -Line $line -SessionFile $SessionFile
             # What agy itself wrote outside its JSON stream: its words for a lost login.
             if ($cmd.backend -eq 'agy' -and -not $line.TrimStart().StartsWith('{') -and $line -match $script:AgyAuthPattern) { $agyLoginGone = $true }
+            # Compacted twice with no change to the tree, or no change for noProgressMinutes:
+            # the agent is stopped here, and Invoke-AgentRetries sets it back to work.
+            if ($loop -and -not $loop.action) {
+                $step = if (Test-CompactionLine -Line $line) { Step-LoopGuardCompaction -Guard $loop } else { '' }
+                if (-not $step) { $step = Step-LoopGuardWatch -Guard $loop }
+                if ($step) {
+                    $loop.action = $step
+                    foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt)) { Stop-ProcessTree -Id $id }
+                }
+            }
         }
         if ($cmd.backend -eq 'agy') {
             # Standard input closed: agy without a login asks for an authorization code on
@@ -2737,9 +2783,15 @@ function Invoke-Agent {
             Add-Content -LiteralPath $LogPath -Value $note
             if ($code -eq 0) { $code = 1 }
         }
+        if ($loop -and $loop.action -and $code -eq 0) { $code = 1 }
         return $code
     }
     finally {
+        if ($loop -and $loop.segmentStart) {
+            # What an agent the guard stopped did after that is not part of the next stretch.
+            if (-not $loop.action) { $loop.idleSeconds += ((Get-Date) - $loop.segmentStart).TotalSeconds }
+            $loop.segmentStart = $null
+        }
         $null = Stop-StallGuard -Guard $guard
         $env:CLAUDE_CONFIG_DIR = $previousConfigDir
         if ($priorEncoding) { try { [Console]::OutputEncoding = $priorEncoding } catch { } }
@@ -2936,6 +2988,7 @@ function Invoke-AgentWithLimitRetry {
     }
     finally {
         if ($prompted.file) { Remove-Item -LiteralPath $prompted.file -Force -ErrorAction SilentlyContinue }
+        Close-LoopGuard
     }
 }
 
@@ -2993,12 +3046,95 @@ function Invoke-AgentRetries {
     $script:AgyCredits = [bool] $Config.agyCredits
     $script:LastStopReason = ''
     if ($null -ne $Config.stallMinutes) { $script:StallMinutes = [double] $Config.stallMinutes }
+    # The loop guard watches a run that writes code; a reviewer or an arbiter never changes the
+    # tree, so for them it would only ever see a loop. Every resume carries $live, which is
+    # $Common with the ceiling a loop guard resume raised, until a fresh conversation.
+    $live = @($Common)
+    $readOnly = (@($FirstArgs) + @($Common)) -contains '--allowedTools'
+    $script:LoopGuard = if ($readOnly) { $null }
+                        else { New-LoopGuard -Dir ([string] $Config.codeDir) -NoProgressMinutes ([double] $Config.noProgressMinutes) -LogPath $LogPath }
     $exit = Invoke-Agent -ClaudeArgs $FirstArgs -LogPath $LogPath -SessionFile $SessionFile
 
     $attempt = 0
     $restarts = 0
     $switches = 0
-    while ($exit -ne 0 -and $attempt -lt $Config.maxRetries) {
+    # A stop by the loop guard is handled even once stalls and waits have used up maxRetries:
+    # it is no retry, and left alone it read as a plain exit 1 with nothing said.
+    while ($exit -ne 0 -and ($attempt -lt $Config.maxRetries -or ($script:LoopGuard -and $script:LoopGuard.action))) {
+
+        # Stopped by the loop guard (Invoke-Agent): compacted twice in a row with no change to
+        # the tree, or noProgressMinutes of work without one. The first two pairs, or the first
+        # stretch, resume the same conversation with a nudge, a pair with a higher ceiling too;
+        # the third pair, or the second stretch, starts a fresh conversation handed the notes
+        # file, counted against maxContextRestarts like a full context window. Not counted
+        # against maxRetries: each conversation gets at most three pairs, and this branch
+        # always ends in a resume, a fresh conversation or a stop.
+        $loop = $script:LoopGuard
+        if ($loop -and $loop.action) {
+            $action = $loop.action
+            $loop.action = ''
+            $why = Get-LoopGuardWhy -Guard $loop -Action $action
+            $fresh = if ($action -eq 'loop') { $loop.pairs -ge 3 } else { $loop.stretches -ge 2 }
+            $loop.looping = $true
+            Write-LoopGuardMark -Guard $loop -State 'looping'
+            if (-not $fresh) {
+                $ceiling = $null
+                if ($action -eq 'loop') {
+                    $raised = Get-RaisedCeilingArgs -ClaudeArgs $live
+                    $live = $raised.args
+                    $ceiling = $raised.ceiling
+                }
+                $what = if ($action -eq 'loop') { "pair $($loop.pairs) of 3" } else { 'first stretch of 2' }
+                $higher = if ($ceiling) { ", its context ceiling raised to $ceiling" } else { '' }
+                $note = "$script:NoteMarker Loop guard: $Phase $why ($what). Resuming the same conversation with a nudge to write code now$higher."
+                Write-Host ''
+                Write-Host $note -ForegroundColor Yellow
+                Add-Content -LiteralPath $LogPath -Value ''
+                Add-Content -LiteralPath $LogPath -Value $note
+                Write-AutoProgress ("$Phase : " + $note.Substring($script:NoteMarker.Length + 1))
+                $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', (Get-LoopNudge -Target $Phase -Why $why -Ceiling $ceiling)) + $live
+                $exit = Invoke-Agent -ClaudeArgs $resume -LogPath $LogPath -SessionFile $SessionFile
+                continue
+            }
+            $nudged = if ($action -eq 'loop') { 'even after two nudges' } else { 'even after a nudge' }
+            if ($restarts -ge $Config.maxContextRestarts) {
+                $note = "$script:NoteMarker Loop guard: $Phase $why, $nudged, and has had " +
+                        "$restarts fresh conversation(s) of $($Config.maxContextRestarts) already. Stopping: " +
+                        'split the target, or narrow what it has to read, then run it again.'
+                Write-Host ''
+                Write-Host $note -ForegroundColor Red
+                Add-Content -LiteralPath $LogPath -Value ''
+                Add-Content -LiteralPath $LogPath -Value $note
+                Write-AutoProgress ("$Phase : " + $note.Substring($script:NoteMarker.Length + 1))
+                if ($Config.notify) {
+                    Send-PhaseKitNotice -Kind 'attention' -Title "phasekit: $Phase keeps looping" `
+                        -Message "$Phase $why, $nudged and $restarts fresh conversation(s). The run stops here."
+                }
+                Write-Host "Full log: $LogPath" -ForegroundColor Red
+                return $exit
+            }
+            $restarts++
+            $note = "$script:NoteMarker Loop guard: $Phase $why, $nudged. Picking it up in a fresh " +
+                    "conversation (restart $restarts of $($Config.maxContextRestarts)), handed its notes file."
+            Write-Host ''
+            Write-Host $note -ForegroundColor Yellow
+            Add-Content -LiteralPath $LogPath -Value ''
+            Add-Content -LiteralPath $LogPath -Value $note
+            Write-AutoProgress ("$Phase : " + $note.Substring($script:NoteMarker.Length + 1))
+            if ($Config.notify) {
+                Send-PhaseKitNotice -Kind 'attention' -Title "phasekit: $Phase was looping" `
+                    -Message "$Phase $why, $nudged. It goes on in a fresh conversation, handed its notes file."
+            }
+            Reset-LoopGuard -Guard $loop
+            $live = @($Common)
+            $script:SessionId = $null
+            # The notes make this prompt long: past what a command line holds, it goes through a file.
+            $dir = if ($Config.logDir) { [string] $Config.logDir } else { Split-Path -Parent $LogPath }
+            $handover = ConvertTo-PromptFileArgs -ClaudeArgs (@('-p', (Get-LoopHandoverPrompt -Config $Config -Target $Phase -Why $why)) + $live) -Dir $dir -Target $Phase
+            if ($handover.file) { $loop.promptFiles += $handover.file }
+            $exit = Invoke-Agent -ClaudeArgs $handover.args -LogPath $LogPath -SessionFile $SessionFile
+            continue
+        }
 
         # Stopped by the stall guard: the conversation is intact up to where it hung, so
         # resume it - a fresh process clears whatever the CLI was waiting on.
@@ -3007,7 +3143,7 @@ function Invoke-AgentRetries {
             $note = "$script:NoteMarker Resuming the same conversation after the stall (attempt $attempt of $($Config.maxRetries))."
             Write-Host $note -ForegroundColor Yellow
             Add-Content -LiteralPath $LogPath -Value $note
-            $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $Common
+            $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $live
             $exit = Invoke-Agent -ClaudeArgs $resume -LogPath $LogPath -SessionFile $SessionFile
             continue
         }
@@ -3067,7 +3203,7 @@ function Invoke-AgentRetries {
                 Write-Host $note -ForegroundColor Yellow
                 Add-Content -LiteralPath $LogPath -Value ''
                 Add-Content -LiteralPath $LogPath -Value $note
-                $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $Common
+                $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $live
                 $exit = Invoke-Agent -ClaudeArgs $resume -LogPath $LogPath -SessionFile $SessionFile
                 continue
             }
@@ -3146,6 +3282,9 @@ function Invoke-AgentRetries {
             # id the moment it arrives, so a later `phasekit reply` reaches the live one
             # rather than the transcript that was abandoned.
             $script:SessionId = $null
+            # A new conversation: the loop guard counts its compactions from nothing.
+            Reset-LoopGuard -Guard $script:LoopGuard
+            $live = @($Common)
             $exit = Invoke-Agent -ClaudeArgs (@('-p', $script:ContinuePrompt) + $Common) `
                 -LogPath $LogPath -SessionFile $SessionFile
             continue
@@ -3191,11 +3330,365 @@ function Invoke-AgentRetries {
         }
         finally { Set-MachineAwake -Off }
 
-        $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $Common
+        $resume = (Get-ResumeArgs -SessionId $script:SessionId) + @('-p', $script:ContinuePrompt) + $live
         $exit = Invoke-Agent -ClaudeArgs $resume -LogPath $LogPath -SessionFile $SessionFile
     }
 
     return $exit
+}
+
+# ---------------------------------------------------------------------------
+# Compaction: the context notice and the loop guard (PLAN.md 1.15)
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-11-21/22: one target ran 13 hours, made 515 tool calls, was compacted 30 times
+# and wrote nothing. After a compaction Claude Code brings back at most five recent files, and
+# one over 5,000 tokens only as a path
+# (https://code.claude.com/docs/en/context-window#what-survives-compaction), so the agent read
+# the same sources again, filled the window again and was compacted again. Nothing noticed: the
+# stall guard watches silence, and this agent was never silent.
+
+# The script a run's SessionStart hook calls: this installation's own.
+$script:PhaseKitScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'bin' 'phasekit.ps1'
+
+# Claude Code caps a hook's plain output at 10,000 characters, and over that the context gets
+# a file path and a 2,000-character preview instead (https://code.claude.com/docs/en/hooks). So
+# the notice the hook prints stays under it, its notes giving way first. A hand-over prompt has
+# no such cap: there the notes are cut at NotesMax.
+$script:HookOutputMax = 9500
+$script:NotesMax = 30000
+# The highest ceiling a loop guard resume raises to: below the ~967K at which a 1M-window model
+# compacts by itself (https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds).
+$script:LoopCeilingMax = 900000
+
+# The loop guard of the run in progress (New-LoopGuard), read by Invoke-Agent's stream reader.
+$script:LoopGuard = $null
+
+function Get-NotesFile {
+    <# The target's notes file: the agent's working memory, git-ignored, kept by the agent. #>
+    param([Parameter(Mandatory)] $Config, [Parameter(Mandatory)] [string] $Target)
+    return (Join-Path $Config.workingDir (Get-NotesFileName -Target $Target))
+}
+
+function Get-NotesFileName {
+    <# The notes file as the agent is told it: relative to where it runs. #>
+    param([Parameter(Mandatory)] [string] $Target)
+    return ".phasekit/notes/phase-$($Target -replace '[^\w.-]', '_').md"
+}
+
+function Get-TreeFingerprint {
+    <#
+        The working tree as the loop guard compares it: HEAD, the porcelain status with every
+        untracked file listed (-uall), and the size and last write time of each file it lists.
+        The status alone names a file's state, not its content: ` M lib.ps1`, `?? notes.txt`
+        and `?? src/` stay the same while the agent keeps writing them, and a working agent
+        looked like a looping one. -z, so that no name comes quoted. Read with
+        --no-optional-locks: a plain status takes index.lock to refresh the index, and the
+        agent's own `git commit` at that moment failed on it (measured with the fake claude).
+    #>
+    param([Parameter(Mandatory)] [string] $Dir)
+    $head = @(git -C $Dir rev-parse HEAD 2>$null) -join ''
+    # Porcelain paths are relative to the top of the repository, whatever -C names.
+    $top = @(git -C $Dir rev-parse --show-toplevel 2>$null) -join ''
+    if (-not $top) { $top = $Dir }
+    $entries = (@(git -C $Dir --no-optional-locks status --porcelain -z -uall 2>$null) -join "`n") -split "`0"
+    $parts = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        $entry = $entries[$i]
+        if ($entry.Length -lt 4) { continue }
+        $stamp = '-'
+        try {
+            $file = [System.IO.FileInfo]::new((Join-Path $top $entry.Substring(3)))
+            if ($file.Exists) { $stamp = "$($file.Length)@$($file.LastWriteTimeUtc.Ticks)" }
+        }
+        catch { $stamp = '-' }
+        $parts.Add("$entry|$stamp")
+        # A rename or a copy names its source next: part of this entry, not one of its own.
+        if ($entry.Substring(0, 2) -cmatch '[RC]') { $i++ }
+    }
+    return "$head|$($parts -join "`n")"
+}
+
+function Get-ContextNotice {
+    <#
+        What an agent is told right after a compaction or a resume (its SessionStart hook runs
+        `phasekit context-notice`), and what a fresh conversation the loop guard starts is
+        handed: a short rule, the tree, what the branch changed since its base, and the
+        target's notes file. The notes are cut at -MaxNotes characters; with -MaxChars the
+        whole text stays under that, the notes giving way first.
+    #>
+    param(
+        [Parameter(Mandatory)] $Config,
+        [Parameter(Mandatory)] [string] $Target,
+        [string] $Source = 'compact',
+        [int] $MaxChars = 0,
+        [int] $MaxNotes = $script:NotesMax
+    )
+    $inv = [cultureinfo]::InvariantCulture
+    $rel = Get-NotesFileName -Target $Target
+    $dir = $Config.codeDir
+    $when = switch ($Source) { 'compact' { 'after a compaction' } 'resume' { 'on a resume' } default { 'on a hand-over' } }
+    $o = [Text.StringBuilder]::new()
+    [void] $o.AppendLine("PHASEKIT CONTEXT NOTICE (task $Target, $when).")
+    [void] $o.AppendLine('RULES FROM NOW ON:')
+    [void] $o.AppendLine('1. Do NOT re-read sources you already studied. A large file survives a compaction only as a')
+    [void] $o.AppendLine('   path: reading it again fills the context again, and you are compacted again before you write code.')
+    [void] $o.AppendLine("2. Your memory is the notes file $rel (git-ignored, it survives everything). If it exists")
+    [void] $o.AppendLine('   it is printed below: trust it. If not, create it NOW: the goal of the task, the files and')
+    [void] $o.AppendLine('   functions to change (path:line and signature), what is done, what is next. Keep it current.')
+    [void] $o.AppendLine('3. Write code now, in small pieces: one function or file, then only its tests, then the notes.')
+    [void] $o.AppendLine('4. Read a big source you still need through a subagent that returns only the facts you need.')
+
+    $status = @(git -C $dir --no-optional-locks status --short 2>$null)
+    [void] $o.AppendLine('Working tree now (git status --short):')
+    foreach ($l in @($status | Select-Object -First 40)) { [void] $o.AppendLine("  $l") }
+    if ($status.Count -gt 40) { [void] $o.AppendLine("  ... and $($status.Count - 40) more") }
+    if (-not $status) { [void] $o.AppendLine('  (clean)') }
+
+    $baseFile = Join-Path $Config.logDir ("phase-{0}.base" -f ($Target -replace '[^\w.-]', '_'))
+    $base = ''
+    if (Test-Path -LiteralPath $baseFile) { $base = ([string] (Get-Content -LiteralPath $baseFile -TotalCount 1)).Trim() }
+    if (-not $base) { try { $base = Get-MainBranch -Config $Config } catch { $base = '' } }
+    if ($base) {
+        $stat = @(git -C $dir --no-optional-locks diff --stat $base 2>$null)
+        $shown = if ($base -match '^[0-9a-f]{40}$') { $base.Substring(0, 7) } else { $base }
+        [void] $o.AppendLine("Changes on this branch (git diff --stat $shown):")
+        if ($stat.Count -gt 30) { $stat = @($stat | Select-Object -First 29) + @("... and more; the last line: $($stat[-1].Trim())") }
+        foreach ($l in $stat) { [void] $o.AppendLine("  $(([string] $l).Trim())") }
+        if (-not $stat) { [void] $o.AppendLine('  (none yet)') }
+    }
+
+    $head = $o.ToString()
+    $notesPath = Get-NotesFile -Config $Config -Target $Target
+    if (-not (Test-Path -LiteralPath $notesPath)) {
+        return $head + "($rel does not exist yet: create it now.)"
+    }
+    $text = [IO.File]::ReadAllText($notesPath, [Text.UTF8Encoding]::new($false))
+    $rule = "----- $rel -----`n"
+    $limit = $MaxNotes
+    if ($MaxChars -gt 0) { $limit = [Math]::Min($limit, [Math]::Max(0, $MaxChars - $head.Length - $rule.Length - 120)) }
+    if ($text.Length -gt $limit) {
+        $text = $text.Substring(0, $limit) + "`n[... the notes are cut here, at $($limit.ToString('N0', $inv)) characters: keep them shorter]"
+    }
+    return $head + $rule + $text
+}
+
+function Get-ContextHookSettings {
+    <#
+        The --settings JSON a run gets: a SessionStart hook that prints the context notice after
+        every compaction ("compact") and every resume ("resume"). What a SessionStart hook prints
+        is added to the context (https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction).
+        Hooks from --settings are added to the project's own, which stay as they are.
+    #>
+    param([Parameter(Mandatory)] $Config, [Parameter(Mandatory)] [string] $Target)
+    $q = { param($s) '"' + (([string] $s) -replace '\\', '/') + '"' }
+    $policy = if ($IsWindows) { ' -ExecutionPolicy Bypass' } else { '' }
+    $configPath = Join-Path $Config.configDir (Split-Path -Leaf $Config.configPath)
+    $entries = foreach ($source in @('compact', 'resume')) {
+        $command = "$(& $q (Get-Process -Id $PID).Path) -NoProfile$policy -File $(& $q $script:PhaseKitScript) " +
+                   "context-notice $(& $q $Target) $source -Config $(& $q $configPath)"
+        [ordered]@{ matcher = $source; hooks = @([ordered]@{ type = 'command'; command = $command; timeout = 30 }) }
+    }
+    return ([ordered]@{ hooks = [ordered]@{ SessionStart = @($entries) } } | ConvertTo-Json -Compress -Depth 6)
+}
+
+function New-LoopGuard {
+    <#
+        The loop guard of one run, or $null without a tree to watch. Invoke-Agent's stream reader
+        feeds it every compaction (Step-LoopGuardCompaction) and, as lines arrive, the progress
+        watchdog (Step-LoopGuardWatch); either can ask Invoke-AgentRetries to set the agent back
+        to work. Progress is any change to HEAD or to the porcelain status.
+    #>
+    param([string] $Dir, [double] $NoProgressMinutes = 0, [string] $LogPath = '')
+    if (-not $Dir) { return $null }
+    return [pscustomobject]@{
+        dir = $Dir; noProgressMinutes = $NoProgressMinutes; logPath = $LogPath
+        print = (Get-TreeFingerprint -Dir $Dir)
+        lastCompactPrint = $null    # the tree at the previous compaction; $null after an action
+        compactions = 0; pairs = 0; stretches = 0
+        idleSeconds = 0.0; segmentStart = $null; lastCheck = $null
+        action = ''                 # what the guard asked for in this attempt: 'loop' or 'idle'
+        looping = $false            # acting, until the tree changes
+        promptFiles = @()
+    }
+}
+
+function Reset-LoopGuard {
+    <# A fresh conversation: its compactions and its stretches count from nothing again. #>
+    param($Guard)
+    if (-not $Guard) { return }
+    $Guard.lastCompactPrint = $null
+    $Guard.compactions = 0; $Guard.pairs = 0; $Guard.stretches = 0
+    $Guard.idleSeconds = 0.0
+}
+
+function Write-LoopGuardMark {
+    <# The guard's state, in the log, for `phasekit status` and the dashboard. #>
+    param($Guard, [Parameter(Mandatory)] [string] $State)
+    if (-not $Guard -or -not $Guard.logPath) { return }
+    try { Add-LogLine -LogPath $Guard.logPath -Line ('{"type":"phasekit","subtype":"loop_guard","state":"' + $State + '"}') } catch { }
+}
+
+function Set-LoopGuardProgress {
+    <# The tree changed: the agent is writing, and whatever the guard was counting starts again. #>
+    param($Guard, [string] $Print)
+    $Guard.print = $Print
+    $Guard.pairs = 0; $Guard.stretches = 0
+    $Guard.idleSeconds = 0.0
+    if ($Guard.segmentStart) { $Guard.segmentStart = Get-Date }
+    if ($Guard.looping) {
+        $Guard.looping = $false
+        Write-LoopGuardMark -Guard $Guard -State 'working'
+        $note = "$script:NoteMarker Loop guard: the tree changed, the agent is writing again."
+        Write-Host $note -ForegroundColor DarkGray
+        try { Add-LogLine -LogPath $Guard.logPath -Line $note } catch { }
+    }
+}
+
+function Step-LoopGuardCompaction {
+    <# One compaction. 'loop' when it is the second in a row with no change to the tree. #>
+    param($Guard)
+    $Guard.compactions++
+    $print = Get-TreeFingerprint -Dir $Guard.dir
+    if ($print -ne $Guard.print) { Set-LoopGuardProgress -Guard $Guard -Print $print }
+    if ($null -ne $Guard.lastCompactPrint -and $print -eq $Guard.lastCompactPrint) {
+        # The next pair is two new compactions.
+        $Guard.lastCompactPrint = $null
+        $Guard.pairs++
+        return 'loop'
+    }
+    $Guard.lastCompactPrint = $print
+    return ''
+}
+
+function Step-LoopGuardWatch {
+    <#
+        The progress watchdog, as a line arrives: 'idle' once the agent has worked
+        noProgressMinutes - this run's attempts only, so no usage-limit wait - with no change to
+        the tree. Looks at the tree at most every tenth of that, and never more than every 30 s.
+    #>
+    param($Guard, [datetime] $Now = (Get-Date))
+    if (-not ($Guard.noProgressMinutes -gt 0) -or -not $Guard.segmentStart) { return '' }
+    $every = [Math]::Max(1.0, [Math]::Min(30.0, $Guard.noProgressMinutes * 6))
+    if ($Guard.lastCheck -and ($Now - $Guard.lastCheck).TotalSeconds -lt $every) { return '' }
+    $Guard.lastCheck = $Now
+    $print = Get-TreeFingerprint -Dir $Guard.dir
+    if ($print -ne $Guard.print) { Set-LoopGuardProgress -Guard $Guard -Print $print; return '' }
+    $worked = $Guard.idleSeconds + ($Now - $Guard.segmentStart).TotalSeconds
+    if ($worked / 60 -lt $Guard.noProgressMinutes) { return '' }
+    $Guard.idleSeconds = 0.0
+    $Guard.segmentStart = $Now
+    $Guard.stretches++
+    return 'idle'
+}
+
+function Test-CompactionLine {
+    <# Whether a line of the agent's stream is Claude Code's compact_boundary event. #>
+    param([AllowEmptyString()] [string] $Line)
+    if (-not $Line.TrimStart().StartsWith('{') -or -not $Line.Contains('compact_boundary')) { return $false }
+    try { $ev = $Line | ConvertFrom-Json } catch { return $false }
+    return ($ev.type -eq 'system' -and $ev.subtype -eq 'compact_boundary')
+}
+
+function Get-RaisedCeilingArgs {
+    <#
+        The arguments with --autocompact at 1.5 times its value, at most LoopCeilingMax and never
+        lower than it was. Unchanged, with no ceiling, when there is no number to raise ('auto').
+    #>
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ClaudeArgs)
+    $a = [string[]] $ClaudeArgs.Clone()
+    $i = [array]::IndexOf($a, '--autocompact')
+    $n = 0L
+    if ($i -lt 0 -or $i + 1 -ge $a.Count -or -not [int64]::TryParse($a[$i + 1], [ref] $n)) {
+        return [pscustomobject]@{ args = $a; ceiling = $null }
+    }
+    $raised = [int64] [Math]::Max($n, [Math]::Min([double] $script:LoopCeilingMax, [Math]::Floor($n * 1.5)))
+    $a[$i + 1] = $raised.ToString([cultureinfo]::InvariantCulture)
+    return [pscustomobject]@{ args = $a; ceiling = $raised }
+}
+
+function Get-LoopGuardWhy {
+    <# What the guard saw, in words, for the notes and the prompts. #>
+    param($Guard, [string] $Action)
+    if ($Action -eq 'loop') { return 'was compacted twice in a row with no change to the files' }
+    $m = ([double] $Guard.noProgressMinutes).ToString([cultureinfo]::InvariantCulture)
+    return "worked $m min with no change to the files and no new commit"
+}
+
+function Get-LoopNudge {
+    <# The prompt of the resume the loop guard starts: you are looping, write code now. #>
+    param([Parameter(Mandatory)] [string] $Target, [Parameter(Mandatory)] [string] $Why, $Ceiling)
+    $c = if ($Ceiling) { " The context ceiling of this conversation is now $Ceiling tokens." } else { '' }
+    # $Why is said of the target ("was compacted ...", "worked ..."): here of the agent.
+    $who = if ($Why.StartsWith('was ')) { 'your context' } else { 'you' }
+    return ("PHASEKIT LOOP GUARD: $who $Why. You are looping: you read, the context fills, it is " +
+            "compacted, and you read the same sources again without writing anything. Stop reading. " +
+            "Your memory is the notes file $(Get-NotesFileName -Target $Target): trust it, and do not " +
+            'read again what it already says. In your very next step write the first piece of code of ' +
+            'the task, one function or one file, then run only its tests and update the notes. A small ' +
+            "working piece on disk is worth more than a complete plan in memory.$c Then carry on with " +
+            'the task under the same rules as before.')
+}
+
+function Get-LoopHandoverPrompt {
+    <# The prompt of the fresh conversation the loop guard starts: the continue prompt, why, the notes. #>
+    param([Parameter(Mandatory)] $Config, [Parameter(Mandatory)] [string] $Target, [Parameter(Mandatory)] [string] $Why)
+    return ($script:ContinuePrompt + "`n`n" +
+            "PHASEKIT LOOP GUARD: the conversation before this one $Why, even after being told it was " +
+            'looping, so it was stopped and you take the task over. What it learned is in its notes ' +
+            'file, printed below with the state of the tree: trust them, do not read again the sources ' +
+            "they describe, and write the first piece of code early.`n`n" +
+            (Get-ContextNotice -Config $Config -Target $Target -Source 'handover'))
+}
+
+function Close-LoopGuard {
+    <# The run is over: a guard still acting says so in the log, and its prompt files go. #>
+    $g = $script:LoopGuard
+    $script:LoopGuard = $null
+    if (-not $g) { return }
+    if ($g.looping) { Write-LoopGuardMark -Guard $g -State 'ended' }
+    foreach ($f in @($g.promptFiles)) { if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+}
+
+function Get-CompactionSummary {
+    <#
+        Per target, over all its logs: how many times its conversations were compacted, and
+        whether the loop guard is acting on it now (the last mark of its newest log says so).
+        Only targets compacted at least once, or looping, are listed.
+    #>
+    # -Target: that target's logs only (the dashboard, every refresh).
+    param([string] $LogDir, [string] $Target)
+    $rows = [ordered]@{}
+    if (-not $LogDir -or -not (Test-Path -LiteralPath $LogDir)) { return $rows }
+    $pattern = '^\{"type":"(system","subtype":"compact_boundary"|phasekit","subtype":"loop_guard","state":"(?<s>\w+)")'
+    $filter = if ($Target) { "phase-$($Target -replace '[^\w.-]', '_')-*.log" } else { 'phase-*.log' }
+    foreach ($f in @(Get-ChildItem -LiteralPath $LogDir -Filter $filter -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if ($f.Name -notmatch '^phase-(?<t>.+)-\d{8}-\d{6}\.log$') { continue }
+        $t = $Matches['t']
+        $n = 0; $state = ''
+        foreach ($m in @(Select-String -LiteralPath $f.FullName -Pattern $pattern -ErrorAction SilentlyContinue)) {
+            $s = $m.Matches[0].Groups['s']
+            if ($s.Success) { $state = $s.Value } else { $n++ }
+        }
+        if (-not $rows.Contains($t)) { $rows[$t] = [pscustomobject]@{ target = $t; compactions = 0; looping = $false } }
+        $rows[$t].compactions += $n
+        # The newest log decides; names sort by their timestamp.
+        $rows[$t].looping = ($state -eq 'looping')
+    }
+    $out = [ordered]@{}
+    foreach ($k in $rows.Keys) { if ($rows[$k].compactions -gt 0 -or $rows[$k].looping) { $out[$k] = $rows[$k] } }
+    return $out
+}
+
+function Format-CompactionNote {
+    <# "  (3 compactions)", "  (1 compaction, looping)", or '' for a target never compacted. #>
+    param($Row)
+    if (-not $Row) { return '' }
+    $parts = @()
+    if ($Row.compactions -gt 0) { $parts += "$($Row.compactions) compaction$(if ($Row.compactions -ne 1) { 's' })" }
+    if ($Row.looping) { $parts += 'looping' }
+    if (-not $parts) { return '' }
+    return "  ($($parts -join ', '))"
 }
 
 # ---------------------------------------------------------------------------

@@ -96,6 +96,61 @@ if ($firstRun -and $env:PK_TRANSIENT) {
     exit 1
 }
 
+# The loop guard (PLAN.md 1.15), as tests/fakes/claude.py has it. Every call's --autocompact
+# and --settings go to flags.txt. PK_COMPACT=2,2,0: the n-th run or resume call (1 = first) is
+# compacted that many times with no change to the tree and ends with nothing done; this fake
+# runs inside the runner's process, so it cannot hang for the guard to stop.
+# PK_COMPACT_WRITE: it writes after each compaction instead, and goes on to work: 1 a new file
+# each time, same one untracked file growing, dir new files in one new untracked directory,
+# tracked one tracked file growing (.gitignore). The last three leave the porcelain status as it
+# was after the first write: only the files' content changes.
+# PK_BUSY=5: the n-th run or resume call talks for that many seconds, changes nothing, and ends.
+# PK_BUSY_WRITE=1: it adds a line to one file each half second instead, and goes on to work.
+$writePiece = {
+    param([int] $Piece)
+    switch ($env:PK_COMPACT_WRITE) {
+        '1' { Set-Content -LiteralPath "draft-$nth-$Piece.txt" -Value 'a piece' }
+        'same' { Add-Content -LiteralPath 'draft.txt' -Value "piece $nth-$Piece" }
+        'dir' { New-Item -ItemType Directory -Path 'drafts' -Force | Out-Null; Set-Content -LiteralPath "drafts/$nth-$Piece.txt" -Value 'a piece' }
+        'tracked' { Add-Content -LiteralPath '.gitignore' -Value "# piece $nth-$Piece" }
+    }
+}
+$flags = if ($a -contains '--settings') { Get-Arg '--settings' } else { '-' }
+Add-Content -LiteralPath (Join-Path $dir 'flags.txt') -Value ("{0} autocompact={1} settings={2}" -f $kind, (Get-Arg '--autocompact'), $flags)
+$nth = @(Get-Content -LiteralPath (Join-Path $dir 'calls.txt') | Where-Object { $_ -match '^(run|resume) ' }).Count
+$pick = {
+    param([string] $Spec)
+    $v = @(($Spec -split ',') | ForEach-Object { $_.Trim() })
+    if ($kind -in @('run', 'resume') -and $Spec -and $nth -le $v.Count -and $v[$nth - 1]) { return [double] $v[$nth - 1] }
+    return 0
+}
+$compactions = [int] (& $pick $env:PK_COMPACT)
+$busy = [double] (& $pick $env:PK_BUSY)
+if ($compactions -gt 0) {
+    for ($c = 1; $c -le $compactions; $c++) {
+        '{"type":"system","subtype":"compact_boundary","uuid":"' + [guid]::NewGuid().ToString() + '","compact_metadata":{"trigger":"auto","pre_tokens":400123,"post_tokens":21000},"session_id":"' + $sid + '"}'
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the sources again."}]},"session_id":"' + $sid + '"}'
+        & $writePiece $c
+    }
+    if (-not $env:PK_COMPACT_WRITE) {
+        [pscustomobject]@{ type = 'result'; subtype = 'success'; result = 'Still reading.'; session_id = $sid } | ConvertTo-Json -Compress
+        exit 0
+    }
+}
+if ($busy -gt 0) {
+    $until = (Get-Date).AddSeconds($busy)
+    $tick = 0
+    while ((Get-Date) -lt $until) {
+        Start-Sleep -Milliseconds 500
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Reading."}]},"session_id":"' + $sid + '"}'
+        if ($env:PK_BUSY_WRITE -eq '1') { $tick++; Add-Content -LiteralPath 'draft.txt' -Value "line $nth-$tick" }
+    }
+    if ($env:PK_BUSY_WRITE -ne '1') {
+        [pscustomobject]@{ type = 'result'; subtype = 'success'; result = 'Still reading.'; session_id = $sid } | ConvertTo-Json -Compress
+        exit 0
+    }
+}
+
 $text = ''
 # A resume of a run that never got to work (its first call met a usage limit) does the
 # run's work: that is what the real conversation would carry on with.

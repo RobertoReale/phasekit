@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GOOD_GATE, PLAIN_SECTION, PhaseKit, add_plan, git, write
+from conftest import GOOD_GATE, PLAIN_SECTION, PhaseKit, add_plan, git, without_hook, write
 
 GENERIC_PROMPTS = "# Prompts\n\n## task\n\n```\nDo {{TASK}}.\n```\n"
 
@@ -28,7 +28,8 @@ def prompt_of(stdout: str) -> str:
 
 
 def command_of(stdout: str) -> str:
-    return stdout[stdout.index("--- command ---\n") + len("--- command ---\n"):].rstrip("\n")
+    """The dry run's command, without the context hook (conftest.without_hook)."""
+    return without_hook(stdout[stdout.index("--- command ---\n") + len("--- command ---\n"):].rstrip("\n"))
 
 
 def paths(repo: Path) -> str:
@@ -76,7 +77,7 @@ def test_the_pointer_prompt_and_its_command(repo, phasekit):
         "written there, including its CHECK FIRST step. Do not go beyond that phase."
     )
     assert prompt_of(r.stdout) == expected
-    assert command_of(r.stdout) == f"claude -p {expected} {FLAGS} --autocompact 150000"
+    assert command_of(r.stdout) == f"claude -p {expected} {FLAGS} --autocompact 400000"
 
 
 @pytest.mark.area("prompt", "runs")
@@ -95,7 +96,7 @@ def test_model_and_effort_on_the_command_line(repo, phasekit):
     assert r.code == 0, r.output
     assert command_of(r.stdout).endswith(
         " --permission-mode bypassPermissions --model opus --effort max --output-format stream-json --verbose"
-        " --autocompact 150000"), r.output
+        " --autocompact 400000"), r.output
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +188,7 @@ def test_the_full_prompt_with_every_note(repo, phasekit, sandbox, state):
     )
     assert got == expected
     assert command_of(r.stdout).startswith("claude -p " + HEADER.format(target="A.2")), r.output
-    assert command_of(r.stdout).endswith(f" {FLAGS} --autocompact 150000"), r.output
+    assert command_of(r.stdout).endswith(f" {FLAGS} --autocompact 400000"), r.output
 
 
 @pytest.mark.area("prompt", "gates", "config")

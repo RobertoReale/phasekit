@@ -294,7 +294,9 @@ function New-LogPath {
 }
 
 function Get-CommonArgs {
-    param($Config)
+    # -Target: a run that writes code on it, which gets the SessionStart hook printing the
+    # context notice after every compaction and resume (Get-ContextHookSettings).
+    param($Config, [string] $Target)
 
     $a = @(
         '--permission-mode', 'bypassPermissions'
@@ -315,6 +317,9 @@ function Get-CommonArgs {
     # With no --mcp-config beside it, this leaves the session with no MCP server at all,
     # the claude.ai connectors included.
     if ($Config.strictMcp) { $a += '--strict-mcp-config' }
+
+    # What survives a compaction is little: the hook hands the agent its notes file back.
+    if ($Target) { $a += @('--settings', (Get-ContextHookSettings -Config $Config -Target $Target)) }
 
     return $a
 }
@@ -508,7 +513,7 @@ function Invoke-Run {
 
     $cfg = Initialize-Run -ForPhase $Phase
     $sessionFile = Get-SessionFile -Config $cfg -Phase $Phase
-    $common = Get-CommonArgs -Config $cfg
+    $common = Get-CommonArgs -Config $cfg -Target $Phase
 
     switch ($Mode) {
         'run' {
@@ -1760,10 +1765,15 @@ function Invoke-Status {
             $done = ($ledger | Where-Object { $_.Line -match '^\s*- \[x\]' }).Count
             Write-Host ''
             Write-Host "  Ledger    : $done of $($ledger.Count) tasks ticked" -ForegroundColor Cyan
+            # How often each target's conversations were compacted, and whether the loop guard
+            # is acting on it now: a target compacted over and over is one that may be looping.
+            $compacted = Get-CompactionSummary -LogDir $cfg.logDir
             foreach ($l in $ledger) {
                 $mark = if ($l.Line -match '^\s*- \[x\]') { 'x' } else { ' ' }
-                $colour = if ($mark -eq 'x') { 'DarkGray' } else { 'White' }
-                Write-Host ("              [{0}] {1}" -f $mark, ($l.Line -replace '^\s*- \[( |x)\]\s*', '')) -ForegroundColor $colour
+                $text = $l.Line -replace '^\s*- \[( |x)\]\s*', ''
+                $row = $compacted[($text -split '\s+', 2)[0]]
+                $colour = if ($row -and $row.looping) { 'Yellow' } elseif ($mark -eq 'x') { 'DarkGray' } else { 'White' }
+                Write-Host ("              [{0}] {1}{2}" -f $mark, $text, (Format-CompactionNote $row)) -ForegroundColor $colour
             }
         }
     }
@@ -2166,13 +2176,18 @@ function Show-Dashboard {
     elseif ($running.Count -gt 0) {
         foreach ($r in $running) {
             $for = Format-Duration ($Frame.now - $r.latest).TotalMinutes
+            # Its compactions so far, and whether the loop guard is acting on it (PLAN.md 1.15).
+            $compacted = (Get-CompactionSummary -LogDir $Frame.logDir -Target $r.target)[[string] $r.target]
+            $looping = $compacted -and $compacted.looping
             Write-Host ('  now       ') -NoNewline
             Write-Host ("{0,-6}" -f $r.target) -ForegroundColor Cyan -NoNewline
             Write-Host ("{0,-44}" -f (Limit-Text $r.label 43)) -NoNewline
-            Write-Host ("running {0}" -f $for) -ForegroundColor Green
+            if ($looping) { Write-Host ("looping, running {0}" -f $for) -ForegroundColor Yellow }
+            else { Write-Host ("running {0}" -f $for) -ForegroundColor Green }
             $spent = if ($r.context -gt 0) {
                 ('   context {0}k' -f [math]::Round($r.context / 1000))
             } else { '' }
+            $spent += Format-CompactionNote $compacted
             Write-Host ("            on {0}{1}" -f (Format-ModelLabel -Model $r.model -Effort $r.effort -Separator " / effort "), $spent) -ForegroundColor DarkGray
         }
     }
@@ -2922,6 +2937,21 @@ switch ($Command.ToLowerInvariant()) {
     'reply' { Set-MachineAwake; try { exit (Invoke-Run -Mode 'reply') } finally { Set-MachineAwake -Off } }
     'continue' { Set-MachineAwake; try { exit (Invoke-Run -Mode 'continue') } finally { Set-MachineAwake -Off } }
     'finish' { Set-MachineAwake; try { exit (Invoke-Run -Mode 'finish') } finally { Set-MachineAwake -Off } }
+    'context-notice' {
+        # Hidden: what a run's SessionStart hook prints after a compaction or a resume, which
+        # Claude Code adds to the agent's context (Get-ContextHookSettings). Output, kept under
+        # the hook's 10,000-character cap. Never fails the hook: a notice that cannot be built
+        # is no notice.
+        try {
+            if (-not $Phase) { throw 'Which target? e.g.  phasekit context-notice 1.15' }
+            $cfg = Get-PhaseKitConfig -Path $Config
+            $source = if ($Item) { $Item } else { 'compact' }
+            try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+            Get-ContextNotice -Config $cfg -Target $Phase -Source $source -MaxChars $script:HookOutputMax
+        }
+        catch { Write-Host "phasekit context-notice: $($_.Exception.Message)" -ForegroundColor Yellow }
+        exit 0
+    }
     'status' { Invoke-Status; exit 0 }
     'dashboard' { exit (Invoke-Dashboard) }
     'dash' { exit (Invoke-Dashboard) }

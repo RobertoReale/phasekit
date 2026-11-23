@@ -58,6 +58,12 @@ history records it (2026-08-25 to 2026-11-17). The date is set when the release 
 - `phasekit account` switches the Claude account runs use when an allowance runs out, before
   `limitFallback` hands the target to another model; fix rounds fall back too.
 - An agent that has gone silent is stopped and resumed (`stallMinutes`).
+- An agent that loops on compaction is noticed and set back to work: a hook prints its notes
+  file after every compaction and resume, two compactions with no change to the tree resume
+  it with a nudge and a higher ceiling, and a third such pair starts a fresh conversation. A
+  progress watchdog (`noProgressMinutes`) does the same for an agent that works without
+  changing anything. `status` and the dashboard show compactions per target. The default
+  context ceiling is now 400k.
 - The agent's output is decoded as UTF-8, and a reader of its log no longer stops the run.
 
 #### Models and agents

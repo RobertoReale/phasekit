@@ -317,7 +317,7 @@ newest comes last.
   suite keeps that case.
 - **Behaviour pinned as it is, not changed** (each is a candidate for a later task, not a bug
   fixed here):
-  - `"autoCompact": false` is read as "not set", so the default `--autocompact 150000` stays;
+  - `"autoCompact": false` is read as "not set", so the default `--autocompact` (400000 since 1.15, 150000 before) stays;
     only `"off"` and `"none"` turn it off.
   - The CONTEXT note ("this conversation is compacted automatically") is printed with
     `"autoCompact": "off"` as well: the note follows the backend (claude: CONTEXT; agy: WORKING
@@ -1433,3 +1433,116 @@ newest comes last.
     "not ported yet".
   - `log_spend` still reads its JSON with `prompt._no_duplicates`, which refuses an exact
     duplicate key that pwsh takes (3.10's report).
+
+## 1.15 The loop guard and the context notice (both implementations)
+
+A fix task, not a port: the behaviour is new in pwsh and copied into Python in the same commit.
+In Python: `src/phasekit/loopguard.py` (the pwsh section "Compaction: the context notice and the
+loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._guard_line` and
+`invoke_agent` (Invoke-Agent's render block), its branch in `limits.invoke_agent_retries`,
+`prompt.common_args(config, target)` (Get-CommonArgs -Target), the compaction line in
+`streams.write_stream_line`, the hidden `context-notice` command, and the compaction note in
+`status` and on the dashboard's running row.
+
+- **Decisions** (the task leaves them open):
+  - A "pair" is two compactions in a row with the same fingerprint of codeDir (below). After
+    the guard acts, the next pair is two new compactions; any
+    change to the tree sets the pair and stretch counts back to 0, since the agent is writing.
+  - Pairs 1 and 2 resume the same conversation with the nudge; pair 3 starts the fresh one.
+    Each resume raises the ceiling from the one in force: 400k -> 600k -> 900k (1.5 times, at
+    most 900k, never lowered; no change when `autoCompact` is "auto"). The fresh conversation
+    goes back to the configured ceiling. The raised ceiling is carried by every resume of that
+    conversation (a usage-limit wait included) until a fresh conversation.
+  - The watchdog's nudge does not raise the ceiling (it is not about compaction). Its fresh
+    conversation is counted against `maxContextRestarts` too, like the loop guard's.
+  - None of the guard's actions count against `maxRetries`: each conversation gets at most three
+    pairs or two stretches, and fresh conversations are bounded by `maxContextRestarts`. With
+    none left, the run stops, writes why in the log and the journal, and sends a notice.
+    Nor are they bounded by it: the retry loop also runs while the guard has an action pending,
+    whatever `$attempt` says. Until the second review's finding it ran only
+    while `$attempt -lt maxRetries`, and stall resumes and usage-limit or connection waits raise
+    `$attempt`; with them used up, a guard stop was a bare exit 1, with no nudge, no fresh
+    conversation and no line anywhere. Tested in `tests/loopguard.tests.ps1` ("retries spent",
+    a stubbed `Invoke-Agent` with `maxRetries` 1: a stall, then the watchdog, a third pair, or a
+    third pair with no restart left), five of whose six checks fail on the old loop. The Python
+    loop (`limits.invoke_agent_retries`) was checked by hand on the same cases, old and new.
+    `phasekit auto` then treats that stop as it treats a full context window with no restart
+    left: a non-zero exit with no diagnosis, so one resume of the same conversation, then a stop.
+  - The guard is off for read-only runs (`--allowedTools`: the reviewer, the arbiter): they never
+    change the tree, so it would only ever see a loop. Only `Invoke-Run` gives the hook.
+  - The watchdog looks at the tree as lines arrive, at most every tenth of `noProgressMinutes`
+    (between 1 and 30 s). A silent agent is the stall guard's.
+  - "Looping" in `status` and on the dashboard is read from the log: the guard writes
+    `{"type":"phasekit","subtype":"loop_guard","state":"looping"|"working"|"ended"}` lines (a
+    phasekit event, which every log reader already skips, like `log_lines_lost`). The newest log
+    of a target decides.
+  - The hook's command is the implementation's own: `pwsh -NoProfile [-ExecutionPolicy Bypass]
+    -File <bin/phasekit.ps1>` or `<python> -m phasekit`, then `context-notice "<target>"
+    compact|resume -Config "<phasekit.json>"`, paths with forward slashes. The source comes as an
+    argument, one hook entry per matcher, because reading the hook's stdin could hang a run by
+    hand or a test whose stdin never closes.
+- **Deviations from the task's text:**
+  - **The cut.** The task says the notes are cut at 30,000 characters. Claude Code caps a hook's
+    plain output at 10,000 characters and replaces anything longer with a file path and a
+    2,000-character preview (https://code.claude.com/docs/en/hooks, read 2026-11-22). So the
+    notice the hook prints stays under 9,500 characters in all, the notes giving way first; the
+    30,000 cut applies to the fresh conversation's hand-over prompt, which has no such cap.
+  - **The fingerprint is more than the porcelain status** (the task says "the porcelain status
+    and HEAD"). The status names a file's state, not its content: ` M lib.ps1`, `?? notes.txt`
+    and `?? src/` stay the same while the agent keeps writing them, so a working agent read as a
+    looping one, and the watchdog made the same mistake (the reviewer's finding, fix round 1).
+    The fingerprint is now HEAD, `git status --porcelain -z -uall` (every untracked file named,
+    no name quoted), and each listed file's size and last write time (.NET ticks in pwsh,
+    `st_mtime_ns` in Python: it is compared only within one run, never across). A rename's
+    source name is skipped, as it is not a file. Tested in pieces in
+    `tests/loopguard.tests.ps1` (an untracked file grown, a file added to an untracked
+    directory, a dirty tracked file edited again, a staged rename), and end to end with
+    `PK_COMPACT_WRITE` `same`, `dir` and `tracked` and with `PK_BUSY_WRITE` (pwsh and contract).
+    The Python fingerprint was checked by hand on the same four cases, and the three content
+    cases were checked to read as "no change" with the old `HEAD|status` fingerprint.
+  - **The watchdog measures on the runner's clock.** When the runner falls behind the agent's
+    output, the lines it is still reading carry a tree the agent has long finished with, and
+    the delay counts as idle time. Under the full parallel contract suite the runner was a
+    minute behind, and `PK_BUSY_WRITE` at a 12 s watchdog was nudged after its work was done.
+    At the default 120 minutes no runner falls that far behind, so the guard is left as it is.
+    The Python fake instead goes on editing until the runner has logged every line it printed.
+  - **Index lock.** The fingerprint and the notice read git with `--no-optional-locks`. With a
+    plain `git status`, the runner took `index.lock` while the agent's own `git commit` ran, and
+    the commit failed (the fake claude's first end-to-end run left the work staged).
+- **Tests.**
+  - `tests/loopguard.tests.ps1` (pwsh, the pwsh fakes): the ceiling (400k, 600k, 900k, 950k
+    kept, no number), `Test-CompactionLine`, the config defaults and the refusal of a bad
+    `noProgressMinutes`, agy losing the hook's `--settings`, the notice (rule, tree, diff stat,
+    notes, the 30,000 cut, the 9,500 bound, a missing notes file), `phasekit context-notice`, the
+    hook's JSON and its command run, `Get-CompactionSummary` and `Format-CompactionNote` on
+    written logs; then `auto` with `PK_COMPACT=2` (resume, 600k, the nudge, the hook on every
+    call, journal and log lines, `status`), `2,2,2` (400k/600k/900k/400k, the notes in the fresh
+    prompt), `2,2,2` with `maxContextRestarts` 0 (the stop), `3` with `PK_COMPACT_WRITE`
+    (nothing), and the watchdog with `noProgressMinutes` 0.05 (`PK_BUSY=6,6`) and 0.
+  - `tests/contract/test_loopguard.py`: in ported areas, so held by `--impl python` now:
+    `test_the_context_notice_has_the_rule_the_tree_the_changes_and_the_notes`,
+    `test_the_hooks_notice_stays_under_its_cap_and_a_missing_notes_file_is_asked_for`,
+    `test_a_run_gets_a_hook_that_prints_the_notice_after_a_compaction_and_a_resume` (it runs the
+    hook's command from the shell), `test_no_progress_minutes_must_be_a_number`,
+    `test_status_shows_each_targets_compactions_and_looping`,
+    `test_a_compaction_has_a_line_of_its_own_in_the_log`. Marked `runs` and `sequence`, so they
+    wait for 3.13/3.14 under Python: `test_two_compactions_with_no_change_resume_with_a_nudge_and_a_higher_ceiling`
+    (the Python fake hangs 90 s, and the test checks that the guard stopped it before then),
+    `test_a_third_pair_starts_a_fresh_conversation_handed_the_notes`,
+    `test_compactions_with_work_between_them_change_nothing`,
+    `test_the_progress_watchdog_nudges_once_then_starts_a_fresh_conversation`.
+  - `test_config.py` and `test_prompt.py` compare dry-run command lines without the trailing
+    hook argument (`conftest.without_hook`), since it names each implementation's executable.
+  - **Hand check, not a test:** the Python guard in `limits.invoke_agent_with_limit_retry`, driven
+    against the Python fake in a scratch repository with `PK_COMPACT=2,2,2` and with
+    `noProgressMinutes` 0.05 and `PK_BUSY=90,90`: the same calls, ceilings, prompts, journal and
+    log lines as pwsh. Python has no `run` yet (3.13), so no contract test can reach it.
+- **The fakes** learn `PK_COMPACT`, `PK_COMPACT_WRITE`, `PK_BUSY` and `PK_LOOP_SECONDS`, and write
+  every call's `--autocompact` and `--settings` to `flags.txt` (tests/README.md). The Python fake
+  also writes `outlasted.txt` when a hang or a busy stretch runs to its end. The tests check that
+  file, not the clock: a first cut that asserted "under 85 s" failed under the full parallel
+  suite (130 s), even though the guard had stopped the agent. With `PK_COMPACT_WRITE`, the
+  Python fake writes each draft only once the runner has logged the line after that compaction
+  (the runner handles its lines in order, so the guard has looked at the tree by then); a fixed
+  1.5 s sleep let a loaded runner see two compactions on the same tree. The watchdog test uses
+  `noProgressMinutes` 0.2: at 0.05 a loaded machine's real work outlasted the 3 s.

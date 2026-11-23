@@ -55,6 +55,10 @@ and do not continue into Phase 1.
 
 THEN: execute PHASE 1 in order. Same rules as always: one commit per task, gates
 green, docs updated in the same commit, ledger ticked. Stop at the end of the phase.
+
+Keep your working memory in .phasekit/notes/phase-1.md (git-ignored) and current:
+after a compaction or a resume, phasekit shows you that file. Trust it, do not re-read
+what you already studied, and write code early.
 ```
 
 ---
@@ -120,6 +124,15 @@ the ledger. Then stop.
 
 Keep the context small as you work: read the part of a file you need rather than
 the whole file, pipe long command output through `tail`, and never read a lock file.
+
+CONTEXT: your conversation is compacted when it grows large, and a compaction keeps
+large files only as a path. So keep your working memory on disk, in
+.phasekit/notes/phase-{{TASK}}.md (git-ignored): the goal, the files and functions you
+must change (path:line and signature), what is done, what is next. Create it after
+your first reads and keep it current every few reads. After a compaction or a resume,
+phasekit shows you that file: trust it and do not re-read what you already studied.
+Read big sources through a subagent that returns only the facts you need, and write
+code early, one piece at a time, each with its own tests.
 
 --- the task, quoted from PLAN.md ---
 

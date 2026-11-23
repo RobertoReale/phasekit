@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GOOD_GATE, git, write
+from conftest import GOOD_GATE, git, without_hook, write
 
 
 def configure(repo: Path, **changes) -> None:
@@ -35,7 +35,8 @@ def configure(repo: Path, **changes) -> None:
 
 
 def command_of(stdout: str) -> str:
-    return stdout[stdout.index("--- command ---\n") + len("--- command ---\n"):].rstrip("\n")
+    """The dry run's command, without the context hook (conftest.without_hook)."""
+    return without_hook(stdout[stdout.index("--- command ---\n") + len("--- command ---\n"):].rstrip("\n"))
 
 
 def flags_of(stdout: str) -> str:
@@ -61,9 +62,9 @@ def test_defaults_when_the_keys_are_absent(repo, phasekit, state):
     configure(repo, **{"model": None, "effort": None})
     r = phasekit("run", "A.1", "-DryRun")
     assert r.code == 0, r.output
-    # "model" opus, "effort" high, "autoCompact" 150000, "strictMcp" off.
+    # "model" opus, "effort" high, "autoCompact" 400000, "strictMcp" off.
     assert flags_of(r.stdout) == (" --permission-mode bypassPermissions --model opus --effort high"
-                                  " --output-format stream-json --verbose --autocompact 150000"), r.output
+                                  " --output-format stream-json --verbose --autocompact 400000"), r.output
 
     r = phasekit("models")
     assert model_row("A.1", "opus/high", "default") in r.lines, r.output
@@ -100,8 +101,8 @@ def test_no_config_here_or_above(sandbox, phasekit):
     ({"autoCompact": "off"}, " --verbose"),
     ({"autoCompact": "none"}, " --verbose"),
     # false is read as "not set": the default stays (docs/port-notes.md).
-    ({"autoCompact": False}, " --autocompact 150000"),
-    ({"strictMcp": True}, " --autocompact 150000 --strict-mcp-config"),
+    ({"autoCompact": False}, " --autocompact 400000"),
+    ({"strictMcp": True}, " --autocompact 400000 --strict-mcp-config"),
     ({"autoCompact": "off", "strictMcp": True}, " --verbose --strict-mcp-config"),
 ])
 def test_auto_compact_and_strict_mcp_on_the_command(repo, phasekit, settings, tail):

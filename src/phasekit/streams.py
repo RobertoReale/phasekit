@@ -391,6 +391,14 @@ def write_stream_line(line: str, session_file: str | None = None) -> None:
     if kind == "system":
         if ieq(_prop(ev, "subtype"), "init"):
             _say(f"{t}  session {_s(session_id)}  cwd {_s(_prop(ev, 'cwd'))}")
+        elif ieq(_prop(ev, "subtype"), "compact_boundary"):
+            # Each compaction gets a line, so a log shows a conversation that loops (PLAN.md 1.15).
+            m = _prop(ev, "compact_metadata")
+            pre, post = _prop(m, "pre_tokens"), _prop(m, "post_tokens")
+            sizes = ""
+            if m and pre and post:
+                sizes = f" ({usage.format_token_count(float(pre))} -> {usage.format_token_count(float(post))} tokens)"
+            _say(f"{t}  context compacted{sizes}")
     elif kind == "assistant":
         for c in _items(_prop(_prop(ev, "message"), "content")):
             ctype = lower_invariant(_s(_prop(c, "type")))

@@ -60,7 +60,10 @@ class Config:
     wait_minutes: int = 20
     max_context_restarts: int = 2
     stall_minutes: float = 45
-    auto_compact: Any = 150000
+    # Agent minutes with no change to the tree before the progress watchdog acts; 0 is off.
+    no_progress_minutes: float = 120
+    # Where the conversation is compacted: see the autoCompact note in Get-PhaseKitConfig.
+    auto_compact: Any = 400000
     strict_mcp: bool = False
     skip_verified_gates: bool = True
     handoff: bool = True
@@ -255,6 +258,13 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
         if minutes < 0:
             raise _fail(f"\"stallMinutes\" is '{text}'. It must be a number of minutes, 0 to turn the guard off.")
         cfg.stall_minutes = minutes
+    if "noProgressMinutes" in raw and raw["noProgressMinutes"] is not None:
+        text = ps_str(raw["noProgressMinutes"])
+        minutes = float(text) if _FLOAT.match(text) else -1.0
+        if minutes < 0:
+            raise _fail(f"\"noProgressMinutes\" is '{text}'. It must be a number of minutes, "
+                        "0 to turn the watchdog off.")
+        cfg.no_progress_minutes = minutes
     for key in ("lessonsMax", "lessonsMaxChars"):
         if key in raw and raw[key] is not None:
             text = ps_str(raw[key])

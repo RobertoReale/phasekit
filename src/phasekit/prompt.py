@@ -526,12 +526,19 @@ def resumed_command(resume: list[str], prompt: str, common: list[str]) -> list[s
     return [*resume, "-p", prompt, *common]
 
 
-def common_args(config: Config) -> list[str]:
-    """Get-CommonArgs: the flags every claude invocation of a run carries."""
+def common_args(config: Config, target: str = "") -> list[str]:
+    """
+    Get-CommonArgs: the flags every claude invocation of a run carries. `target`: a run that
+    writes code on it, which gets the SessionStart hook printing the context notice after every
+    compaction and resume (phasekit.loopguard.context_hook_settings).
+    """
     out = ["--permission-mode", "bypassPermissions", "--model", ps_str(config.model), "--effort",
            ps_str(config.effort), "--output-format", "stream-json", "--verbose"]
     if ps_truthy(config.auto_compact) and ps_str(config.auto_compact).lower() not in ("off", "none"):
         out += ["--autocompact", ps_str(config.auto_compact)]
     if config.strict_mcp:
         out.append("--strict-mcp-config")
+    if target:
+        from phasekit.loopguard import context_hook_settings  # loopguard imports this module
+        out += ["--settings", context_hook_settings(config, target)]
     return out
