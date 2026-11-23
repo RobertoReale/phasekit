@@ -166,6 +166,8 @@ def test_a_task_level_target_is_not_blocked_by_its_own_unticked_box(repo, phasek
     assert ready_line(r), r.output
 
 
+# `auto` arrives with the sequence (3.14).
+@pytest.mark.area("sequence")
 def test_auto_skips_a_target_ticked_on_main_with_no_branch(repo, phasekit, state):
     tick(repo)
     git(repo, "commit", "-q", "-am", "A.1 done")
@@ -175,6 +177,8 @@ def test_auto_skips_a_target_ticked_on_main_with_no_branch(repo, phasekit, state
     assert phasekit.fake_file("calls.txt") == ""
 
 
+# `auto` arrives with the sequence (3.14).
+@pytest.mark.area("sequence")
 def test_auto_runs_a_target_ticked_over_an_empty_branch(repo, phasekit, state):
     # A ticked box over a branch that never got a commit is the ledger disagreeing with the
     # repository: not done (resilience.tests.ps1, "a ticked ledger over a branch that never
@@ -311,6 +315,8 @@ def test_require_clean_tree_false_runs_on_a_dirty_tree(repo, phasekit):
     assert current(repo) == BRANCH
 
 
+# `auto` arrives with the sequence (3.14).
+@pytest.mark.area("sequence")
 def test_auto_stops_on_a_dirty_tree_with_a_note(repo, phasekit, state):
     write(repo / "stray.txt", "left over\n")
     r = phasekit("auto")
