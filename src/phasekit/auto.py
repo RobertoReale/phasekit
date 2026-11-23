@@ -819,7 +819,8 @@ class _Sequence:
 
     def walk(self) -> int:
         """Invoke-Auto from the pause check on. The exit code of `phasekit auto`."""
-        from phasekit.cli import doctor_findings, pause_state  # the CLI imports this module
+        from phasekit.cli import doctor_findings  # the CLI imports this module
+        from phasekit.resilience import pause_state
 
         cfg, opts = self.cfg, self.opts
 

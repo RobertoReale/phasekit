@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
-import json
 import os
 import platform
 import re
@@ -44,6 +43,7 @@ from phasekit import loopguard as loopguard_module
 from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
+from phasekit import resilience as resilience_module
 from phasekit import review as review_module
 from phasekit import run as run_module
 from phasekit import streams as streams_module
@@ -552,27 +552,43 @@ def run_check(args: argparse.Namespace) -> int:
     return 0 if r.ok else 1
 
 
-@dataclass
-class PauseState:
-    since: datetime | None
-    target: str
-    command: str
+# Get-PauseState, ported with the dashboard in 3.11; it lives with pause and resume (3.15).
+PauseState = resilience_module.PauseState
+pause_state = resilience_module.pause_state
 
 
-def pause_state(cfg: config_module.Config) -> PauseState | None:
-    """Get-PauseState: None when the sequence is not paused. A marker that cannot be read still is."""
-    path = os.path.join(cfg.log_dir, "auto-paused.json")
-    if not os.path.exists(path):
-        return None
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            p = json.load(f)
-    except (OSError, ValueError):
-        p = None
-    if not isinstance(p, dict) or not p:
-        return PauseState(None, "", "")
-    return PauseState(config_module.parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
-                      config_module.ps_str(p.get("command")))
+def run_pause(args: argparse.Namespace) -> int:
+    """`pause` (Invoke-Pause): stop the sequence now; nothing restarts it until `resume`."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    return resilience_module.invoke_pause(cfg)
+
+
+def run_resume(args: argparse.Namespace) -> int:
+    """`resume` (Invoke-Resume): lift the pause and start the sequence again, detached."""
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    return resilience_module.invoke_resume(cfg)
+
+
+def run_detached(args: argparse.Namespace, word: str) -> int:
+    """
+    bin/phasekit.ps1's `-Detach` dispatch: the same command, minus -Detach, in an independent
+    process; then this terminal follows the run (Invoke-Logs -Follow) unless -NoFollow.
+    """
+    if resilience_module.start_detached(resilience_module.forward_args(word, args)) == 1:
+        return 1
+    # Ctrl+C here stops the watching, never the run, which is worth saying out loud because the
+    # two look identical.
+    if args.no_follow:
+        return 0
+    gates_module.write_host("")
+    gates_module.write_host("  Following the run. Ctrl+C stops the following, not the run.")
+    gates_module.write_host("  Come back to it any time with:  phasekit logs -Follow")
+    args.follow = True
+    return run_logs(args)
 
 
 def run_status(args: argparse.Namespace) -> int:
@@ -795,12 +811,10 @@ def run_account(args: argparse.Namespace) -> int:
 def run_agent(args: argparse.Namespace) -> int:
     """
     `run`, `reply`, `continue` and `finish` (Invoke-Run). As in pwsh, the machine is asked to
-    stay awake around it, even for a dry run. -Detach is PLAN.md 3.15's.
+    stay awake around it, even for a dry run. -Detach is the dispatch's (main), as in pwsh.
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
-    if args.detach:
-        return not_ported(args)
     # `$script:SessionId = $Session`: the conversation -Session names, else the pinned one.
     streams_module.STATE.session_id = args.session or None
     set_machine_awake()
@@ -825,12 +839,10 @@ def run_merge(args: argparse.Namespace) -> int:
 def run_auto(args: argparse.Namespace) -> int:
     """
     `auto` (Invoke-Auto): the sequence, unattended. The machine is asked to stay awake for the
-    whole of it, gates and merges included. -Detach is PLAN.md 3.15's.
+    whole of it, gates and merges included. -Detach is the dispatch's (main), as in pwsh.
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
-    if args.detach:
-        return not_ported(args)
     # `$script:SessionId = $Session`, as for the single runs.
     streams_module.STATE.session_id = args.session or None
     o = run_options(args)
@@ -1244,17 +1256,23 @@ HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doct
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
                  "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
-                 "merge": run_merge, "auto": run_auto, "steps": run_steps})
+                 "merge": run_merge, "auto": run_auto, "steps": run_steps, "pause": run_pause,
+                 "resume": run_resume})
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    word = args.command  # as typed: a detached child is handed the same word
     args.command = resolve_command(args.command)
     # Invariant 1: never a sequence on the installation itself (PLAN.md 0.3). Checked before
     # anything else, as pwsh checks it before detaching. A dry run changes nothing and is let
     # through; merge has no dry run, so it is always checked.
     if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
         return 1
+    # Detaching forwards the same command minus -Detach, so the child does the real work. Any
+    # command detaches, as in pwsh; inside a detached runner -Detach is ignored.
+    if args.detach and not os.environ.get("PHASEKIT_DETACHED"):
+        return run_detached(args, word)
     return HANDLERS[args.command](args)

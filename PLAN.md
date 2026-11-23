@@ -1370,6 +1370,28 @@ Reference: `Get-PauseFile`, `Get-PauseState`, `Set-PauseState`, `Get-WatchdogFil
 registration is tested through a dry-run that prints what would be registered, never by
 registering a real task.
 
+**As done (2026-11-23).** Pause, resume, `-Detach`, the watchdog and resume-at-logon are
+ported, in `src/phasekit/resilience.py`, and `pause`, `resume` and `-Detach` are wired. With
+`resilience` in `ported.txt`, 56 more contract tests run under `--impl python` (364 in all), and
+all pass except one: the git-lock removal skips, as it does under pwsh. The 56 are the 49 that
+3.14 left waiting and 7 new ones. Every function the task names is ported. `Stop-ProcessTree`
+was already in `agent.py`, from the stall guard. The premise did not fully hold:
+- The scripts are not `phasekit` commands, and an installed package has no `tools/`. They run
+  as `python -m phasekit.resilience watchdog|resume-at-logon`, with the scripts' parameters plus
+  `-DryRun` and `-Platform`. The contract's watchdog tests now run the watchdog of the
+  implementation under test.
+- Registration is tested through `-DryRun` only, never by registering a real task. pwsh's
+  scripts have no dry run, so the 7 new tests in `test_resilience.py` run under `--impl python`
+  only. resume-at-logon registers through Task Scheduler (`schtasks /XML`), a launchd agent and a
+  systemd user unit. The watchdog registers on Windows only and prints the cron line elsewhere,
+  as its script does.
+- The watchdog's restart bug of 2.6 is reproduced, not fixed (rule 5).
+- On Windows, a detached runner is started through the base interpreter, with
+  `__PYVENV_LAUNCHER__` set. A virtual environment's `python.exe` would otherwise make it two
+  processes, and the printed pid would not be the runner's.
+
+Details are in `docs/port-notes.md`, 3.15.
+
 ### 3.16 draft, init
 
 Tier: M.
@@ -1558,7 +1580,7 @@ Ticked only when the commit exists.
 - [x] 3.12 Review, fix rounds and the arbiter
 - [x] 3.13 Single runs
 - [x] 3.14 The sequence
-- [ ] 3.15 Pause, resume, watchdog, detach, resume-at-logon
+- [x] 3.15 Pause, resume, watchdog, detach, resume-at-logon
 - [ ] 3.16 draft, init
 - [ ] 4.1 State hand-over between implementations
 - [ ] 4.3 Packaging and release automation

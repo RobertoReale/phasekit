@@ -1971,3 +1971,133 @@ the parts that live in the areas it already has.
   pinned session) therefore resumes the previous target's conversation, because `Invoke-Run`
   reads the pin only when `$script:SessionId` is empty. Python keeps the same behaviour
   (`streams.STATE.session_id`). Not reproduced, and no contract test reaches it.
+
+## 3.15 Pause, resume, watchdog, detach, resume-at-logon
+
+- **Where it is.** `src/phasekit/resilience.py` holds every function the task names:
+  `pause_file`, `pause_state` and `set_pause_state`; `process_command_line`,
+  `split_command_line_args` and `remove_stale_git_lock`; `watchdog_file` and `watchdog_check`;
+  `start_detached` and `forward_args` (the dispatch's `-Detach`); and `invoke_pause` and
+  `invoke_resume`. Some of it was already ported and is reused:
+  - `Stop-ProcessTree` is `agent.stop_process_tree`, from the stall guard;
+  - `Get-OrphanedWork` is `auto.orphaned_work` (3.14), and Win32_Process.CommandLine is
+    `auto._command_line`;
+  - `PauseState` and `pause_state` moved here from `cli.py`, where 3.11 had put them for the
+    dashboard. `cli` keeps the two names as aliases.
+- **Wired in `cli.py`:**
+  - `pause` and `resume` are wired.
+  - `-Detach` is handled in `main`, after the installation guard, for any command, as pwsh's
+    dispatch handles it. The child gets the command word as typed and the same parameters
+    pwsh forwards, each only when it is set (`-DryRun`, `-Force`, `-Full` and the others are
+    left behind, as in pwsh). Then the terminal follows the run (`logs -Follow`), unless
+    `-NoFollow` is given. Inside a detached runner (`PHASEKIT_DETACHED`), `-Detach` is ignored.
+    The "not ported yet" branches of `run_agent` and `run_auto` are gone.
+- **The scripts are this module's command line.** An installed package has no `tools/`
+  folder, so the scripts run as `python -m phasekit.resilience watchdog <parameters>` and
+  `python -m phasekit.resilience resume-at-logon <parameters>`. They take the scripts'
+  parameters, spelled as pwsh spells them or as `--kebab-case`. Two more are added:
+  - `-DryRun` prints what `-Install` or `-Uninstall` would register or remove, and changes
+    nothing.
+  - `-Platform windows|macos|linux` picks the scheduler. It defaults to the running system, and
+    another system is accepted with `-DryRun` only.
+
+  `test_resilience.py`'s `watchdog()` helper now runs the watchdog of the implementation under
+  test. Until now it ran tools/watchdog.ps1 under both implementations, which closes the 2.6
+  deviation "the watchdog is pwsh-only until 3.15".
+- **Starting this Python again (decision).** On Windows, a virtual environment's `python.exe`
+  is a launcher that starts the base interpreter as a child process. Started through it, a
+  detached runner is two processes:
+  - the pid that `Detached: pid N` prints (the launcher's) is not the pid of the runner's mark;
+  - the hidden console, and its conhost, belong to the launcher.
+
+  `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on` and
+  `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark` need both to be the runner's.
+  So `interpreter()` starts `sys._base_executable` with `__PYVENV_LAUNCHER__` naming the
+  environment's `python.exe`, as the launcher itself does. The result is one process, in the
+  environment. A probe confirmed it: `sys.prefix` is `.venv`, and `phasekit` imports. Any
+  `pythonw.exe` is swapped for the `python.exe` beside it, because a runner needs a console.
+- **Started as `Start-Process` starts it.** On Windows the child gets a console of its own,
+  hidden: `CREATE_NEW_CONSOLE` with `SW_HIDE`, and no handle inherited. Its arguments are one
+  string, each argument with a space in it in quotes and nothing else escaped, as
+  `Start-Detached` builds it. `resume` hands over the paused runner's arguments the same way,
+  with the executable taken off by `Split-CommandLineArgs`. Off Windows, .NET splits that string
+  by the Windows C runtime's rules (`parse_arguments`, after .NET's `ParseArgumentsIntoList`),
+  and the child shares the terminal, as pwsh's Start-Process child does.
+- **The scheduler (the task's change).** `resume-at-logon -Install` registers:
+  - on Windows, a Task Scheduler task, through `schtasks /Create /XML` (UTF-16), with
+    Register-ScheduledTask's settings: the current user, only while logged on, no elevation and
+    no stored password, a logon trigger with the delay, on batteries too, started late when the
+    moment was missed, one instance at a time, no time limit;
+  - on macOS, a launchd agent in `~/Library/LaunchAgents`, with `RunAtLoad`. It is written and
+    not loaded: launchd loads it at the next logon, and loading it now would run it now.
+    `AbandonProcessGroup` keeps the detached runner alive after the command that started it
+    ends;
+  - on Linux, a systemd user unit wanted by `default.target`, enabled but not started.
+    `KillMode=process` keeps the detached runner alive after the command that started it ends.
+
+  launchd and systemd have no logon delay, so their units pass `-DelayMinutes` and the command
+  waits that long itself. The Windows task passes none, because its trigger waits. `-Run` waits
+  only for a `-DelayMinutes` it is given: the 2-minute default is `-Install`'s. Fix round 1: the
+  Windows task used to wait twice, the trigger's delay and then that default again, because
+  `-Run` took the default too. `test_the_logon_task_on_windows_is_printed_not_registered` checks
+  that the arguments hold no `-DelayMinutes`, and
+  `test_the_logon_run_does_nothing_once_the_sequence_has_finished` gives `-Run` 90 s, less than
+  the 2 minutes it would wait. Each one runs `resume-at-logon -Run -Done <auto-finished.txt> -Config
+  <config> [-Push]`, which is the script's inline command: nothing once the sequence has
+  finished, else `phasekit auto -Detach -NoFollow`. The macOS and Linux agents carry the PATH of
+  the session that installed them, because launchd starts an agent with a minimal PATH. Where
+  the pwsh script refuses off Windows and prints how to set this up by hand, the port registers
+  it: PLAN.md 3.15 asks for the three schedulers.
+
+  The watchdog is ported as the script is. It registers on Windows only, with the script's
+  trigger, every `-EveryMinutes` for ten years from a minute after the install, and a 10-minute
+  limit. Elsewhere it prints the cron line and exits 1. The tasks run `pythonw.exe`, so no
+  console window opens every quarter of an hour, and the module sends its output to the null
+  device when there is no console.
+- **`Get-ScheduledTask` in `resume`** is `schtasks /Query /TN phasekit-resume /XML`: the first
+  `Exec` action's arguments, checked for the config path, as pwsh checks them. Starting the task
+  is `schtasks /Run`. `-Status` reads `schtasks /Query /V /FO CSV /NH` by column position,
+  because the headers are in the system's language.
+- **Bugs reproduced as they are (rule 5):**
+  - **The watchdog cannot restart a runner (2.6).** `_relaunch_as_pwsh_binds_it` binds the
+    restart's arguments by position, as splatting an array into bin/phasekit.ps1 binds them,
+    into its three positional parameters. The fourth argument finds no parameter, so the restart
+    fails with pwsh's message, "A positional parameter cannot be found that accepts argument
+    '-Config'.", and exits 1, and nothing starts. pwsh prefixes the message with
+    `watchdog.ps1: `; Python prints the bare message, as the other ports print an uncaught
+    throw. Pinned by `test_the_watchdog_restarts_a_killed_runner`, now under both
+    implementations.
+  - The watchdog's "gave up" notice is still sent with `"notify": false`.
+- **Differences that only a byte comparison sees:**
+  - `auto-watchdog.json` is rewritten from Python datetimes, which keep microseconds, so the
+    seventh digit of each kept restart's fraction becomes 0. pwsh keeps the 100 ns tick it read.
+- **Noticed, not acted on:**
+  - `resume` relaunches the paused runner's arguments with its own executable, in both
+    implementations. A runner paused under one implementation and resumed under the other is
+    therefore started wrongly: pwsh would run `-m phasekit auto`, and Python would run
+    `-NoProfile ... -File bin/phasekit.ps1 auto`. Phase 4.1 tests the hand-over between
+    implementations.
+  - `-Detach` drops `-DryRun` and `-Force` on the way to the child, in both implementations. So
+    `auto -Detach -Force` runs without `-Force`.
+- **What the contract tests cover.** With `resilience` in `ported.txt`, 56 more tests run under
+  `--impl python` (364 in all):
+  - the 49 tests that 3.14 left waiting: `test_auto.py` (15), `test_midrun.py` (3: the
+    mid-stream errors resumed and stopped, and the refusal to start) and the 31 of
+    `test_resilience.py`;
+  - 7 new tests in `test_resilience.py`, which run under `--impl python` only, because pwsh's
+    scripts have no dry run and register for real:
+    `test_the_logon_task_on_windows_is_printed_not_registered` (it parses the printed XML),
+    `test_the_logon_agent_on_macos_is_printed_not_written`,
+    `test_the_logon_unit_on_linux_is_printed_not_written`,
+    `test_the_watchdog_task_is_printed_not_registered`,
+    `test_the_watchdog_off_windows_points_at_cron_as_the_script_does`,
+    `test_another_platform_is_for_a_dry_run_only` and
+    `test_the_logon_run_does_nothing_once_the_sequence_has_finished`. Each test uses a task name
+    of its own, and on Windows it checks afterwards that no such task exists.
+
+  `test_resume_removes_a_git_lock_left_by_the_stopped_run` skips here, as it does under pwsh
+  (2.6): a `git` process runs on this machine throughout.
+- **Not tested, and why.** A real registration, by design. The launchd and systemd units are
+  checked only as printed text, on Windows. `-Status` and `-Uninstall` against a real task were
+  not run, and neither was the `schtasks /Run` path of `resume`: a test would need a registered
+  `phasekit-resume` task that names its own config.
