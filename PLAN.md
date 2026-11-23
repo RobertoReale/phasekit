@@ -198,7 +198,7 @@ These are the owner's product and policy choices, all answered. No task waits on
   is pushed (by him, or by Claude in an interactive session at his explicit request) so CI
   checks Linux and macOS. The sequence does not wait for CI.
   Amended 2026-11-18: the owner's priority is to find the final, corrected version on GitHub,
-  with every weakness of 1.7–1.16 fixed and verified. So the sequence ends with the acceptance
+  with every weakness of 1.7–1.17 fixed and verified. So the sequence ends with the acceptance
   check 4.7. Only if it passes, Claude, in an interactive session (not an unattended agent),
   moves this plan's files to `docs/self-port/` (D5 as first answered), pushes main to
   github.com/RobertoReale/phasekit, waits for CI to be green on the three operating systems,
@@ -277,7 +277,9 @@ after 3.11) fixes a fallback CLI whose expired login left the runner silent for 
 fixes both implementations, since the port of that area was already under way. 1.15 (added
 2026-11-22, run right after 1.14, both implementations) catches an agent that loops on
 compaction, re-reading instead of writing. 1.16 (added 2026-11-22, run right after 1.15)
-resumes the conversation after a passing error mid-run instead of stopping the sequence. The others
+resumes the conversation after a passing error mid-run instead of stopping the sequence. 1.17 (added 2026-11-23, run right after 3.16, both
+implementations) makes tasks faster: gates run once per task, and a gate skips what a change
+cannot affect. The others
 run right after 2.1 and **before** the
 behaviour contract (2.2 onward), so the contract pins the fixed behaviour and the Python port
 copies the fixed version, not the broken one. Rule 5 (no behaviour change) applies to port
@@ -795,6 +797,60 @@ Python is not affected by the cause. It gets the hook and the traceback in the l
 (`agent.py`), and already stopped the tree. The resume itself waits for the runner loop of 3.14,
 and the five contract tests in `tests/contract/test_midrun.py` wait for 3.13 and 3.14 under
 Python. Details in `docs/port-notes.md` (1.16).
+
+### 1.17 Faster tasks: gates run once, and a gate skips what a change cannot affect
+
+**Problem.** Measured in this sequence on 2026-11-20: about two thirds of an agent's time was
+full gate runs, 15–20 minutes each. The agent ran them at the start, once or twice before the
+commit, and then phasekit ran them all again before the merge. This repository fixed it for
+itself only, with its own files, and a project set up with `phasekit init` gets neither fix:
+- `PROMPTS.md` (a9a45f5): the previous target's gates passed when it was merged, so the agent
+  runs only the plan lint at the start, only the tests its change touches while it works, and
+  the full gates exactly once, before the commit. The shipped `templates/PROMPTS.md` still
+  says "CHECK FIRST: the gates are green", so the agent runs every gate at the start.
+- `tools/gate-select.ps1` (57a9433): on a task branch, a gate whose files did not change is
+  skipped. Measured: merges whose change touched no pwsh file ran the gates in about 8 minutes
+  (3.14, 15:15 to 15:23 on 2026-11-23) instead of about 19 (1.15, 09:09 to 09:28 the same day).
+
+**Change.**
+- **The prompt.** `templates/PROMPTS.md` (the task block and the phase block) tells the
+  agent the same as this repository's `PROMPTS.md`: no full gates at the start, because
+  phasekit ran them all before merging the previous target; only the plan lint, if there is
+  one, and the tests the change touches while working; the full gates exactly once, just
+  before the commit; on red, rerun only the failing part, then the full gates once more.
+- **Gates by path.** A gate in `phasekit.json` may have `"paths"`: a list of globs relative to
+  the repository root. On a task branch, before a merge, phasekit skips a gate when no file
+  that changed against the branch's base (committed, staged, unstaged or untracked) matches
+  any of its globs. The gate's line says so: `SKIP  <name> (nothing changed under its paths)`.
+  A gate with no `paths` always runs. Everything runs on the main branch, at a milestone
+  checkpoint, with a new `-All` switch on `phasekit gates`, and when `PHASEKIT_FULL_GATES=1`. If git cannot
+  name the changed files, everything runs. Since the skip is decided from the change, a skipped
+  gate still counts as passed for the green-gates record.
+- **This repository.** Express what `tools/gate-select.ps1` does with `paths` where it can:
+  the pwsh suite skips when nothing under `bin/`, `lib/`, `tools/`, `tests/` (outside
+  `tests/contract/`) or `phasekit.json` changed. The contract gate's choice of single test files
+  stays in `tools/gate-select.ps1`, because that is finer than a skip. Write down which parts
+  moved and which stayed.
+- **Docs.** README (the `gates` section of the config reference), `phasekit init`'s default
+  `phasekit.json` (one gate with an example `paths`), `docs/troubleshooting.md` ("a gate
+  never runs": check its `paths`).
+- **Port:** both implementations. The gates are in Python since 3.5 (`src/phasekit/gates.py`),
+  so this task changes both.
+- **Tests:** a gate with `paths` and no matching change is skipped and reported; with a matching
+  change, in each of the four git states, it runs; it runs on main, with `-All` and with
+  `PHASEKIT_FULL_GATES=1`; a gate with no `paths` always runs; a git error makes everything
+  run. A contract test in the gates area, so `--impl python` holds the same. A test that the
+  shipped template no longer tells the agent to run the gates at the start.
+
+**Blast radius.** `Invoke-Gates` and the config defaults in `lib/PhaseKit.ps1`, the `gates`
+command in `bin/phasekit.ps1`, `src/phasekit/gates.py` and `config.py`, `templates/PROMPTS.md`,
+`templates/phasekit.json`, this repository's `phasekit.json`, tests, README,
+`docs/troubleshooting.md`, `docs/port-notes.md`.
+
+**Done when.** In a scratch project with the fakes, a change outside a gate's `paths` merges
+with that gate skipped, and a change inside them runs it, under both implementations. The
+shipped template asks for the full gates once. The new tests and the contract test are green,
+and the gates are green.
 
 ## 6. Phase 2 — The behaviour contract (language-neutral)
 
@@ -1461,7 +1517,7 @@ coverage before and after.
 ### 4.7 Acceptance: the final version works, and every weakness is fixed
 
 **Problem.** The owner's priority is that the final version works and that every weakness
-measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.16 fixed
+measured on 2026-11-17/19 is fixed in it, not only in the pwsh version where 1.7–1.17 fixed
 them. Each task checked its own part; nothing has checked the whole at the end.
 
 **Change.** Verify the final state of the repository end to end, as an independent check: do
@@ -1503,6 +1559,8 @@ its date:
      notes (1.15);
    - a passing error mid-run resumes the same conversation, leaves no orphan agent, and only
      a third error stops, with the stack trace in the log (1.16);
+   - a change outside a gate's `paths` merges with that gate skipped, and the shipped prompt
+     asks for the full gates once per task (1.17);
    - the Python code is the cleaned-up one of 4.6: line count and coverage.
 5. **Invariants**: one row per invariant of §2 with the test or guard that holds it.
 
@@ -1520,7 +1578,7 @@ D7's publishing step will push.
 These are guesses, from TabDeclutter's pace (47 tasks in a little over two weeks with waits, on
 two Claude accounts):
 
-- **Phases 0–1:** 4 tasks done, and 10 fixes (1.7–1.16), about a day and a half.
+- **Phases 0–1:** 4 tasks done, and 11 fixes (1.7–1.17), about a day and a half.
 - **Phase 2:** 8 tasks, 3–5 days. The test writing is careful but mechanical.
 - **Phase 3:** 16 tasks, 1–2 weeks. Five of them are at hard tier and use the most quota.
 - **Phase 4:** 4 tasks, 1–2 days.
@@ -1573,5 +1631,6 @@ Ticked only when the commit exists.
 - [x] 1.14 A fallback CLI whose login is gone never stalls the run
 - [x] 1.15 An agent that loops on compaction is noticed and set back to work
 - [x] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
+- [ ] 1.17 Faster tasks: gates run once, and a gate skips what a change cannot affect
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

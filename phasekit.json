@@ -90,6 +90,7 @@
     { "target": "3.14", "tier": "hard" },
     { "target": "3.15", "tier": "hard" },
     { "target": "3.16", "tier": "mechanical" },
+    { "target": "1.17", "tier": "hard", "note": "speed fix found while running: gates once per task, gates by path, in the product" },
     { "target": "4.1", "tier": "hard" },
     { "target": "4.3", "tier": "standard" },
     { "target": "4.4", "tier": "standard" },
