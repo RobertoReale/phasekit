@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from phasekit import accounts as accounts_module
+from phasekit import auto as auto_module
 from phasekit import config as config_module
 from phasekit import forecast as forecast_module
 from phasekit import gates as gates_module
@@ -376,10 +377,12 @@ def _agy_findings(cfg: config_module.Config, agy_models: list[NamedModel],
     return out
 
 
-def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], list[NamedModel], str | None]:
+def doctor_findings(cfg: config_module.Config,
+                    skip_lint: bool = False) -> tuple[list[DoctorFinding], list[NamedModel], str | None]:
     """
     Get-DoctorFindings without -Live: everything a sequence needs, checked for free. Also
-    returns the agy models and the agy executable, which -Live would run.
+    returns the agy models and the agy executable, which -Live would run. `skip_lint` leaves the
+    plan out, for auto, which has linted it already (lintBeforeAuto).
     """
     findings: list[DoctorFinding] = []
     seq: list[models_module.SequenceEntry] = []
@@ -415,13 +418,14 @@ def doctor_findings(cfg: config_module.Config) -> tuple[list[DoctorFinding], lis
                                           f"runs in {config_module.ps_str(cwd)}, which does not exist",
                                           "create it, or correct the gate's cwd in phasekit.json"))
 
-    lint = plan_module.lint_plan(cfg)
-    findings += [DoctorFinding("error", f.where, f.message, "phasekit lint   shows every finding; fix the plan")
-                 for f in lint if f.level == "error"]
-    lint_warnings = sum(1 for f in lint if f.level == "warning")
-    if lint_warnings:
-        findings.append(DoctorFinding("warning", "the plan", f"{lint_warnings} lint warning(s)",
-                                      "phasekit lint   shows them"))
+    if not skip_lint:
+        lint = plan_module.lint_plan(cfg)
+        findings += [DoctorFinding("error", f.where, f.message, "phasekit lint   shows every finding; fix the plan")
+                     for f in lint if f.level == "error"]
+        lint_warnings = sum(1 for f in lint if f.level == "warning")
+        if lint_warnings:
+            findings.append(DoctorFinding("warning", "the plan", f"{lint_warnings} lint warning(s)",
+                                          "phasekit lint   shows them"))
 
     status = git_module.dirty_lines(cfg, quiet=True)
     if status.code != 0:
@@ -818,6 +822,32 @@ def run_merge(args: argparse.Namespace) -> int:
         return 1
 
 
+def run_auto(args: argparse.Namespace) -> int:
+    """
+    `auto` (Invoke-Auto): the sequence, unattended. The machine is asked to stay awake for the
+    whole of it, gates and merges included. -Detach is PLAN.md 3.15's.
+
+    Any error is pwsh's uncaught throw: its message on stderr, exit 1.
+    """
+    if args.detach:
+        return not_ported(args)
+    # `$script:SessionId = $Session`, as for the single runs.
+    streams_module.STATE.session_id = args.session or None
+    o = run_options(args)
+    opts = auto_module.AutoOptions(config=o.config, model=o.model, effort=o.effort, max_retries=o.max_retries,
+                                   wait_minutes=o.wait_minutes, text=o.text, file=o.file, no_branch=o.no_branch,
+                                   dry_run=o.dry_run, force=o.force, phase=args.phase, targets=args.targets,
+                                   push=args.push)
+    set_machine_awake()
+    try:
+        return auto_module.invoke_auto(opts)
+    except Exception as exc:
+        throw(str(exc))
+        return 1
+    finally:
+        set_machine_awake(off=True)
+
+
 def newest_log(log_dir: str) -> tuple[str, datetime] | None:
     """The `*.log` in the log folder written last, and when: its name and its local time."""
     try:
@@ -1183,13 +1213,38 @@ def run_review(args: argparse.Namespace) -> int:
     return 0 if r.verdict == "PASS" else 1
 
 
+def steps_frame(frame: forecast_module.Frame) -> plan_module.StepsFrame:
+    """What Show-Steps reads of a dashboard frame, for the renderers ported with the plan (3.3)."""
+    rows = [plan_module.StepRow(target=r.target, state=r.state, label=r.label, about=r.about,
+                                note=config_module.ps_str(r.note) if config_module.ps_truthy(r.note) else "")
+            for r in frame.rows]
+    phases = [plan_module.PhaseProgress(phase=p.phase, title=p.title, done=p.done, total=p.total)
+              for p in frame.phases]
+    return plan_module.StepsFrame(name=frame.name, rows=rows, phases=phases, outline=frame.outline)
+
+
+def run_steps(args: argparse.Namespace) -> int:
+    """
+    Invoke-Steps: the whole sequence written out; with a phase or a target, narrowed to that. It
+    reads the same frame the dashboard does, so the two never disagree about what is running.
+    """
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    frame = _frame_or_throw(cfg, args.targets)
+    if frame is None:
+        return 1
+    write_stdout(plan_module.show_steps(steps_frame(frame), args.phase))
+    return 0
+
+
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
                  "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
-                 "merge": run_merge})
+                 "merge": run_merge, "auto": run_auto, "steps": run_steps})
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 

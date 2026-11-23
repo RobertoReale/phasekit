@@ -1,7 +1,17 @@
 """
-The sequence (`phasekit auto`), PLAN.md 3.14. So far only who is running it: Get-RunnerFile and
-Get-RunnerState of lib/PhaseKit.ps1, ported ahead with the dashboard (3.11), whose "runner" line
-is made of them; docs/port-notes.md says so.
+The sequence (`phasekit auto`), PLAN.md 3.14: the Python counterpart of `Invoke-Auto` of
+bin/phasekit.ps1 and of what it needs from lib/PhaseKit.ps1 - the runner mark
+(`Get-RunnerFile`, `Set-RunnerMark`, `Clear-RunnerMark`, `Get-RunnerState`, the last two ported
+ahead with the dashboard in 3.11), the journal (`Open-AutoJournal`, `Close-AutoJournal`,
+`Get-AutoJournalFile`; `Write-AutoProgress` is `gates.write_auto_progress`), and the readings of
+a run that ended badly (`Test-DeadSession`, `Test-TransientFailure`, `Test-UnfinishedWorkStop`,
+`Test-NativeCommand`, `Get-RunFailureStop`, `Get-RunErrorWait`, `Get-OrphanedWork`).
+
+`Invoke-Auto` keeps its state in variables that the functions it calls read by PowerShell's
+dynamic scope - `$Model`, `$Effort`, `$Text`, `$File`, `$Phase` and `$script:ExtraPrompt`, which
+`Invoke-Run` picks up from whoever called it. Here they are the fields of one `_Sequence`, and
+each run is handed them explicitly (`run.RunOptions`). A nested pwsh function that assigns one
+of them assigns its own local copy; the Python methods save and restore the field to match.
 """
 
 from __future__ import annotations
@@ -10,14 +20,30 @@ import contextlib
 import os
 import re
 import socket
-from dataclasses import dataclass
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from phasekit import agent as agent_module
+from phasekit import config as config_module
+from phasekit import gates as gates_module
+from phasekit import git as git_module
+from phasekit import limits as limits_module
+from phasekit import models as models_module
+from phasekit import plan as plan_module
+from phasekit import prompt as prompt_module
+from phasekit import review as review_module
+from phasekit import run as run_module
+from phasekit import streams as streams_module
 from phasekit.config import Config, ps_str, ps_truthy
-from phasekit.lessons import _read_text, ieq
+from phasekit.gates import write_auto_progress, write_host
+from phasekit.lessons import _log_tail, _read_text, ieq
 from phasekit.prompt import _prop
+from phasekit.usage import NOTE_MARKER, net_double
 
 
 def runner_file(config: Config) -> str:
@@ -109,3 +135,1211 @@ def runner_state(config: Config) -> RunnerState | None:
         started = _json_datetime(_prop(m, "started"))
     return RunnerState(pid=pid, target=ps_str(_prop(m, "target")), started=started,
                        machine=ps_str(_prop(m, "machine")), here=here, alive=alive)
+
+
+def _round_trip(at: datetime) -> str:
+    """DateTime.ToString('o') of a local time: seven digits of fraction, then the offset."""
+    local = at.astimezone()
+    offset = local.strftime("%z")
+    return f"{local:%Y-%m-%dT%H:%M:%S}.{local.microsecond:06d}0{offset[:3]}:{offset[3:]}"
+
+
+def set_runner_mark(config: Config, target: str) -> None:
+    """
+    Set-RunnerMark: records this process as the runner, and which target it is on. Called again
+    at every target, so a mark left behind by a killed run names the target it died on. The pid
+    and the moment it started, since pids are handed out again.
+    """
+    from phasekit.lessons import to_json
+
+    pid = os.getpid()
+    _, start = _process_start(pid)
+    mark = {
+        "pid": pid,
+        "pidStart": _round_trip(datetime.fromtimestamp(start if start is not None else time.time())),
+        "started": _round_trip(datetime.now()),
+        "target": target,
+        "machine": socket.gethostname(),
+        "config": config.config_path,
+    }
+    file = runner_file(config)
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    Path(file).write_bytes(to_json(mark).encode("utf-8", errors="replace"))
+
+
+def clear_runner_mark(config: Config) -> None:
+    """
+    Clear-RunnerMark: removes the mark, but only if it is this process's. A second runner that
+    refused to start must not delete the mark of the one it refused to disturb.
+    """
+    state = runner_state(config)
+    if state is not None and state.pid != os.getpid():
+        return
+    with contextlib.suppress(OSError):
+        os.remove(runner_file(config))
+
+
+# ---------------------------------------------------------------------------
+# The journal
+# ---------------------------------------------------------------------------
+
+def auto_journal_file(config: Config) -> str:
+    """Get-AutoJournalFile."""
+    return gates_module.join_path(config.log_dir, "auto-progress.log")
+
+
+def open_auto_journal(config: Config) -> None:
+    """
+    Open-AutoJournal: starts the journal a sequence writes its own progress into, truncated, so
+    it answers what is happening now. On a project's first sequence the log folder is made.
+    """
+    path = auto_journal_file(config)
+    gates_module.AUTO_JOURNAL = path
+    try:
+        os.makedirs(config.log_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(f"{datetime.now():%H:%M:%S}  sequence started{os.linesep}")
+    except OSError:
+        gates_module.AUTO_JOURNAL = None
+
+
+def close_auto_journal() -> None:
+    """Close-AutoJournal: Write-AutoProgress is silent again."""
+    gates_module.AUTO_JOURNAL = None
+
+
+# ---------------------------------------------------------------------------
+# How a run ended
+# ---------------------------------------------------------------------------
+
+_DEAD_SESSION = re.compile(r"No conversation found with session ID", re.IGNORECASE)
+_TRANSIENT = re.compile(r"api error|stalled mid-stream|connection (reset|closed|error)|ECONNRESET|ETIMEDOUT|"
+                        r"socket hang up|502|503|504|overloaded", re.IGNORECASE)
+
+
+def test_dead_session(log_tail: str) -> bool:
+    """Test-DeadSession: the pinned conversation is not on this machine any more."""
+    return _DEAD_SESSION.search(log_tail) is not None
+
+
+def test_transient_failure(log_tail: str) -> bool:
+    """Test-TransientFailure: whether a non-zero exit was the network rather than the work."""
+    return _TRANSIENT.search(log_tail) is not None
+
+
+def test_unfinished_work_stop(report: git_module.PhaseReport) -> bool:
+    """
+    Test-UnfinishedWorkStop: did this phase stop with its work on disk and no commit behind it?
+    Every other problem disqualifies it, since each says something nobody has understood yet.
+    """
+    if report.ok:
+        return False
+    dirty = False
+    for problem in report.problems:
+        if ieq(problem, "the branch has no commits on it"):
+            continue
+        if "uncommitted change(s)" in problem:
+            dirty = True
+            continue
+        return False
+    return dirty
+
+
+def test_native_command() -> bool:
+    """
+    Test-NativeCommand: can this process still start a native command? A runner whose console
+    host is gone cannot, and nothing short of a new process has a console again.
+    """
+    try:
+        done = subprocess.run(["git", "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+@dataclass
+class FailureStop:
+    """What Get-RunFailureStop returns: the stop note's why and next, and whether to keep the mark."""
+
+    why: str
+    next: str
+    keep_mark: bool
+
+
+def run_failure_stop(target: str, message: str, agent_launched: bool, native_works: bool = True) -> FailureStop:
+    """
+    Get-RunFailureStop: what the stop note says when the run of a target throws. Before the agent
+    was launched it is a precondition refusing to start; after, the run failing mid-way; and a
+    runner that can no longer start native commands keeps its mark, so the watchdog restarts it.
+    """
+    if not agent_launched:
+        return FailureStop(f"{target} could not start: {message}",
+                           "Read what it names above - a tree left dirty by the target before this one is the\n"
+                           "  usual cause, and the fix is to finish or discard that work, not to rerun this target.",
+                           False)
+    if not native_works:
+        return FailureStop(f"{target} stopped mid-run: this runner can no longer start native commands ({message})",
+                           "Nothing to do: the watchdog restarts the runner, and a fresh runner has a fresh console.\n"
+                           f"  Nothing of {target} is lost: its branch and its conversation are kept. "
+                           "Without a watchdog:  phasekit resume",
+                           True)
+    return FailureStop(f"{target} stopped mid-run on an error: {message}",
+                       f"Nothing of {target} is lost: its branch and its conversation are kept. Once the cause of the\n"
+                       "  error is gone,  phasekit resume  carries on the same conversation.",
+                       False)
+
+
+# How long the sequence waits before it resumes the conversation of a target whose run threw
+# mid-way, the first time and the second. A third error is the stop (PLAN.md 1.16).
+RUN_ERROR_WAITS: tuple[int, ...] = (30, 120)
+
+
+def run_error_wait(count: int, agent_launched: bool, native_works: bool = True, has_session: bool = True) -> int:
+    """
+    Get-RunErrorWait: the seconds to wait before resuming a run that threw, or 0 for no resume. A
+    refusal to start, a runner without native commands and a target with no conversation left
+    are not resumed; the first two errors mid-run are.
+    """
+    if not agent_launched or not native_works or not has_session:
+        return 0
+    if count < 1 or count > len(RUN_ERROR_WAITS):
+        return 0
+    return RUN_ERROR_WAITS[count - 1]
+
+
+# ---------------------------------------------------------------------------
+# Work a runner left running
+# ---------------------------------------------------------------------------
+
+# What an agent's background command can hang from ($script:OrphanRootNames). An orphan whose
+# root is anything else - an editor, a browser - is somebody's application.
+ORPHAN_ROOT_NAMES = ("bash.exe", "sh.exe", "cmd.exe", "pwsh.exe", "powershell.exe",
+                     "node.exe", "npm.exe", "npx.exe", "python.exe", "py.exe", "git.exe")
+
+
+@dataclass
+class ProcessInfo:
+    """One row of Win32_Process as Get-OrphanedWork reads it."""
+
+    pid: int
+    ppid: int
+    name: str
+    created: datetime | None  # CreationDate, local
+    command_line: str | None
+
+
+def _before(a: datetime | None, b: datetime | None) -> bool:
+    """`$a -le $b` of two dates, where $null is less than any date."""
+    if a is None:
+        return True
+    return b is not None and a <= b
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    # An ntdll of its own: the prototype set here must not change ctypes.windll's.
+    _NTDLL = ctypes.WinDLL("ntdll")
+    _NTDLL.NtQueryInformationProcess.restype = ctypes.c_long
+    _NTDLL.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                 ctypes.POINTER(wintypes.ULONG)]
+    _PROCESS_COMMAND_LINE_INFORMATION = 60
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+
+    def _command_line(pid: int) -> str | None:
+        """Win32_Process.CommandLine: None for a process this user cannot open, as CIM gives."""
+        kernel32 = agent_module._KERNEL32
+        handle = kernel32.OpenProcess(agent_module._PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            size = wintypes.ULONG(0)
+            _NTDLL.NtQueryInformationProcess(handle, _PROCESS_COMMAND_LINE_INFORMATION, None, 0, ctypes.byref(size))
+            if not size.value:
+                return None
+            buffer = ctypes.create_string_buffer(size.value)
+            if _NTDLL.NtQueryInformationProcess(handle, _PROCESS_COMMAND_LINE_INFORMATION, buffer, size,
+                                                ctypes.byref(size)) != 0:
+                return None
+            text = _UnicodeString.from_buffer(buffer)
+            return ctypes.wstring_at(text.Buffer, text.Length // 2) if text.Buffer else ""
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def _process_table() -> list[ProcessInfo]:
+        """`Get-CimInstance Win32_Process`: the id, parent, name, creation and command line of each."""
+        table: list[ProcessInfo] = []
+        for row in agent_module._processes():
+            start = agent_module._start_of(row)
+            table.append(ProcessInfo(row.pid, row.ppid, row.name,
+                                     datetime.fromtimestamp(start) if start is not None else None,
+                                     _command_line(row.pid)))
+        return table
+
+else:
+    def _process_table() -> list[ProcessInfo]:
+        return []
+
+
+def orphaned_work(since: datetime, dirs: list[str], processes: list[ProcessInfo] | None = None) -> list[ProcessInfo]:
+    """
+    Get-OrphanedWork: process trees a runner started and no longer holds. A root counts when its
+    parent is gone (or its pid was reused by a younger process), it started at or after `since`,
+    it is a shell or a command-line tool, and something in its tree names one of `dirs` on its
+    command line. Windows only; `processes` takes the table directly, for tests.
+    """
+    if not processes:
+        if sys.platform != "win32":
+            return []
+        processes = _process_table()
+
+    by_id: dict[int, ProcessInfo] = {}
+    children: dict[int, list[ProcessInfo]] = {}
+    for p in processes:
+        by_id[p.pid] = p
+        children.setdefault(p.ppid, []).append(p)
+
+    found: list[ProcessInfo] = []
+    for p in processes:
+        if p.created is None or p.created < since:
+            continue
+        if p.name.lower() not in ORPHAN_ROOT_NAMES:
+            continue
+        parent = by_id.get(p.ppid)
+        # A parent younger than its child is a reused pid - someone else entirely.
+        if parent is not None and _before(parent.created, p.created):
+            continue
+
+        names_project = False
+        pending = [p]
+        while pending and not names_project:
+            n = pending.pop()
+            for d in dirs:
+                if d and n.command_line and d.lower() in n.command_line.lower():
+                    names_project = True
+            for c in children.get(n.pid, []):
+                if c.created is not None and n.created is not None and c.created >= n.created:
+                    pending.append(c)
+        if names_project:
+            found.append(p)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The sequence
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AutoOptions(run_module.RunOptions):
+    """The parameters of bin/phasekit.ps1 that `auto` reads, on top of the run paths' ones."""
+
+    phase: str | None = None  # the positional target, $Phase before the loop sets it
+    targets: str | None = None
+    push: bool = False
+
+
+@dataclass
+class Detail:
+    """One part of a stop note's body: a gate that failed, what the agent said, a log."""
+
+    name: str
+    code: int | None
+    tail: str
+
+
+@dataclass
+class FallbackResult:
+    """What Invoke-RunWithFallback returns: the exit code and, if it handed over, the model now."""
+
+    exit: int
+    handed_over: bool
+    model: Any
+    effort: Any
+
+
+@dataclass
+class _Rejection:
+    kind: str
+    detail: str
+    why: str
+    stop_detail: list[Detail]
+    next: str
+
+
+def _spec(value: Any) -> str | None:
+    """A model or effort as Initialize-Run applies it: only when it is truthy."""
+    return ps_str(value) if ps_truthy(value) else None
+
+
+def _arbiter_detail(arbiter: review_module.ArbiterResult | None) -> list[Detail]:
+    """Get-ArbiterDetail: what an escalating arbiter said, for the stop note."""
+    if arbiter is not None and ieq(arbiter.decision, "ESCALATE") and arbiter.text:
+        return [Detail("the arbiter, for the owner", None, arbiter.text)]
+    return []
+
+
+@dataclass
+class _Sequence:
+    """
+    One `phasekit auto`: Invoke-Auto's variables, and its nested functions as methods. `model`,
+    `effort`, `text`, `file` and `phase` are `$Model`, `$Effort`, `$Text`, `$File` and `$Phase`,
+    which Invoke-Run reads from its caller; `extra_prompt` is `$script:ExtraPrompt`.
+    """
+
+    cfg: Config
+    opts: AutoOptions
+    phase: str | None = None
+    model: Any = None
+    effort: Any = None
+    text: str | None = None
+    file: str | None = None
+    extra_prompt: str = ""
+    attempted: set[str] = field(default_factory=set)
+    answered: set[str] = field(default_factory=set)
+    arbitrated: set[str] = field(default_factory=set)
+    run_errors: dict[str, int] = field(default_factory=dict)
+    run_gave_up: BaseException | None = None  # $script:RunGaveUp
+    run_error_journaled: BaseException | None = None  # $script:RunErrorJournaled
+
+    @property
+    def stop_file(self) -> str:
+        return gates_module.join_path(self.cfg.log_dir, "auto-stopped.txt")
+
+    @property
+    def done_file(self) -> str:
+        return gates_module.join_path(self.cfg.log_dir, "auto-finished.txt")
+
+    # --- one run, as Invoke-Run sees it from here ------------------------------------------
+
+    def _options(self) -> run_module.RunOptions:
+        o = self.opts
+        return run_module.RunOptions(config=self.cfg.config_path, model=_spec(self.model), effort=_spec(self.effort),
+                                     max_retries=o.max_retries, wait_minutes=o.wait_minutes, text=self.text,
+                                     file=self.file, no_branch=o.no_branch, dry_run=o.dry_run, force=o.force)
+
+    def _invoke_run(self, mode: str) -> int:
+        return run_module.invoke_run(mode, self.phase, self._options(), self.extra_prompt)
+
+    def _newest_log(self, target: str) -> str | None:
+        """The target's newest log: `Get-ChildItem -Filter "phase-<target>-*.log"`, by LastWriteTime."""
+        pattern = f"phase-{git_module.safe_name(target)}-*.log".lower()
+        try:
+            names = os.listdir(self.cfg.log_dir)
+        except OSError:
+            return None
+        found = [os.path.join(self.cfg.log_dir, n) for n in names if _wildcard(n.lower(), pattern)]
+        found = [f for f in found if os.path.exists(f)]
+        if not found:
+            return None
+        return max(found, key=os.path.getmtime)
+
+    def _last_words(self, target: str, max_chars: int = 4000) -> str:
+        last = self._newest_log(target)
+        if not last:
+            return ""
+        return prompt_module.agent_last_words(_log_tail(Path(last), 400), max_chars=max_chars)
+
+    # --- Stop-Auto ---------------------------------------------------------------------------
+
+    def stop(self, target: str, why: str, next_: str, detail: list[Detail] | None = None,
+             keep_runner_mark: bool = False) -> None:
+        """
+        Stop-Auto: the stop note, with the last lines of whatever failed in the file itself. With
+        `keep_runner_mark` the stop is one the watchdog is meant to undo: the mark stays and no
+        notice goes out.
+        """
+        body = ""
+        for d in detail or []:
+            if not d:
+                continue
+            code = f" (exit {d.code})" if d.code is not None else ""
+            body += f"\n--- {d.name}{code} ---\n{d.tail}\n"
+        # A here-string of bin/phasekit.ps1: its lines end as that file's do.
+        text = os.linesep.join([f"Unattended sequence stopped at {target}", f"{datetime.now():%Y-%m-%d %H:%M}", "",
+                                f"Why: {why}", body, f"What to do: {next_}"])
+        Path(self.stop_file).write_bytes((text + os.linesep).encode("utf-8", errors="replace"))
+        write_auto_progress(f"STOPPED at {target} - {why}")
+        close_auto_journal()
+        if not keep_runner_mark:
+            clear_runner_mark(self.cfg)
+        write_host("")
+        write_host(f"STOPPED at {target}")
+        write_host(f"  {why}")
+        write_host(f"  {next_}")
+        write_host(f"  Written to: {self.stop_file}")
+        if ps_truthy(self.cfg.notify) and not keep_runner_mark:
+            limits_module.send_notice(f"phasekit stopped at {target}", f"{why}\n\n{next_}", kind="attention")
+
+    # --- errors mid-run ----------------------------------------------------------------------
+
+    def _journal_error(self, exc: BaseException, summary: str) -> None:
+        """Write-RunErrorJournal: the whole error in the journal, under what happened. Once per error."""
+        write_auto_progress(f"{self.phase} : {summary}")
+        for line in agent_module.format_run_error(exc):
+            write_auto_progress(f"    {line}")
+        self.run_error_journaled = exc
+
+    def run_resuming(self, run_mode: str) -> int:
+        """
+        Invoke-RunResuming: one run of a step that survives an error mid-run. The error goes into
+        the journal and, after a wait, the same conversation is resumed; a third error, a refusal
+        to start or a runner without native commands is raised on.
+        """
+        how = run_mode
+        while True:
+            # Per attempt: a fix round that cannot start is a refusal, whatever ran before it.
+            agent_module.AGENT.launched = False
+            try:
+                return self._invoke_run(how)
+            except Exception as exc:
+                launched = agent_module.AGENT.launched
+                native = test_native_command() if launched else True
+                mid_run = launched and native
+                count = 0
+                pinned: str | None = None
+                phase = ps_str(self.phase)
+                if mid_run:
+                    count = 1 + self.run_errors.get(phase.lower(), 0)
+                    self.run_errors[phase.lower()] = count
+                    pinned = prompt_module.pinned_session(self.cfg, phase)
+                wait = run_error_wait(count, launched, native, bool(pinned))
+                msg = str(exc)
+                of = f"{count} of {len(RUN_ERROR_WAITS) + 1}"
+                label = f"{net_double(wait / 60)} min" if wait >= 60 else f"{wait} s"
+                at = f"{datetime.now() + timedelta(seconds=wait):%H:%M:%S}"
+                if not launched:
+                    summary = f"could not start: {msg}"
+                elif not native:
+                    summary = f"stopped mid-run: this runner can no longer start native commands ({msg})"
+                elif wait > 0:
+                    summary = (f"stopped mid-run on an error ({of}): {msg} - the agent is stopped; resuming the "
+                               f"same conversation in {label}, at ~{at}")
+                elif not pinned:
+                    summary = f"stopped mid-run on an error ({of}): {msg} - no conversation is left to resume"
+                else:
+                    summary = f"stopped mid-run on an error ({of}): {msg} - not resumed again"
+                self._journal_error(exc, summary)
+                # Raised outside the agent's stream, it is not in the log yet.
+                log = streams_module.STATE.log_path
+                if launched and log and exc is not agent_module.AGENT.error_logged:
+                    agent_module.write_run_error_log(log, exc)
+                    agent_module.AGENT.error_logged = exc
+                if wait <= 0:
+                    if mid_run:
+                        self.run_gave_up = exc
+                    raise
+                write_host("")
+                write_host(f"  {phase} stopped mid-run on an error ({msg}) - resuming the same conversation in "
+                           f"{label} (error {of}).")
+                if log:
+                    with contextlib.suppress(Exception):
+                        streams_module.add_log_line(log, f"{NOTE_MARKER} Resuming the same conversation in {label}, "
+                                                         f"at ~{at} (error {of}).")
+                time.sleep(wait)
+                streams_module.STATE.session_id = pinned
+                how = "continue"
+
+    def stop_on_run_error(self, exc: BaseException) -> None:
+        """Stop-OnRunError: the stop for an error a step's run raised, with the whole error in it."""
+        launched = agent_module.AGENT.launched
+        native = test_native_command() if launched else True
+        msg = str(exc)
+        if exc is not self.run_error_journaled:
+            self._journal_error(exc, f"the run threw: {msg}")
+        stop = run_failure_stop(ps_str(self.phase), msg, launched, native)
+        detail = [Detail("the error, in full", None, "\n".join(agent_module.format_run_error(exc)))] if launched else []
+        self.stop(ps_str(self.phase), stop.why, stop.next, detail, keep_runner_mark=stop.keep_mark)
+
+    # --- limitFallback -----------------------------------------------------------------------
+
+    def run_with_fallback(self, run_mode: str, note: str = "") -> FallbackResult:
+        """
+        Invoke-RunWithFallback: one step of a target with limitFallback behind it. When every
+        Claude account is spent, the step goes on, on the next model in the list, in a fresh
+        session over the branch, told what it was in the middle of (`note`). When the list runs
+        out, the last session waits for its reset; a model whose login is gone is skipped.
+
+        `$Model` and `$Effort` are this function's own in pwsh once it assigns them: the caller's
+        are put back on the way out, and the result says which model the step ended on.
+        """
+        cfg = self.cfg
+        state = limits_module.LIMITS
+        state.allow_limit_fallback = True
+        state.limit_fallback_pending = False
+        state.limit_fallback_list = None
+        handed_over = False
+        saved = (self.model, self.effort)
+        home_model, home_effort = self.model, self.effort
+        phase = ps_str(self.phase)
+        gone = limits_module.test_agent_login_gone
+        label = models_module.format_model_label
+        try:
+            code = self.run_resuming(run_mode)
+            # The conversation that met the limit, to come back to.
+            home_session = streams_module.STATE.session_id
+            # The list comes from the run that decided to fall back.
+            fb_list = state.limit_fallback_list if state.limit_fallback_list is not None else cfg.limit_fallback
+            fallbacks = [models_module.model_spec(x) for x in (fb_list or []) if ps_truthy(x)]
+            fb = 0
+            while state.limit_fallback_pending:
+                state.limit_fallback_pending = False
+                current = self.model if ps_truthy(self.model) else cfg.model
+                source = label(current, self.effort)
+                while fb < len(fallbacks) and gone(ps_str(fallbacks[fb].model)):
+                    write_auto_progress(f"{phase} : skipping {label(fallbacks[fb].model, fallbacks[fb].effort)} "
+                                        "in limitFallback - its login is gone")
+                    fb += 1
+                if fb >= len(fallbacks):
+                    home_spec = home_model if ps_truthy(home_model) else cfg.model
+                    if gone(ps_str(current)):
+                        if gone(ps_str(home_spec)):
+                            # Every model this step could use has lost its login: a person's to fix.
+                            write_auto_progress(f"{phase} : no model left with a login - {source} cannot carry on")
+                            state.last_stop_reason = "auth"
+                            break
+                        # Back to where the step started, in its own conversation.
+                        self.model, self.effort = home_model, home_effort
+                        handed_over = False
+                        back = label(home_spec, home_effort if ps_truthy(home_effort) else cfg.effort)
+                        write_auto_progress(f"{phase} : no model left in limitFallback - back to {back}, "
+                                            "waiting for its reset")
+                        state.allow_limit_fallback = False
+                        session_file = prompt_module.session_file(cfg, phase)
+                        if home_session and not (re.match(r"(?i)^agy:", home_session)
+                                                 and not ieq(models_module.agent_backend(ps_str(home_spec)), "agy")):
+                            streams_module.STATE.session_id = home_session
+                            with contextlib.suppress(Exception):
+                                Path(session_file).write_bytes((home_session + os.linesep).encode("utf-8"))
+                            code = self.run_resuming("continue")
+                        else:
+                            self.extra_prompt = (f"The session on {source} stopped because that CLI's login is gone, "
+                                                 "in the middle of the task. You continue it; nothing of its work "
+                                                 "is lost." + (f"\n\nIt had just been told this, and was acting "
+                                                               f"on it:\n{note}" if note else ""))
+                            try:
+                                code = self.run_resuming("finish")
+                            finally:
+                                self.extra_prompt = ""
+                        break
+                    write_auto_progress(f"{phase} : limitFallback exhausted - waiting for the reset on {source}")
+                    state.allow_limit_fallback = False
+                    code = self.run_resuming("continue")
+                    # The last fallback's login can go while it waits for its reset: then the step
+                    # goes back to where it started, as above.
+                    if code != 0 and state.last_stop_reason == "auth" and gone(ps_str(current)):
+                        state.limit_fallback_pending = True
+                        continue
+                    break
+                nxt = fallbacks[fb]
+                fb += 1
+                self.model, self.effort = nxt.model, nxt.effort
+                handed_over = True
+                login_gone = gone(ps_str(current))
+                what = "login gone" if login_gone else "usage limit"
+                write_auto_progress(f"{phase} : {what} on {source} - handing over to {label(nxt.model, nxt.effort)}")
+                because = "that CLI's login is gone" if login_gone else "its usage allowance ran out"
+                self.extra_prompt = (f"The session on {source} stopped because {because}, in the middle of the task. "
+                                     "You continue it on another model; nothing of its work is lost."
+                                     + (f"\n\nIt had just been told this, and was acting on it:\n{note}"
+                                        if note else ""))
+                try:
+                    code = self.run_resuming("finish")
+                finally:
+                    self.extra_prompt = ""
+            result = FallbackResult(code, handed_over, self.model, self.effort)
+        finally:
+            state.allow_limit_fallback = False
+            self.model, self.effort = saved
+        return result
+
+    # --- the arbiter -------------------------------------------------------------------------
+
+    def arbiter_step(self, stop_target: str, problems: str) -> review_module.ArbiterResult | None:
+        """
+        Invoke-ArbiterStep: a target that stopped with a question, put to the arbiter when it is
+        on - once per target. On ANSWER the answer is recorded and sent in the target's own
+        conversation (or to a fresh session over the branch, if that is gone). None when the
+        arbiter is off or already had its turn.
+        """
+        cfg = self.cfg
+        if not ps_truthy(cfg.arbiter) or stop_target.lower() in self.arbitrated:
+            return None
+        self.arbitrated.add(stop_target.lower())
+        question = self._last_words(stop_target, max_chars=12000)
+        write_auto_progress(f"{stop_target} : stopped with a question - the arbiter reads it")
+        try:
+            a = review_module.arbiter(cfg, stop_target, problems, question)
+        except Exception as exc:
+            a = review_module.ArbiterResult(decision="NONE", text=str(exc), log="")
+        if not ieq(a.decision, "ANSWER"):
+            what = "leaves it to the owner" if ieq(a.decision, "ESCALATE") else "gave no decision"
+            write_auto_progress(f"{stop_target} : the arbiter {what}")
+            return a
+        decisions_file = review_module.add_arbiter_decision(
+            cfg.log_dir, stop_target, question, a.text,
+            model=models_module.format_model_label(cfg.arbiter_model, cfg.arbiter_effort))
+        write_auto_progress(f"{stop_target} : the arbiter answered (decisions.md) - the agent carries on")
+        message = ("Answer to your question, from the arbiter: phasekit's independent reviewer, which answers "
+                   f"technical questions in the owner's place and records each answer in {decisions_file} "
+                   "for the owner to read.\n\n" + a.text)
+        has_session = bool(prompt_module.pinned_session(cfg, stop_target))
+        # `$Text = ''; $File = ''`: this function's own, so the caller's are put back after.
+        saved = (self.text, self.file)
+        self.text, self.file = "", ""
+        try:
+            if has_session:
+                self.text = message
+                self.run_with_fallback("reply", message)
+            else:
+                self.extra_prompt = message
+                self.run_with_fallback("finish", message)
+        except Exception as exc:
+            write_host(f"  the arbiter's answer did not get through ({exc}).")
+        finally:
+            self.extra_prompt = ""
+            self.text, self.file = saved
+        return a
+
+    # --- Invoke-Auto -------------------------------------------------------------------------
+
+    def _done(self, target: str, item: models_module.SequenceEntry) -> bool:
+        return git_module.target_done(self.cfg, target, allow_no_commits=item.allow_no_commits)
+
+    def _ready(self, target: str, item: models_module.SequenceEntry) -> git_module.PhaseReport:
+        return git_module.phase_ready(self.cfg, target, allow_no_commits=item.allow_no_commits)
+
+    def _stop_gave_up(self) -> int:
+        assert self.run_gave_up is not None
+        self.stop_on_run_error(self.run_gave_up)
+        return 1
+
+    def walk(self) -> int:
+        """Invoke-Auto from the pause check on. The exit code of `phasekit auto`."""
+        from phasekit.cli import doctor_findings, pause_state  # the CLI imports this module
+
+        cfg, opts = self.cfg, self.opts
+
+        # A pause holds against every automatic start, and is lifted by `phasekit resume`. Exit 0:
+        # a start that correctly declined is not a failure for a scheduler to report.
+        paused = pause_state(cfg)
+        if paused is not None and not opts.force:
+            where = f" at {paused.target}" if paused.target else ""
+            write_host("")
+            write_host(f"  This sequence is paused{where}. Nothing starts it until:  phasekit resume")
+            return 0
+        if paused is not None:
+            with contextlib.suppress(OSError):
+                os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
+
+        sequence = models_module.auto_sequence(cfg, opts.targets)
+        # Both markers are how a follower knows the sequence ended, and why.
+        for marker in (self.stop_file, self.done_file):
+            with contextlib.suppress(OSError):
+                os.remove(marker)
+        open_auto_journal(cfg)
+
+        # Two runners on one repository is not a race worth having.
+        runner = runner_state(cfg)
+        if runner is not None and runner.alive and runner.pid != os.getpid() and not opts.force:
+            if runner.started is None:
+                raise run_module.RunError("You cannot call a method on a null-valued expression.")
+            write_host("")
+            write_host(f"  A sequence is already running here - process {runner.pid}, started "
+                       f"{runner.started:%d/%m %H:%M}, on {runner.target}.")
+            write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
+            write_host("  -Force starts anyway, which is almost never what you want.")
+            return 1
+        if runner is not None and not runner.alive and runner.here:
+            # The one failure an unattended run cannot report: the process that would have
+            # reported it is the one that died.
+            write_host("")
+            write_host(f"  The previous runner (process {runner.pid}) was killed while on {runner.target} - "
+                       "it never stopped, it died.")
+        set_runner_mark(cfg, "(starting)")
+
+        write_host("")
+        write_host(f"  Unattended sequence — {len(sequence)} target(s)")
+        # One reading for the whole listing.
+        listing = git_module.repo_snapshot(cfg)
+        to_run = 0
+        for s in sequence:
+            m = s.model if ps_truthy(s.model) else cfg.model
+            e = s.effort if ps_truthy(s.effort) else cfg.effort
+            done = git_module.target_done(cfg, s.target, listing, allow_no_commits=s.allow_no_commits)
+            if not done:
+                to_run += 1
+            mark = "done" if done else "    "
+            note = f"   ({ps_str(s.note)})" if ps_truthy(s.note) else ""
+            write_host(f"    [{mark}] {s.target:<6} {ps_str(m)}/{ps_str(e)}{note}")
+        write_host("")
+        if opts.push:
+            write_host("  Pushing after each merge.")
+        write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
+
+        # A plan with a structural error fails somewhere in the middle of an unattended night.
+        # Found here, it costs nothing. Warnings are printed and stop nothing.
+        if ps_truthy(cfg.lint_before_auto) and not opts.dry_run:
+            lint = plan_module.lint_plan(cfg)
+            lint_errors = [f for f in lint if ieq(f.level, "error")]
+            if lint:
+                write_host("")
+                for f in lint:
+                    write_host(plan_module.format_finding(f.level.upper(), f.where, f.message))
+            if lint_errors:
+                self.stop("(the plan)", f"the plan has {len(lint_errors)} error(s), found before any target ran",
+                          'phasekit lint   to see them; fix the plan, then rerun phasekit auto ("lintBeforeAuto": '
+                          "false skips this check)",
+                          [Detail("phasekit lint", None, "\n".join(f"{f.where}: {f.message}" for f in lint_errors))])
+                return 1
+
+        # The same for what the plan cannot say (Get-DoctorFindings -SkipLint). A sequence with
+        # nothing left to run starts no agent, so it needs none of this.
+        if ps_truthy(cfg.preflight) and not opts.dry_run and to_run:
+            found, _, _ = doctor_findings(cfg, skip_lint=True)
+            doctor = [f for f in found if f.level.lower() in ("error", "warning")]
+            doctor_errors = [f for f in doctor if ieq(f.level, "error")]
+            if doctor:
+                write_host("")
+                for d in doctor:
+                    write_host(plan_module.format_finding("OK" if ieq(d.level, "info") else d.level.upper(),
+                                                          d.where, d.message))
+                    if d.fix:
+                        write_host(plan_module.format_finding("", "", f"fix: {d.fix}"))
+            if doctor_errors:
+                self.stop("(pre-flight)", f"phasekit doctor found {len(doctor_errors)} error(s), before any target ran",
+                          'phasekit doctor   to see them; fix them, then rerun phasekit auto ("preflight": false '
+                          "skips this check)",
+                          [Detail("phasekit doctor", None,
+                                  "\n".join(f"{d.where}: {d.message}   fix: {d.fix}" for d in doctor_errors))])
+                return 1
+
+        # -Model and -Effort on the command line are this run's defaults; a sequence entry
+        # overrides them for its own target.
+        cli_model = opts.model
+        cli_effort = opts.effort
+
+        while True:
+            # Re-read on every iteration, so a target appended to autoSequence while the run is
+            # going is picked up. -Targets is the exception: an explicit list is the caller's.
+            if not ps_truthy(opts.targets):
+                try:
+                    fresh = models_module.auto_sequence(config_module.load_config(cfg.config_path))
+                    known = {s.target.lower() for s in sequence}
+                    added = [s for s in fresh if s.target.lower() not in known]
+                    if added:
+                        write_host("")
+                        write_host(f"  autoSequence grew while this run was walking it: "
+                                   f"{', '.join(s.target for s in added)}")
+                    sequence = fresh
+                except Exception as exc:
+                    # A half-written config is a normal thing to catch mid-save.
+                    write_host(f"  autoSequence could not be re-read ({exc}) - continuing with the "
+                               "sequence this run started with.")
+            item = next((s for s in sequence if s.target.lower() not in self.attempted), None)
+            if item is None:
+                break
+            self.attempted.add(item.target.lower())
+            target = item.target
+            # The entry's own model, else its tier, else the defaults.
+            pick = models_module.resolve_target_model(cfg, item, cli_model or "", cli_effort or "")
+            self.model = pick.model
+            self.effort = pick.effort
+
+            if self._done(target, item):
+                write_host(f"  {target} already done — skipping.")
+                write_auto_progress(f"{target} already done - skipping")
+                continue
+
+            if ps_truthy(item.note):
+                write_host("")
+                write_host(f"  Note on {target} : {ps_str(item.note)}")
+
+            write_host("")
+            write_host("=" * 72)
+            write_host(f"  {target}")
+            write_host("=" * 72)
+
+            self.phase = target
+            set_runner_mark(cfg, target)
+            write_auto_progress(f"{target} starting")
+
+            # -DryRun prints each target's prompt and stops there.
+            if opts.dry_run:
+                self._invoke_run("run")
+                continue
+
+            # Is there work, and is there a conversation? Work on the branch - commits, or
+            # uncommitted work on disk - decides against starting over; the conversation decides
+            # only how to carry on.
+            session_file = prompt_module.session_file(cfg, target)
+            branch_name = f"{ps_str(cfg.branch_prefix)}{target}"
+            branch_exists = bool(git_module.git(cfg.code_dir, "rev-parse", "--verify", "--quiet", branch_name).lines)
+            own_commits = 0
+            if branch_exists:
+                counted = git_module.git(cfg.code_dir, "rev-list", "--count",
+                                         f"{git_module.main_branch(cfg)}..{branch_name}").lines
+                own_commits = int(counted[0]) if counted else 0
+            tree_dirty = bool(git_module.git(cfg.code_dir, "status", "--porcelain").lines)
+            has_work = branch_exists and (own_commits > 0 or tree_dirty)
+            has_session = os.path.exists(session_file)
+            mode = "continue" if has_work and has_session else "finish" if has_work else "run"
+
+            if has_work:
+                evidence = f"{own_commits} commit(s) on the branch" if own_commits > 0 else "uncommitted work on disk"
+                if has_session:
+                    write_host(f"  {target} was already started ({evidence}) - resuming that session, not "
+                               "restarting the phase.")
+                else:
+                    write_host(f"  {target} was already started ({evidence}) and its conversation is gone - a "
+                               "fresh session finishes it.")
+                    # One shot at finishing it.
+                    self.answered.add(target.lower())
+            elif has_session:
+                # Drop the pin: there is no session worth keeping behind a branch with nothing on it.
+                write_host(f"  {target} left a session behind but committed nothing - starting it fresh.")
+                with contextlib.suppress(OSError):
+                    os.remove(session_file)
+
+            verb = {"continue": "resuming", "finish": "finishing what was left on the branch with",
+                    "run": "running"}[mode]
+            on = models_module.format_model_label(self.model if ps_truthy(self.model) else cfg.model,
+                                                  self.effort if ps_truthy(self.effort) else cfg.effort)
+            write_auto_progress(f"{target} : {verb} the agent on {on} ({pick.source})")
+            # A precondition that raises stops on purpose, said once; an error after the agent
+            # was launched is resumed twice (run_resuming), and only the third reaches here.
+            agent_module.AGENT.launched = False
+            try:
+                res = self.run_with_fallback(mode)
+                exit_code = res.exit
+                if res.handed_over:
+                    # From here the target belongs to this model.
+                    self.model, self.effort = res.model, res.effort
+                    pick = models_module.TargetModel(self.model, self.effort, pick.tier, "limitFallback")
+            except Exception as exc:
+                self.stop_on_run_error(exc)
+                return 1
+            finally:
+                limits_module.LIMITS.allow_limit_fallback = False
+            write_auto_progress(f"{target} : the agent ended with exit {exit_code}")
+
+            # An expired login is a person's to fix.
+            stop_reason = limits_module.LIMITS.last_stop_reason
+            if exit_code != 0 and stop_reason == "auth" and ieq(agent_module.AGENT.backend, "agy"):
+                self.stop(target, "the Antigravity (agy) login is gone, and no other model could carry on",
+                          "Log in again: run  agy  in a terminal, then log in; then  phasekit resume.\n"
+                          f"  Nothing of {target} is lost: its branch and its conversation are kept.")
+                return 1
+            if exit_code != 0 and stop_reason == "auth":
+                from phasekit.accounts import active_account
+
+                who = active_account()
+                self.stop(target, f"the Claude login of account {who.name} has expired",
+                          f"Log in again:  $env:CLAUDE_CONFIG_DIR = '{who.dir}'; claude   then /login\n"
+                          "  (or switch to an account that works:  phasekit account <name>), then  phasekit resume.\n"
+                          f"  Nothing of {target} is lost: its branch and its conversation are kept.")
+                return 1
+
+            # Usage limits are handled inside the run. What reaches here is a question, a crash,
+            # or a dropped connection; only the last is worth retrying.
+            tries = 0
+            while exit_code != 0 and tries < 5:
+                log_now = self._newest_log(target)
+                tail = _log_tail(Path(log_now), 40) if log_now else ""
+
+                if test_dead_session(tail):
+                    # Retrying a conversation this machine no longer holds cannot work: drop the pin
+                    # and judge what the branch holds.
+                    write_host("")
+                    write_host(f"  {target}'s pinned session no longer exists - retrying cannot bring it back.")
+                    write_host("  Dropping the pin and judging the branch on what is committed to it.")
+                    write_auto_progress(f"{target} : pinned session gone - judging the branch instead")
+                    with contextlib.suppress(OSError):
+                        os.remove(prompt_module.session_file(cfg, target))
+                    break
+
+                if not test_transient_failure(tail):
+                    if tries == 0:
+                        # An interruption with no diagnosis at all gets exactly one resume.
+                        write_host("")
+                        write_host(f"  {target} ended non-zero with no network error in the log — one resume, "
+                                   "then I stop.")
+                    else:
+                        break
+                else:
+                    write_host("")
+                    write_host(f"  {target} hit a network error — resuming in 2 min (attempt {tries + 1} of 5).")
+                    note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%H:%M} "
+                            f"(attempt {tries + 1} of 5).")
+                    write_auto_progress(f"{target} : {note}")
+                    if log_now:
+                        with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
+                            handle.write(f"{NOTE_MARKER} A {note}{os.linesep}")
+                    time.sleep(120)
+
+                tries += 1
+                if not prompt_module.pinned_session(cfg, target):
+                    write_host("  ...and there is no conversation left to resume, so this is where it stops.")
+                    break
+                try:
+                    exit_code = self.run_resuming("continue")
+                except Exception as exc:
+                    self.stop_on_run_error(exc)
+                    return 1
+
+            # A run can end non-zero after its work already landed. Ask the outcome, not the
+            # exit code.
+            if self._done(target, item):
+                write_host(f"  {target} landed and merged despite exit {exit_code} - moving on.")
+                write_auto_progress(f"{target} : already landed and merged - moving on")
+                continue
+
+            report = self._ready(target, item)
+            write_auto_progress(f"{target} : verify "
+                                + ("passed" if report.ok else "failed - " + "; ".join(report.problems)))
+
+            # A task that ended without committing has a mechanical answer: give it, once per
+            # target. With the conversation there, a reply; without, a fresh session.
+            if not report.ok and test_unfinished_work_stop(report) and target.lower() not in self.answered:
+                self.answered.add(target.lower())
+                has_session = bool(prompt_module.pinned_session(cfg, target))
+                how = "reply" if has_session else "finish"
+                write_host("")
+                if has_session:
+                    write_host(f"  {target} ended without committing - answering it once, in the same conversation.")
+                else:
+                    write_host(f"  {target} ended without committing and its conversation is gone - a fresh "
+                               "session finishes it.")
+                write_auto_progress(f"{target} : ended without committing - {how}")
+                # An exception here falls through to the stop it was trying to avoid.
+                try:
+                    note = ""
+                    if has_session:
+                        self.text = prompt_module.unfinished_work_answer(target)
+                        self.file = ""
+                        note = self.text
+                    self.run_with_fallback(how, note)
+                except Exception as exc:
+                    if self.run_gave_up is not None:
+                        return self._stop_gave_up()
+                    write_host(f"  that did not get through ({exc}).")
+                finally:
+                    self.text = ""
+
+                if self._done(target, item):
+                    write_host(f"  {target} landed after the answer - moving on.")
+                    write_auto_progress(f"{target} : landed after the answer - moving on")
+                    continue
+                report = self._ready(target, item)
+
+            arb: review_module.ArbiterResult | None = None
+            if not report.ok:
+                arb = self.arbiter_step(target, "; ".join(report.problems))
+                if self.run_gave_up is not None:
+                    return self._stop_gave_up()
+                if arb is not None and ieq(arb.decision, "ANSWER"):
+                    if self._done(target, item):
+                        write_auto_progress(f"{target} : landed after the arbiter's answer - moving on")
+                        continue
+                    report = self._ready(target, item)
+
+            if not report.ok:
+                # The problems say what the repository shows; the agent's last message says why.
+                words = self._last_words(target)
+                said = [Detail("what the agent said last", None, words)] if words else []
+                self.stop(target, "; ".join(report.problems),
+                          "Read the log, then answer in the same conversation:\n"
+                          f'    phasekit reply {target} -Text "your answer"\n'
+                          f"  ...or -File <path> for a long one, or  phasekit continue {target}  to just carry on.",
+                          said + _arbiter_detail(arb))
+                return 1
+
+            # Review (when on), then the gates and the merge. A rejection by either is told to the
+            # target in its own conversation for as many rounds as fixRounds allows.
+            review_wanted = review_module.review_wanted(cfg, item)
+            rounds = review_module.fix_rounds(cfg)
+            round_no = 0
+            previous: review_module.PreviousReview | None = None
+            landed = False
+            while True:
+                rejection: _Rejection | None = None
+                if review_wanted:
+                    write_auto_progress(f"{target} : independent review")
+                    try:
+                        rv = review_module.review(cfg, target, previous)
+                    except Exception as exc:
+                        rv = review_module.ReviewResult(verdict="INCONCLUSIVE", findings=str(exc), log="")
+                    write_auto_progress(f"{target} : review {rv.verdict}")
+                    if ieq(rv.verdict, "TAMPERED"):
+                        self.stop(target, "the repository changed while the read-only reviewer ran",
+                                  f'git -C "{cfg.code_dir}" status  and  git log  on the branch, then rerun '
+                                  "phasekit auto",
+                                  [Detail("review log", None, rv.log)])
+                        return 1
+                    if ieq(rv.verdict, "FAIL"):
+                        rejection = _Rejection(
+                            kind="review", detail=rv.findings, why=f"the independent review rejected {target}",
+                            stop_detail=[Detail("review findings", None, rv.findings)],
+                            next=f"Read the findings and the review log ({rv.log}), then answer:  "
+                                 f"phasekit reply {target} -File <answer>")
+                    elif ieq(rv.verdict, "INCONCLUSIVE"):
+                        # The reviewer is an extra layer, not the gate.
+                        write_host(f"  The review gave no verdict ({rv.findings}) - the gates decide alone.")
+                        write_auto_progress(f"{target} : review inconclusive - the gates decide alone")
+
+                if rejection is None:
+                    write_auto_progress(f"{target} : merging - the gates run first")
+                    merged = run_module.invoke_merge(target, self._options(), quiet=True,
+                                                     allow_no_commits=item.allow_no_commits)
+                    if merged == 0:
+                        break
+                    failures = gates_module.last_gate_failures()
+                    rejection = _Rejection(
+                        kind="gates",
+                        detail="\n".join(f"--- {ps_str(f.name)} (exit {f.code}) ---\n{f.tail}" for f in failures),
+                        why=gates_module.format_gate_failures(failures),
+                        stop_detail=[Detail(ps_str(f.name), f.code, f.tail) for f in failures],
+                        next=f"phasekit merge {target}   to see what blocked it")
+
+                if round_no >= len(rounds):
+                    more = f" (after {len(rounds)} fix round(s))" if rounds else ""
+                    self.stop(target, rejection.why + more, rejection.next, rejection.stop_detail)
+                    return 1
+
+                step = rounds[round_no]
+                round_no += 1
+                if not prompt_module.pinned_session(cfg, target):
+                    self.stop(target, f"{rejection.why}, and its conversation is gone, so no fix round can be held",
+                              rejection.next, rejection.stop_detail)
+                    return 1
+                self.model = step.model if step.model else pick.model
+                self.effort = step.effort if step.effort else (None if step.model else pick.effort)
+                write_host("")
+                write_host(f"  {target} was rejected ({rejection.kind}) - fix round {round_no} of {len(rounds)}, "
+                           f"{step.label}.")
+                write_auto_progress(f"{target} : rejected by the {rejection.kind} - fix round {round_no} of "
+                                    f"{len(rounds)} ({step.label})")
+                # The same CLI resumes the target's own conversation; a round on the other one
+                # starts a fresh session over the branch, told what was rejected.
+                pinned = ps_str(prompt_module.pinned_session(cfg, target))
+                session_backend = "agy" if re.match(r"(?i)^agy:", pinned) else "claude"
+                round_model = self.model if ps_truthy(self.model) else cfg.model
+                how = "reply" if ieq(models_module.agent_backend(ps_str(round_model)), session_backend) else "finish"
+                try:
+                    message = review_module.rejection_message(target, rejection.kind, rejection.detail,
+                                                              f"{round_no} of {len(rounds)}")
+                    if how == "reply":
+                        self.text = message
+                    else:
+                        self.extra_prompt = message
+                    self.file = ""
+                    res = self.run_with_fallback(how, message)
+                    if res.handed_over:
+                        pick = models_module.TargetModel(res.model, res.effort, pick.tier, "limitFallback")
+                except Exception as exc:
+                    if self.run_gave_up is not None:
+                        return self._stop_gave_up()
+                    write_host(f"  the fix round did not get through ({exc}).")
+                finally:
+                    self.text = ""
+                    self.extra_prompt = ""
+
+                if rejection.kind == "review":
+                    previous = review_module.PreviousReview(findings=rejection.detail,
+                                                            answer=self._last_words(target, max_chars=4000))
+
+                if self._done(target, item):
+                    landed = True
+                    break
+                report = self._ready(target, item)
+                arb = None
+                if not report.ok:
+                    # The fix round stopped to ask: the arbiter may answer that too.
+                    arb = self.arbiter_step(target, f"after fix round {round_no}: " + "; ".join(report.problems))
+                    if self.run_gave_up is not None:
+                        return self._stop_gave_up()
+                    if arb is not None and ieq(arb.decision, "ANSWER"):
+                        if self._done(target, item):
+                            landed = True
+                            break
+                        report = self._ready(target, item)
+                        # Ready again: back to the top, where the reviewer and the gates judge it.
+                        if report.ok:
+                            continue
+                if not report.ok:
+                    self.stop(target, f"after fix round {round_no}: " + "; ".join(report.problems),
+                              "Read the log, then answer in the same conversation:\n"
+                              f'    phasekit reply {target} -Text "your answer"',
+                              _arbiter_detail(arb))
+                    return 1
+            # The model and effort a fix round chose belong to that round, not to the next target.
+            self.model = cli_model
+            self.effort = cli_effort
+            if landed:
+                write_auto_progress(f"{target} : landed during a fix round - moving on")
+                continue
+
+            write_auto_progress(f"{target} : merged")
+
+            if opts.push:
+                if git_module.push_with_retry(cfg.code_dir) != 0:
+                    self.stop(target, "push failed, and retrying did not help",
+                              f'git -C "{cfg.code_dir}" push   to see what the remote says, then rerun phasekit auto')
+                    return 1
+                # The notes repo carries the ledger: pushing only the code repo leaves it alone.
+                notes = git_module.notes_repo(cfg)
+                tracked = bool(notes) and bool(git_module.git(notes or "", "rev-parse", "--abbrev-ref", "@{upstream}",
+                                                              quiet=True).lines)
+                if notes and tracked and git_module.push_with_retry(notes) != 0:
+                    self.stop(target, "push of the notes repository failed, and retrying did not help",
+                              f'git -C "{notes}" push   to see what the remote says, then rerun phasekit auto')
+                    return 1
+                write_auto_progress(f"{target} : pushed")
+
+        text = os.linesep.join(["Unattended sequence complete", f"{datetime.now():%Y-%m-%d %H:%M}", "",
+                                "Every target ran, verified and merged."])
+        Path(self.done_file).write_bytes((text + os.linesep).encode("utf-8"))
+        clear_runner_mark(cfg)
+        write_auto_progress("sequence complete - every target ran, verified and merged")
+        close_auto_journal()
+        write_host("")
+        write_host("Sequence complete. Every target ran, verified and merged.")
+        if ps_truthy(cfg.notify):
+            limits_module.send_notice("phasekit: sequence complete",
+                                      f"{len(sequence)} target(s) ran, verified and merged into "
+                                      f"{git_module.main_branch(cfg)}.", kind="done")
+        return 0
+
+
+def _wildcard(name: str, pattern: str) -> bool:
+    """A `-Filter` wildcard: `*` any run of characters, `?` one; nothing else is special."""
+    regex = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
+    return re.fullmatch(regex, name, re.DOTALL) is not None
+
+
+def invoke_auto(opts: AutoOptions) -> int:
+    """
+    Invoke-Auto: walks a list of targets unattended - run, verify, merge, next - and stops at the
+    first thing that needs a person, saying exactly what and where. Skipping a failed target to
+    "make progress" would build every later one on top of something nobody looked at.
+
+    What it raises is pwsh's uncaught throw: the caller reports the message and exits 1.
+    """
+    try:
+        cfg = config_module.load_config(opts.config)
+    except config_module.ConfigError as exc:
+        raise run_module.RunError(str(exc)) from exc
+    if opts.model:
+        cfg.model = opts.model
+    if opts.max_retries:
+        cfg.max_retries = opts.max_retries
+    if opts.wait_minutes:
+        cfg.wait_minutes = opts.wait_minutes
+    # Each run moves to workingDir; the config is pinned by its resolved path for the rest of it.
+    sequence = _Sequence(cfg=cfg, opts=opts, phase=opts.phase, model=opts.model, effort=opts.effort,
+                         text=opts.text, file=opts.file)
+    agent_module.AGENT.error_logged = None
+    return sequence.walk()

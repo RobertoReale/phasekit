@@ -1868,3 +1868,106 @@ the parts that live in the areas it already has.
   - **The guard, against pwsh**, in a scratch clone of this repository with the new sources
     copied in: `merge` printed the same refusal in both implementations and exited 1. Under
     Python, `run -DryRun` was let through and `auto` was refused.
+
+## 3.14 The sequence
+
+- **`src/phasekit/auto.py`** now holds the whole sequence. From `bin/phasekit.ps1` it ports
+  `Invoke-Auto` (`invoke_auto`, which runs `_Sequence.walk`) and its nested functions:
+  - `Stop-Auto` (`stop`) and `Get-ArbiterDetail` (`_arbiter_detail`);
+  - `Invoke-ArbiterStep` (`arbiter_step`);
+  - `Write-RunErrorJournal`, `Invoke-RunResuming` and `Stop-OnRunError` (`_journal_error`,
+    `run_resuming`, `stop_on_run_error`);
+  - `Invoke-RunWithFallback` (`run_with_fallback`).
+
+  From `lib/PhaseKit.ps1` it ports:
+  - the runner mark: `Set-RunnerMark` and `Clear-RunnerMark` (`Get-RunnerFile` and
+    `Get-RunnerState` came ahead with the dashboard, 3.11);
+  - the journal: `Open-AutoJournal`, `Close-AutoJournal` and `Get-AutoJournalFile`
+    (`Write-AutoProgress` is `gates.write_auto_progress`, which these switch on and off);
+  - how a run ended: `Test-DeadSession`, `Test-TransientFailure` and `Test-UnfinishedWorkStop`;
+  - `Get-OrphanedWork` (`orphaned_work`).
+
+  Three functions the task does not name are ported too, because `Invoke-Auto` calls them:
+  `Test-NativeCommand`, `Get-RunFailureStop` and `Get-RunErrorWait`, with `$script:RunErrorWaits`
+  (30 s, 2 min).
+- **PowerShell's dynamic scope.** `Invoke-Run` reads `$Model`, `$Effort`, `$Text`, `$File`,
+  `$Phase` and `$script:ExtraPrompt` from whoever called it. Here they are fields of
+  `_Sequence`, and each run is handed them as `run.RunOptions` and `extra_prompt`. A nested
+  pwsh function that assigns one of them assigns its own copy, which is gone when it returns, so:
+  - `run_with_fallback` puts the caller's model and effort back, and returns the model the step
+    ended on, as pwsh returns it;
+  - `arbiter_step` puts `text` and `file` back.
+
+  `$script:` state the run paths already shared keeps its place: `agent.AGENT` (launched,
+  backend, the error already logged), `limits.LIMITS` (the fallback flags and the stop reason)
+  and `streams.STATE.session_id`. The config path is pinned to the resolved one, as pwsh pins
+  `$Config`, and a re-read of `autoSequence` mid-run reads that file.
+- **Wired in `cli.py`:**
+  - `auto` (`run_auto`) holds the machine awake for the whole sequence, as pwsh's dispatch does.
+    An error is pwsh's uncaught throw: the message on stderr, exit 1. `-Detach` is 3.15's and
+    still says "not ported yet".
+  - `doctor_findings` takes `skip_lint`, for `Get-DoctorFindings -SkipLint`: the pre-flight does
+    not lint the plan twice.
+  - `steps` and `plan` now draw. They use the renderers ported with the plan in 3.3
+    (`plan.show_steps`), and `steps_frame` reads into those the dashboard frame of 3.11. 3.3
+    left the two commands unwired for want of that frame.
+- **Files written as pwsh writes them:**
+  - The stop note and the finish note are here-strings in `bin/phasekit.ps1`. A here-string
+    keeps the line ends of its source file, CRLF in this checkout (checked with a probe script),
+    so they are written with `os.linesep`. The body of a stop note keeps the LF of pwsh's
+    `` "`n" ``. Decision: `os.linesep` stands for the source's line ends, because git checks the
+    `.ps1` files out with the platform's line ends.
+  - The runner mark is `ConvertTo-Json | Set-Content` (`lessons.to_json`). `pidStart` and
+    `started` are `DateTime.ToString('o')` of a local time: seven digits of fraction, then the
+    offset.
+  - The journal is truncated when it opens, with the log folder made first, as pwsh does.
+- **`Get-OrphanedWork`'s process table** is `Win32_Process` without CIM: the toolhelp snapshot
+  and start times of `agent.py` (1.15), and each command line from `NtQueryInformationProcess`
+  (`ProcessCommandLineInformation`). A process this user cannot open has no command line, as CIM
+  gives none. Elsewhere the table is empty, as pwsh's `$IsWindows` check leaves it. Its only
+  caller is `Invoke-Pause`, 3.15's.
+- **Deviation from the premise: 49 `sequence` tests wait for 3.15.** They are also marked
+  `resilience`: `test_auto.py` (15), `test_resilience.py` (31) and three of `test_midrun.py`.
+  They were run by hand under `--impl python` with `resilience` added to `ported.txt` for the
+  run and removed after it:
+  - `test_auto.py`: 15 of 15 passed.
+  - `test_resilience.py` and the three `test_midrun.py` tests: 22 of 34 passed. The 12 that fail
+    stop on a command 3.15 ports: `pause`, `resume` or `-Detach` say "not ported yet". In
+    `test_an_unreadable_marker_still_holds_the_sequence` the `auto` half passes and the closing
+    `pause` fails. Two of the 22, `test_a_network_error_the_run_gave_up_on_is_resumed_by_the_sequence`
+    and `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error`, wait 2 min and 2.5 min
+    by design.
+- **What the contract tests cover.** With `sequence` in `ported.txt`, 78 more tests run under
+  `--impl python` (308 in all), and all pass:
+  - `test_arbiter.py`, 14: the whole file.
+  - `test_review.py`, 9: the `test_auto_*` tests of the review loop, from a passing review to a
+    tampered one, two reviewers and a refused agy reviewer.
+  - `test_limits.py`, 9: switchAccounts and limitFallback in a sequence, a fix round's hand-over,
+    expired and lost logins.
+  - `test_loopguard.py`, 8: the loop guard and the progress watchdog under `auto`.
+  - `test_models.py`, 5: the auto tier, agy targets and reviewers, agy credits, a fix round on agy.
+  - `test_merge.py`, 3: the `auto` tests re-marked in 3.13.
+  - `test_verify.py`, 19: the verify modes, checkpoints and the green-gates note.
+  - `test_inspect.py`, 6: `models` (3) and `steps` (3).
+  - `test_lint.py`, 5: the `autoSequence` findings.
+
+  Of these, `test_lint.py`, `test_verify.py` and the three `models` tests of `test_inspect.py`
+  already passed before any of this task's code.
+- **Hand checks, not tests:**
+  - **`auto` against pwsh.** A throwaway test file drove both implementations through the same
+    fakes, for a target that lands, one stopped by a failing gate, and one rejected by the gates
+    and fixed in a `fixRounds: ["same"]` round. Once times, hashes, ids and paths were masked,
+    the output, the journal, the stop note and the finish note were identical. The only
+    difference was the SessionStart hook command, which names each implementation's own
+    executable (3.7).
+  - **`orphaned_work`**, on a made-up process table: a shell whose parent is gone and whose child
+    names the project is found, and so is one whose parent pid was reused by a younger process.
+    An editor naming the project, a shell started before `since`, a shell with a live parent and
+    an orphan naming another folder are left alone. On this machine's real table (366
+    processes) it ran without error.
+- **Found by reading, not acted on (rule 5):** nothing in `Invoke-Auto` resets
+  `$script:SessionId` between targets. After one target has run, it holds that target's
+  conversation. A later target that starts in `continue` mode (an earlier runner left work and a
+  pinned session) therefore resumes the previous target's conversation, because `Invoke-Run`
+  reads the pin only when `$script:SessionId` is empty. Python keeps the same behaviour
+  (`streams.STATE.session_id`). Not reproduced, and no contract test reaches it.

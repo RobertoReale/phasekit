@@ -1337,6 +1337,20 @@ Reference: `Invoke-Auto` (in `bin/phasekit.ps1`), `Get-RunnerFile`, `Set-RunnerM
 
 **Done when.** Every contract test marked `sequence` passes with `--impl python`.
 
+**As done (2026-11-23).** `auto` is ported and wired. With `sequence` in `ported.txt`, 78 more
+contract tests run under `--impl python` (308 in all), and all pass. Every function the task names
+is in `src/phasekit/auto.py`, and so are `Test-NativeCommand`, `Get-RunFailureStop` and
+`Get-RunErrorWait`, which `Invoke-Auto` calls. Compared with pwsh through the same fakes, for a
+target that lands, a failing gate and a fix round, the output, the journal and the notes differed
+only in the hook command. The premise did not fully hold:
+- 49 tests marked `sequence` are also marked `resilience`, so they wait for 3.15. Run by hand with
+  `resilience` listed, all 15 of `test_auto.py` passed. Of the other 34, 22 passed and 12 stopped
+  on `pause`, `resume` or `-Detach`, which 3.15 ports.
+- `steps` and `plan` are wired here too. Their tests are marked `sequence`, and they draw with the
+  renderers of 3.3 from the dashboard frame of 3.11.
+
+Details are in `docs/port-notes.md`, 3.14.
+
 ### 3.15 Pause, resume, watchdog, detach, resume-at-logon
 
 Tier: H.
@@ -1543,7 +1557,7 @@ Ticked only when the commit exists.
 - [x] 3.11 Usage and forecast
 - [x] 3.12 Review, fix rounds and the arbiter
 - [x] 3.13 Single runs
-- [ ] 3.14 The sequence
+- [x] 3.14 The sequence
 - [ ] 3.15 Pause, resume, watchdog, detach, resume-at-logon
 - [ ] 3.16 draft, init
 - [ ] 4.1 State hand-over between implementations
