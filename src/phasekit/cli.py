@@ -30,6 +30,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Literal
 
 from phasekit import accounts as accounts_module
@@ -46,6 +47,7 @@ from phasekit import prompt as prompt_module
 from phasekit import resilience as resilience_module
 from phasekit import review as review_module
 from phasekit import run as run_module
+from phasekit import scaffold as scaffold_module
 from phasekit import streams as streams_module
 from phasekit import usage as usage_module
 from phasekit.helptext import HELP_TEXT
@@ -1250,6 +1252,23 @@ def run_steps(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_init(args: argparse.Namespace) -> int:
+    """Invoke-Init: the starter files into the current folder."""
+    write_stdout(scaffold_module.run_init(Path.cwd(), force=args.force))
+    return 0
+
+
+def run_draft(args: argparse.Namespace) -> int:
+    """Invoke-Draft: an interactive session that writes the plan; -DryRun shows its prompt."""
+    try:
+        text, code = scaffold_module.run_draft(args.text, args.dry_run)
+    except scaffold_module.ScaffoldError as exc:
+        throw(str(exc))
+        return 1
+    write_stdout(text)
+    return code
+
+
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
@@ -1257,7 +1276,7 @@ HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doct
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
                  "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
                  "merge": run_merge, "auto": run_auto, "steps": run_steps, "pause": run_pause,
-                 "resume": run_resume})
+                 "resume": run_resume, "init": run_init, "draft": run_draft})
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 

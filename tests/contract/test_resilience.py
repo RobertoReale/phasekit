@@ -536,7 +536,7 @@ def test_the_logon_run_does_nothing_once_the_sequence_has_finished(repo, phaseki
 # ===========================================================================
 
 def test_a_silent_agent_is_stopped_and_its_conversation_resumed(empty_repo, phasekit, state):
-    add_plan(empty_repo, {"stallMinutes": 0.05}, good=True)
+    add_plan(empty_repo, {"stallMinutes": 0.25}, good=True)
     r = auto(phasekit, PK_STALL="hang")
     assert r.code == 0, r.output
     assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
@@ -577,7 +577,7 @@ def test_stall_minutes_0_waits_for_the_agent_as_before(empty_repo, phasekit, sta
 def test_a_detached_runner_survives_the_guard_and_carries_on(empty_repo, phasekit, state):
     # The guard stops the agent only: the runner keeps its console, so git and the gates
     # still start, the target merges and the sequence finishes (1.13).
-    add_plan(empty_repo, {"stallMinutes": 0.05}, good=True)
+    add_plan(empty_repo, {"stallMinutes": 0.25}, good=True)
     runner = None
     try:
         r = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="hang")

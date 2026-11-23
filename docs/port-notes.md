@@ -2101,3 +2101,48 @@ the parts that live in the areas it already has.
   checked only as printed text, on Windows. `-Status` and `-Uninstall` against a real task were
   not run, and neither was the `schtasks /Run` path of `resume`: a test would need a registered
   `phasekit-resume` task that names its own config.
+
+## 3.16 draft, init
+
+- **Ported.** `src/phasekit/scaffold.py` (`run_init`, `draft_prompt`, `run_draft`, `install_root`),
+  wired into `cli.py` as `init` and `draft`. `draft` is in `ported.txt`: every area is now listed.
+- **Templates as package data.** `pyproject.toml` force-includes `templates/` into the wheel as
+  `phasekit/templates` (checked by building a wheel: the five files and `scaffold.py` are in it).
+  `install_root()` is the checkout when `templates/` sits beside `src/`, else the package folder;
+  `{{PHASEKIT}}` is that folder, so `<root>/templates/DRAFT.md` exists in both cases.
+- **Same as pwsh.** `init` copies bytes, skips existing files without `-Force`, appends the
+  `.phasekit/` entry once (compared case-insensitively, as `-contains` does) with the platform
+  newline, as `Add-Content` does. `draft -DryRun` prints `--- prompt ---` and the filled template;
+  without it, `claude <prompt>` runs interactively, and a missing `claude` is the same error
+  on stderr with exit 1. The port prints no colour.
+- **Tests.** Existing contract: `test_init.py`, `test_smoke.py` and the two `draft -DryRun` tests
+  of `test_lessons.py`: 38 pass under `--impl python`. The interactive session itself, and the
+  missing-`claude` error, were not tested (hand-checked only by reading the code).
+- **Phase 3.** CI already runs the Python contract on 3.10 and 3.13 on three systems
+  (`.github/workflows/tests.yml`, job `python`).
+
+- **Fix round 1 (stall limit).** `test_a_silent_agent_is_stopped_and_its_conversation_resumed` and
+  `test_a_detached_runner_survives_the_guard_and_carries_on` used `stallMinutes` 0.05 (3 s). Under
+  the full suite's load the resumed fake needed more than 3 s to start, the guard counted it as a
+  second stall and resumed twice (`['run', 'resume', 'resume']`), under pwsh. Not caused by 3.16
+  (pwsh code untouched; the test passed twice alone). Both now use 0.25 (15 s), as the sibling
+  stall tests do; they still need the guard to stop a hung agent and resume it once.
+- **Fix round 2 (a native start that hangs).** `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark`
+  timed out ("waited 300 s for the detached runner to end") under both implementations. Not caused
+  by 3.16: it failed the same way on `main` (7105b7e) in a separate worktree. The runner had logged
+  its "can no longer start native commands" line and was stuck in `Test-NativeCommand`: its child
+  `git --version`, started without a console host, waited forever (thread state `LpcReply`)
+  instead of failing at once (0xE9, or exit -1073741502) as it did before on this machine. So the
+  runner never left its stop. `Test-NativeCommand` (lib/PhaseKit.ps1) and `test_native_command`
+  (src/phasekit/auto.py) now bound that start: a git that has not ended in 30 s is stopped and
+  counts as a start that failed. pwsh starts it through `Process.Start` with the runner's own
+  console, as `& git` does; Python passes `timeout=30` to `subprocess.run`. With a working
+  console nothing changes. The test passes again under both implementations (pwsh: 92 s alone,
+  the second check timing out after 31 s, then `STOPPED at A.1`); `stall.tests.ps1` (whose
+  "this process can start one" case calls it) passes.
+- **Review round 1 (a `.gitignore` that is not UTF-8).** `init` decoded an existing `.gitignore`
+  strictly, so a cp1252 file raised `UnicodeDecodeError` after the starter files were written and
+  before the report. It now reads as `Get-Content` does: invalid bytes are replaced, a UTF-16 or
+  UTF-32 byte-order mark names the encoding, and the `.phasekit/` entry is appended in the file's
+  own encoding (as `Add-Content` does). Pinned by `test_init_reads_a_gitignore_that_is_not_utf8`
+  (cp1252 file, both implementations); the UTF-16 path is a hand check only.

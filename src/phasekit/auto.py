@@ -245,14 +245,18 @@ def test_unfinished_work_stop(report: git_module.PhaseReport) -> bool:
     return dirty
 
 
-def test_native_command() -> bool:
+def test_native_command(timeout: float = 30) -> bool:
     """
     Test-NativeCommand: can this process still start a native command? A runner whose console
     host is gone cannot, and nothing short of a new process has a console again.
+
+    Or the start hangs: git waits on the console that is gone and never ends. So the start is
+    bounded, as in pwsh: a git that has not ended in `timeout` seconds is stopped and counts as
+    a start that failed.
     """
     try:
         done = subprocess.run(["git", "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              check=False)
+                              check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
