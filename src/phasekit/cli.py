@@ -44,6 +44,7 @@ from phasekit import loopguard as loopguard_module
 from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import prompt as prompt_module
+from phasekit import review as review_module
 from phasekit import streams as streams_module
 from phasekit import usage as usage_module
 from phasekit.helptext import HELP_TEXT
@@ -1193,12 +1194,36 @@ def run_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_review(args: argparse.Namespace) -> int:
+    """
+    `review`: the reviewer on demand, on a branch as it stands. Changes nothing; prints the
+    verdict and the findings, and exits 0 only on PASS.
+    """
+    try:
+        if not args.phase:
+            raise prompt_module.PromptError("Which target? e.g.  phasekit review 4.2")
+        cfg = initialize_run(args)
+    except (prompt_module.PromptError, OSError) as exc:
+        throw(str(exc))
+        return 1
+    set_machine_awake()
+    try:
+        r = review_module.review(cfg, args.phase)
+    finally:
+        set_machine_awake(off=True)
+    gates_module.write_host("")
+    if r.findings:
+        gates_module.write_host(r.findings)
+        gates_module.write_host("")
+    return 0 if r.verdict == "PASS" else 1
+
+
 HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
 HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
                  "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
                  "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
                  "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
-                 "forecast": run_forecast, "dashboard": run_dashboard})
+                 "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review})
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 

@@ -1281,6 +1281,19 @@ single resumption of 1.8.
 **Done when.** Every contract test marked `review` passes with `--impl python`, including
 TAMPERED.
 
+**As done (2026-11-23).** `review` is ported and wired. The 18 `test_review.py` tests that run
+the reviewer on demand pass under `--impl python`, TAMPERED included. Every function the task
+names is in `src/phasekit/review.py`, with `Resume-RefusedReadOnlyRun` for the single resumption
+of 1.8. Compared with pwsh on the same inputs, the prompts, the parsers, the rejection message,
+the fix rounds and `decisions.md` showed no difference once CRLF was folded to LF. The arbiter
+was checked by hand against the fakes. The premise did not fully hold:
+- Nine `test_auto_*` tests in `test_review.py` drive `auto`, and `test_arbiter.py` is marked
+  `sequence`. As in 3.8 and 3.10, the nine are re-marked to also wait for `runs` and `sequence`.
+- The fix-round loop and the arbiter step live inside `Invoke-Auto`. 3.14 wires them to these
+  functions.
+
+Details are in `docs/port-notes.md`, 3.12.
+
 ### 3.13 Single runs
 
 Tier: S.
@@ -1515,7 +1528,7 @@ Ticked only when the commit exists.
 - [x] 3.9 Agent invocation and streams
 - [x] 3.10 Limits and accounts
 - [x] 3.11 Usage and forecast
-- [ ] 3.12 Review, fix rounds and the arbiter
+- [x] 3.12 Review, fix rounds and the arbiter
 - [ ] 3.13 Single runs
 - [ ] 3.14 The sequence
 - [ ] 3.15 Pause, resume, watchdog, detach, resume-at-logon
