@@ -2210,6 +2210,15 @@ function Add-LogLine {
         runner read it as a failed start, stopping the sequence while the agent kept working
         with nobody listening. Wait it out instead; only after several seconds give up on
         this one line and say so in the next one that does land.
+
+        Not through Add-Content, which has a bug of its own here (PowerShell issue 27947,
+        measured on 7.6.10): it opens the file for reading and writing, and when that open
+        meets a holder it retries for writing alone but still builds a reader on it, and
+        throws "Stream was not readable" - an ArgumentException, not an IOException. A
+        holder that shares only writing does it every time; one that lets go between the two
+        opens, now and then. That throw stopped the runner three times (2.6, 3.11, 1.15).
+        Written here directly, the same bytes - UTF-8 without a BOM, a CRLF on Windows -
+        open for writing only and sharing everything, so a reader never stands in the way.
     #>
     param(
         [Parameter(Mandatory)] [string] $LogPath,
@@ -2218,9 +2227,14 @@ function Add-LogLine {
     if ($script:LogLinesLost -gt 0) {
         $Line = '{"type":"phasekit","subtype":"log_lines_lost","count":' + $script:LogLinesLost + '}' + "`n" + $Line
     }
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($Line + [Environment]::NewLine)
+    # Relative to PowerShell's location, as Add-Content read it: .NET's own directory is another.
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
     for ($try = 0; $try -lt 50; $try++) {
         try {
-            Add-Content -LiteralPath $LogPath -Value $Line -ErrorAction Stop
+            $stream = [System.IO.FileStream]::new($path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write,
+                                                  [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
             $script:LogLinesLost = 0
             return
         }
@@ -2748,8 +2762,14 @@ function Invoke-Agent {
         $exe = $cmd.exe
         $runArgs = @($cmd.args)
         $agyLoginGone = $false
+        # For tests only (tests/README.md): the line of the agent's that is exactly this text
+        # makes the read throw, with the error a holder of the log used to cause (Add-LogLine).
+        $fault = [string] $env:PHASEKIT_TEST_STREAM_FAULT
         $render = {
             $line = [string] $_
+            if ($fault -and $line -ceq $fault) {
+                Write-Error -Exception ([System.ArgumentException]::new('Stream was not readable.')) -ErrorAction Stop
+            }
             Add-LogLine -LogPath $LogPath -Line $line
             Write-StreamLine -Line $line -SessionFile $SessionFile
             # What agy itself wrote outside its JSON stream: its words for a lost login.
@@ -2785,6 +2805,18 @@ function Invoke-Agent {
         }
         if ($loop -and $loop.action -and $code -eq 0) { $code = 1 }
         return $code
+    }
+    catch {
+        # The pipeline stopped part way: an error reading or logging a line. PowerShell does
+        # not stop the native command with it (measured 2026-11-23, pwsh 7.6.10): the agent
+        # went on working with nobody reading it, an orphan still writing to the branch while
+        # the runner stopped or resumed its conversation (2.6, 3.11, 1.15). It is stopped
+        # here, the whole error goes into the log, and the error goes on up as it came.
+        $err = $_
+        foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt)) { Stop-ProcessTree -Id $id }
+        Write-RunErrorLog -LogPath $LogPath -ErrorRecord $err
+        $script:RunErrorLogged = $err.Exception
+        throw
     }
     finally {
         if ($loop -and $loop.segmentStart) {
@@ -2950,6 +2982,58 @@ function Get-RunFailureStop {
                 "  error is gone,  phasekit resume  carries on the same conversation.")
         keepMark = $false
     }
+}
+
+# How long the sequence waits before it resumes the conversation of a target whose run threw
+# mid-way, the first time and the second. A third error is the stop (PLAN.md 1.16).
+$script:RunErrorWaits = @(30, 120)
+
+function Get-RunErrorWait {
+    <#
+        After the run of a target threw: the seconds to wait before resuming its conversation,
+        or 0 for no resume, which leaves the stop Get-RunFailureStop words. An error mid-run
+        passes - "Stream was not readable" stopped three sequences that a plain resume carried
+        on - so the first two are resumed. A refusal to start is not resumed: it refuses the
+        same way every time. Nor is a runner that can no longer start native commands: a fresh
+        runner is its cure. Nor a target with no conversation left to resume. -Count is the
+        target's errors mid-run so far, this one included.
+    #>
+    param([int] $Count, [bool] $AgentLaunched, [bool] $NativeWorks = $true, [bool] $HasSession = $true)
+    if (-not $AgentLaunched -or -not $NativeWorks -or -not $HasSession) { return 0 }
+    if ($Count -lt 1 -or $Count -gt $script:RunErrorWaits.Count) { return 0 }
+    return [int] $script:RunErrorWaits[$Count - 1]
+}
+
+function Format-RunError {
+    <#
+        The whole of an error a run threw, as lines: the exception with its .NET stack and
+        inner exceptions, then where in phasekit's own code it was thrown. A stop note kept
+        only the message, and "Stream was not readable" stopped the runner three times before
+        anything said where it came from.
+    #>
+    param([Parameter(Mandatory)] [System.Management.Automation.ErrorRecord] $ErrorRecord)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($l in ([string] $ErrorRecord.Exception.ToString()) -split '\r?\n') { if ($l.Trim()) { $lines.Add($l.TrimEnd()) } }
+    if ($ErrorRecord.ScriptStackTrace) {
+        $lines.Add('where in phasekit:')
+        foreach ($l in ([string] $ErrorRecord.ScriptStackTrace) -split '\r?\n') { if ($l.Trim()) { $lines.Add('  ' + $l.TrimEnd()) } }
+    }
+    return $lines.ToArray()
+}
+
+function Write-RunErrorLog {
+    <#
+        The whole error (Format-RunError) at the end of the log of the attempt that threw, as
+        phasekit notes, which every reader of the log already skips. Never throws: it is
+        written while a run is failing, and must not be what stops the sequence.
+    #>
+    param([Parameter(Mandatory)] [string] $LogPath, [Parameter(Mandatory)] [System.Management.Automation.ErrorRecord] $ErrorRecord)
+    try {
+        Add-LogLine -LogPath $LogPath -Line ''
+        Add-LogLine -LogPath $LogPath -Line "$script:NoteMarker The run stopped on an error: $($ErrorRecord.Exception.Message)"
+        foreach ($l in (Format-RunError -ErrorRecord $ErrorRecord)) { Add-LogLine -LogPath $LogPath -Line "$script:NoteMarker   $l" }
+    }
+    catch { }
 }
 
 function Stop-StallGuard {

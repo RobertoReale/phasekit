@@ -1546,3 +1546,135 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
   (the runner handles its lines in order, so the guard has looked at the tree by then); a fixed
   1.5 s sleep let a loaded runner see two compactions on the same tree. The watchdog test uses
   `noProgressMinutes` 0.2: at 0.05 a loaded machine's real work outlasted the 3 s.
+
+## 1.16 An error mid-run is resumed (both implementations)
+
+A fix task, not a port. The cause is fixed in pwsh. The resume is new in pwsh, and Python gets
+the parts that live in the areas it already has.
+
+- **The cause, found.** It is PowerShell issue 27947
+  (https://github.com/powershell/powershell/issues/27947, read 2026-11-23). `Add-Content` and
+  `Set-Content` first open the file for reading and writing, to detect its encoding. When that
+  open meets a holder, they retry for writing alone, but still build a `StreamReader` on the
+  write-only stream. That throws `ArgumentException: Stream was not readable.`
+  (`GetContentWriterArgumentError`). Measured on pwsh 7.6.10:
+  - A holder that shares only writing, whatever its own access, makes every `Add-Content` throw it.
+  - A reader that shares only reading (`[IO.File]::ReadAllText` in a loop) racing an
+    `Add-Content` loop caused 26 such throws in 8 s, beside 4,128 `IOException`s.
+
+  `Add-LogLine` retried an `IOException` only. The `ArgumentException` went out of the render
+  block and the pipeline `& $exe @runArgs 2>&1 | ForEach-Object $render`, and `Invoke-Agent`
+  threw. pwsh does not stop a native command when the pipeline reading it throws (measured: the
+  child and its own child were both still alive). So the agent went on as an orphan.
+
+  This matches all three stops. The message was the plain "Stream was not readable" that a
+  cmdlet's error gives; a `throw` in the render block reads "Program 'claude.exe' failed to
+  run: ...". The stops came mid-stream, and the agent was left running. Reproduced with a fake
+  claude that holds its log this way: on the lib before this task, `phasekit run` exits 1 with
+  "Stream was not readable", and `Invoke-Agent` throws it (a scratch check, and the contract test
+  below).
+- **Who held the log: not found.** The stable installation (5de7034) reads the live log only
+  through readers that share writing: the stall guard's `Get-Content -Tail`, the follower and
+  `Read-LogUsage`. Measured, `Get-Content -Tail`, `Get-Content -Raw` and `Select-String` cause no
+  such race. So the holder was outside phasekit. Likely candidates are the search indexer or an
+  antivirus scanning a file under Documents, or the external supervisor reading the log. The fix
+  does not depend on which one it was.
+- **Ruled out as the cause:**
+  - The stall guard: it runs in a thread job, whose errors never reach the runner.
+  - phasekit's own readers of the log (above).
+  - The stdin handling: claude inherits the runner's stdin, and agy's is closed with `@() |`. A
+    failing stdin shows when the agent starts, as "Program ... failed to run", not mid-stream.
+  - The native command's own output reader: no part of the message points there, and the
+    reproduction through `Add-Content` gives the very message.
+- **The fix:** `Add-LogLine` opens a `FileStream` itself (Append, Write, sharing
+  ReadWrite|Delete) and writes the same bytes `Add-Content` did: UTF-8 without a BOM, and
+  `[Environment]::NewLine`. A relative path is read from PowerShell's location, as before.
+  `Write-AutoProgress`, the session file and the stall note still use the cmdlets. A throw
+  there is now resumed like any other error mid-run (below), and the journal's was already
+  caught.
+- **Python is not affected.** `open(..., "a")` asks for writing only, which such a holder
+  shares. Hand check: 200 lines printed while the Python fake held the log all reached it
+  through `streams.add_log_line`. Left as it was. Python's `open` does not share deletion, and
+  pwsh's append now does. A holder asking for delete access would make Python wait and retry.
+  Noticed, not changed.
+- **The resume (pwsh, `bin/phasekit.ps1` `Invoke-Auto`).** `Invoke-RunResuming` wraps every
+  `Invoke-Run` of a step. That covers the run, the hand-overs and limit waits of
+  `Invoke-RunWithFallback`, a fix round, the arbiter's answer, the unfinished-work answer, and
+  the network-error retry loop. Decisions (the task leaves them open):
+  - The errors are counted per target, over all its steps, for the life of the runner. A
+    restarted runner counts from 0.
+  - The waits are 30 s and 120 s (`$script:RunErrorWaits`, `Get-RunErrorWait`). The third error
+    is the stop, and the journal counts "(1 of 3)".
+  - The resume is a `continue` of the session pinned in the target's session file, not of
+    `$script:SessionId`, which is not reset between targets. With no pin, there is nothing to
+    resume, and the error is the stop.
+  - `$script:AgentLaunched` is reset before every attempt. A fix round that cannot start is
+    then a refusal as in 1.13, and not an error mid-run to resume.
+  - Steps with a catch of their own (a fix round, the answers, the arbiter's step) used to
+    swallow an error and go on to verification. On the error the runner gave up on
+    (`$script:RunGaveUp`, a third or one with no pin), they now stop with Get-RunFailureStop's
+    note ("the honest stop with today's note"). Any other error goes through them as before.
+  - The network-error retry loop's resume had no catch: an error there ended the process with
+    no stop note, the runner mark left behind. It now goes through the same resume and stop.
+  - When the agent had been launched, the stop note also carries a `--- the error, in full ---`
+    block. "could not start" keeps 1.13's note exactly.
+  - The journal gets one line that says what happened and what happens next, then the whole
+    error, one indented journal line each. The log gets `[phasekit] The run stopped on an error:
+    <message>`, then `[phasekit]   <line>` per line: the exception with its .NET stack, then
+    `where in phasekit:` and the script's stack (`Format-RunError`). `Invoke-Agent` writes the
+    log, since it holds the log's path. `Invoke-Auto` writes it only for an error thrown outside
+    the pipeline.
+  - The agent's process tree is stopped in `Invoke-Agent`'s catch (`Select-AgentProcess` since
+    the launch, as the loop guard does), before the error goes on up. A plain `phasekit run`
+    gets that too.
+- **Deviation: a test hook.** The task asks the fake claude to "make the runner's read throw
+  mid-stream". Once the cause is fixed, nothing a fake does from outside the runner makes the
+  read throw. So the runner reads `PHASEKIT_TEST_STREAM_FAULT`, for tests only, as it reads
+  `PHASEKIT_NOW`: the line of the agent's output that is exactly that text makes the read fail.
+  In pwsh, that is `Write-Error -Exception ([ArgumentException] 'Stream was not readable.')
+  -ErrorAction Stop`, the same exception, message and stack as the real one. In Python, it is
+  `ValueError("Stream was not readable.")`. The fake prints the line (`PK_STREAM_FAULT`). The
+  real cause has a fake of its own (`PK_LOG_HOLD`).
+- **Python (`src/phasekit/agent.py`), now:** the hook in `_stream`, and `invoke_agent`'s
+  `except`. That writes the traceback to the log (`format_run_error` and `write_run_error_log`;
+  the traceback says both what pwsh's two parts say) and sets `AGENT.error_logged`. The tree
+  was already stopped by `_stream` (3.9). Its comment said pwsh did the same, which was wrong
+  until this task. One difference is left as 3.9 had it: Python stops the tree on any
+  `BaseException`, Ctrl+C included, while pwsh's catch does not run on Ctrl+C.
+- **For 3.14 to copy:** `Get-RunErrorWait`, `Invoke-RunResuming`, `Write-RunErrorJournal`,
+  `Stop-OnRunError`, and the `$script:RunGaveUp` checks at the fix round, the unfinished-work
+  answer and both arbiter steps. Python has no runner loop yet, so nothing in it can resume.
+- **Tests.**
+  - `tests/logshare.tests.ps1`, section "a holder that shares writing but not reading (1.16)".
+    Holders with access Read and with ReadWrite, both sharing Write: no throw, and the line
+    lands. The four checks fail on the old `Add-LogLine` with "Stream was not readable."
+    Section "the bytes are the ones Add-Content wrote": the same bytes for three lines
+    (accented, empty, plain), and a relative path.
+  - `tests/midrun.tests.ps1`, with a stub claude that is a process of its own, and detached
+    sequences:
+    - "when to resume": `Get-RunErrorWait`'s six cases.
+    - "the whole error": `Format-RunError`.
+    - "an error reading the agent's output": `Invoke-Agent` throws the `ArgumentException`, the
+      stub is not left running, and the log has the header, the exception and `at Invoke-Agent`.
+    - "a holder of the log that shares only writing (the cause)": no throw, exit 0, all 200
+      lines logged. With the old `Add-LogLine` this throws (hand check).
+    - "one error in a detached sequence": run s1, then resume s1 at least 29 s later; the
+      journal line and the whole error; no agent left; merged; no stop note.
+    - "a refusal to start (1.13)", in the foreground: "could not start", no call, no resume,
+      the error in the journal, the 1.13 note.
+    - "a holder of the log in a detached sequence": one call, no error, merged, all lines logged.
+    - "three errors in a detached sequence": three calls on s1; the "(1 of 3)", "(2 of 3)" and
+      "(3 of 3)" lines; the stop note with the whole error; the stack in the last log; three
+      agents, none left; none outlasted; mark cleared; nothing merged.
+  - `tests/contract/test_midrun.py`. All five need the runs area, so under `--impl python` they
+    wait for 3.13 (single runs) and 3.14 (sequences):
+    - `test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_thrown`
+    - `test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run` (Windows; fails
+      on the old lib)
+    - `test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges`
+      (the two logs' init events name the same session)
+    - `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error`
+    - `test_a_refusal_to_start_is_still_could_not_start_with_no_retry`
+  - **Hand checks, not tests:** Python's `invoke_agent` against the Python fake with
+    `PK_STREAM_FAULT=1` raises `ValueError`, stops the fake and writes the traceback under the
+    header. With `PK_LOG_HOLD=1` it logs all 200 lines and exits 0.

@@ -39,9 +39,37 @@ class AgentState:
     backend: str = ""  # $script:LastAgentBackend: whose allowance a limit belongs to
     stalled: bool = False  # $script:LastAgentStalled
     launched: bool = False  # $script:AgentLaunched: an exception from here on is the run failing
+    error_logged: BaseException | None = None  # $script:RunErrorLogged: the error already in the log
 
 
 AGENT = AgentState()
+
+
+# ---------------------------------------------------------------------------
+# An error mid-run (PLAN.md 1.16)
+# ---------------------------------------------------------------------------
+
+def format_run_error(exc: BaseException) -> list[str]:
+    """
+    Format-RunError: the whole of an error a run threw, as lines. pwsh writes the exception with
+    its .NET stack and then where in phasekit it was thrown; Python's traceback says both.
+    """
+    import traceback  # only on the way out of a failing run
+
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+def write_run_error_log(log_path: str, exc: BaseException) -> None:
+    """
+    Write-RunErrorLog: the whole error at the end of the log of the attempt that threw, as
+    phasekit notes. Never raises: it is written while a run is failing.
+    """
+    with contextlib.suppress(Exception):
+        streams.add_log_line(log_path, "")
+        streams.add_log_line(log_path, f"{NOTE_MARKER} The run stopped on an error: {exc}")
+        for line in format_run_error(exc):
+            streams.add_log_line(log_path, f"{NOTE_MARKER}   {line}")
 
 
 # ---------------------------------------------------------------------------
@@ -389,10 +417,15 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
                             stdin=subprocess.DEVNULL if agy else None)
     assert proc.stdout is not None
     login_gone = False
+    # For tests only (tests/README.md): the line of the agent's that is exactly this text makes
+    # the read fail, with the error a holder of the log made pwsh's Add-Content throw (1.16).
+    fault = os.environ.get("PHASEKIT_TEST_STREAM_FAULT") or ""
     try:
         with io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline=None) as out:
             for raw in out:
                 line = raw[:-1] if raw.endswith("\n") else raw
+                if fault and line == fault:
+                    raise ValueError("Stream was not readable.")
                 streams.add_log_line(log_path, line)
                 streams.write_stream_line(line, session_file)
                 # What agy itself wrote outside its JSON stream: its words for a lost login.
@@ -402,8 +435,9 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
                 _guard_line(line, launched_at)
         proc.wait()
     except BaseException:
-        # The pipeline stopped part way (an error rendering a line, Ctrl+C): pwsh stops the
-        # native command's tree with it, rather than leave it writing to nobody.
+        # The pipeline stopped part way (an error rendering a line, Ctrl+C): the native
+        # command's tree is stopped with it, rather than left writing to nobody. pwsh itself
+        # leaves it running; Invoke-Agent stops it since 1.16, in its catch.
         if proc.poll() is None:
             stop_process_tree(proc.pid)
             with contextlib.suppress(subprocess.TimeoutExpired):
@@ -489,6 +523,12 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
         if loop is not None and loop.action and code == 0:
             code = 1
         return code
+    except Exception as exc:
+        # Invoke-Agent's catch: the agent is already stopped (_stream), the whole error goes
+        # into the log, and the error goes on up as it came.
+        write_run_error_log(log_path, exc)
+        AGENT.error_logged = exc
+        raise
     finally:
         if loop is not None and loop.segment_start:
             # What an agent the guard stopped did after that is not part of the next stretch.
