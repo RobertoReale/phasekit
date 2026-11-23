@@ -71,6 +71,10 @@ Python, and the contract.
 `tools/resume-at-logon.ps1` and `tools/watchdog.ps1` register **Windows** Task Scheduler
 tasks. Elsewhere they refuse and print the launchd, systemd or cron equivalent to set up
 by hand.
+The Python implementation runs them as `python -m phasekit.resilience resume-at-logon` and
+`python -m phasekit.resilience watchdog`, with the same parameters and a `-DryRun` that prints
+what would be registered. Its resume-at-logon also registers a launchd agent on macOS and a
+systemd user unit on Linux.
 
 ## Install
 

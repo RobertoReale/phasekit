@@ -21,6 +21,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -296,9 +297,15 @@ def test_resume_leaves_a_git_lock_alone_while_a_git_runs(repo, phasekit, state):
 # ===========================================================================
 
 def watchdog(phasekit, repo: Path, *extra: str):
-    exe = shutil.which("pwsh") or "pwsh"
-    argv = [exe, "-NoProfile", "-File", str(ROOT / "tools" / "watchdog.ps1"), "-Once",
-            "-Config", str(repo / "phasekit.json"), *extra]
+    """
+    One check of the implementation's watchdog: tools/watchdog.ps1 for pwsh, and for Python the
+    same parameters through `python -m phasekit.resilience watchdog` (PLAN.md 3.15).
+    """
+    if phasekit.impl == "pwsh":
+        argv = [shutil.which("pwsh") or "pwsh", "-NoProfile", "-File", str(ROOT / "tools" / "watchdog.ps1")]
+    else:
+        argv = [sys.executable, "-m", "phasekit.resilience", "watchdog"]
+    argv += ["-Once", "-Config", str(repo / "phasekit.json"), *extra]
     code, out, err = run_bounded(argv, cwd=repo, env=phasekit.environment(), timeout=600)
     return code, (out + err).decode("utf-8", errors="replace").replace("\r\n", "\n")
 
@@ -381,6 +388,147 @@ def test_the_watchdog_gives_up_on_a_run_that_keeps_dying(repo, phasekit, state):
     assert len(state.watchdog()["restarts"]) == 3
     assert state.runner()["pid"] == 999999  # kept, for whoever comes back
     assert calls(phasekit) == []
+
+
+# ===========================================================================
+# Registering the logon task and the watchdog: the Python port's dry run (PLAN.md 3.15)
+# ===========================================================================
+#
+# Registration is tested through -DryRun only, which prints what would be registered: never by
+# registering a real task. pwsh's scripts have no dry run (they register for real, on Windows
+# only), so these run under --impl python alone. Each test names its own task, so not even a
+# lookup can meet a real one.
+
+def python_only(phasekit) -> None:
+    if phasekit.impl != "python":
+        pytest.skip("the dry run of a registration is the Python port's; pwsh's scripts register for real")
+
+
+def resilience_tool(phasekit, *args: str, home: Path | None = None, timeout: float = 300):
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")} if home else None
+    argv = [sys.executable, "-m", "phasekit.resilience", *args]
+    code, out, err = run_bounded(argv, cwd=phasekit.cwd, env=phasekit.environment(env), timeout=timeout)
+    return code, (out + err).decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def task_name(tmp_path: Path) -> str:
+    return "phasekit-contract-" + re.sub(r"[^\w-]", "", tmp_path.name)[-20:]
+
+
+def no_such_task(name: str) -> bool:
+    if os.name != "nt":
+        return True
+    return subprocess.run(["schtasks", "/Query", "/TN", name], capture_output=True, check=False).returncode != 0
+
+
+def test_the_logon_task_on_windows_is_printed_not_registered(repo, phasekit, state, tmp_path):
+    python_only(phasekit)
+    name = task_name(tmp_path)
+    config = str((repo / "phasekit.json").resolve())
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Push", "-Config", config,
+                                "-TaskName", name, "-DryRun", "-Platform", "windows")
+    assert code == 0, out
+    assert f"Dry run: nothing is registered. Registering {name} (Windows Task Scheduler) would:" in out, out
+    assert f"run   schtasks /Create /TN {name} /XML {{xml}} /F" in out, out
+    block = out.split("hand Task Scheduler this definition:\n\n", 1)[1].split("\n\n  run ", 1)[0]
+    import xml.etree.ElementTree as ET
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    task = ET.fromstring("\n".join(line[4:] for line in block.splitlines()).replace(' encoding="UTF-16"', ""))
+    assert task.find("t:Triggers/t:LogonTrigger/t:Delay", ns).text == "PT2M"
+    assert task.find("t:Principals/t:Principal/t:LogonType", ns).text == "InteractiveToken"
+    assert task.find("t:Settings/t:ExecutionTimeLimit", ns).text == "PT0S"
+    assert task.find("t:Settings/t:MultipleInstancesPolicy", ns).text == "IgnoreNew"
+    assert task.find("t:Settings/t:DisallowStartIfOnBatteries", ns).text == "false"
+    arguments = task.find("t:Actions/t:Exec/t:Arguments", ns).text
+    done = str(state.log_dir / "auto-finished.txt")
+    assert arguments.startswith("-m phasekit.resilience resume-at-logon -Run -Done "), arguments
+    assert subprocess.list2cmdline([done]) in arguments, arguments
+    assert subprocess.list2cmdline([config]) in arguments, arguments
+    assert arguments.endswith(" -Push"), arguments
+    # The trigger waits the delay; the command must not wait it a second time.
+    assert "-DelayMinutes" not in arguments, arguments
+    assert "Registered" not in out
+    assert no_such_task(name)
+
+
+def test_the_logon_agent_on_macos_is_printed_not_written(repo, phasekit, tmp_path):
+    python_only(phasekit)
+    name = task_name(tmp_path)
+    home = tmp_path / "home-mac"
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Config", str(repo / "phasekit.json"),
+                                "-TaskName", name, "-DelayMinutes", "3", "-DryRun", "-Platform", "macos", home=home)
+    assert code == 0, out
+    assert f"Registering {name} (a launchd agent) would:" in out, out
+    assert f"{name}.plist:" in out, out
+    for text in (f"<string>{name}</string>", "<key>RunAtLoad</key>", "<key>AbandonProcessGroup</key>",
+                 "<string>resume-at-logon</string>", "<string>-Run</string>", "<string>-DelayMinutes</string>",
+                 "<string>3</string>", "<key>PATH</key>"):
+        assert text in out, (text, out)
+    assert "<string>-Push</string>" not in out
+    assert "  run " not in out  # written for the next logon, not loaded now
+    assert not home.exists()
+
+
+def test_the_logon_unit_on_linux_is_printed_not_written(repo, phasekit, tmp_path):
+    python_only(phasekit)
+    name = task_name(tmp_path)
+    home = tmp_path / "home-linux"
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Push", "-Config", str(repo / "phasekit.json"),
+                                "-TaskName", name, "-DryRun", "-Platform", "linux", home=home)
+    assert code == 0, out
+    assert f"Registering {name} (a systemd user unit) would:" in out, out
+    assert f"{name}.service:" in out, out
+    for text in ("    Type=simple", "    KillMode=process", "    WantedBy=default.target", "    Environment=",
+                 "-m phasekit.resilience resume-at-logon -Run -Done ", " -Push -DelayMinutes 2",
+                 "run   systemctl --user daemon-reload", f"run   systemctl --user enable {name}.service"):
+        assert text in out, (text, out)
+    assert not home.exists()
+
+
+def test_the_watchdog_task_is_printed_not_registered(repo, phasekit, tmp_path):
+    python_only(phasekit)
+    name = task_name(tmp_path)
+    code, out = resilience_tool(phasekit, "watchdog", "-Install", "-Config", str(repo / "phasekit.json"),
+                                "-TaskName", name, "-EveryMinutes", "20", "-DryRun", "-Platform", "windows")
+    assert code == 0, out
+    assert f"Registering {name} (Windows Task Scheduler) would:" in out, out
+    for text in ("<Interval>PT20M</Interval>", "<Duration>P3650D</Duration>",
+                 "<ExecutionTimeLimit>PT10M</ExecutionTimeLimit>",
+                 "-m phasekit.resilience watchdog -Once -MaxRestarts 3 -WindowMinutes 180 -Config "):
+        assert text in out, (text, out)
+    assert no_such_task(name)
+
+
+def test_the_watchdog_off_windows_points_at_cron_as_the_script_does(repo, phasekit, tmp_path):
+    python_only(phasekit)
+    code, out = resilience_tool(phasekit, "watchdog", "-Install", "-Config", str(repo / "phasekit.json"),
+                                "-TaskName", task_name(tmp_path), "-DryRun", "-Platform", "linux")
+    assert code == 1, out
+    assert "Registering the check is Task Scheduler here, and this is not Windows." in out, out
+    assert "*/15 * * * *" in out and "-m phasekit.resilience watchdog -Once -Config <config>" in out, out
+
+
+def test_another_platform_is_for_a_dry_run_only(repo, phasekit, tmp_path):
+    python_only(phasekit)
+    other = "linux" if os.name == "nt" else "windows"
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Config", str(repo / "phasekit.json"),
+                                "-TaskName", task_name(tmp_path), "-Platform", other)
+    assert code == 1, out
+    assert f"-Platform {other} is for a dry run only" in out, out
+    assert no_such_task(task_name(tmp_path))
+
+
+def test_the_logon_run_does_nothing_once_the_sequence_has_finished(repo, phasekit, state):
+    python_only(phasekit)
+    done = state.log_dir / "auto-finished.txt"
+    write(done, "finished\n")
+    # No -DelayMinutes, as the Windows task runs it: no wait at all. The bound is far below the
+    # 2-minute default of -Install, which a wait here would sit out.
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Run", "-Done", str(done), "-Config",
+                                str(repo / "phasekit.json"), timeout=90)
+    assert code == 0, out
+    assert "Detached:" not in out
+    assert calls(phasekit) == [] and state.runner() is None
 
 
 # ===========================================================================
