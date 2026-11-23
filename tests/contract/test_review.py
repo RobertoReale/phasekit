@@ -224,11 +224,15 @@ def test_a_claude_and_an_agy_reviewer_together(repo, phasekit):
 
 # --- inside auto -----------------------------------------------------------------------
 
+# `auto` is the sequence (PLAN.md 3.14), and it runs targets (3.13): these tests also wait for
+# those areas under --impl python.
+
 
 def auto(phasekit, **env):
     return phasekit("auto", env={k: str(v) for k, v in env.items()})
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_merges_on_a_passing_review(empty_repo, phasekit, state):
     add_plan(empty_repo, settings={"review": True}, good=True)
     r = auto(phasekit, PK_REVIEWS="PASS")
@@ -239,6 +243,7 @@ def test_auto_merges_on_a_passing_review(empty_repo, phasekit, state):
         "A.1 : independent review", "A.1 : review PASS", "A.1 : merging - the gates run first"]), state.journal()
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_stops_on_a_failing_review(empty_repo, phasekit, state):
     add_plan(empty_repo, settings={"review": True}, good=True)
     r = auto(phasekit, PK_REVIEWS="FAIL")
@@ -254,6 +259,7 @@ def test_auto_stops_on_a_failing_review(empty_repo, phasekit, state):
     assert any("A.1 : review FAIL" in line for line in state.journal())
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_stops_on_a_tampered_review(empty_repo, phasekit, state):
     add_plan(empty_repo, settings={"review": True}, good=True)
     r = auto(phasekit, PK_TAMPER=1, PK_REVIEWS="PASS")
@@ -265,6 +271,7 @@ def test_auto_stops_on_a_tampered_review(empty_repo, phasekit, state):
     assert any("A.1 : review TAMPERED" in line for line in state.journal())
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_leaves_an_inconclusive_review_to_the_gates(empty_repo, phasekit, state):
     add_plan(empty_repo, settings={"review": True}, good=True)
     r = auto(phasekit, PK_REVIEWS="NONE")
@@ -273,6 +280,7 @@ def test_auto_leaves_an_inconclusive_review_to_the_gates(empty_repo, phasekit, s
     assert any("A.1 : review inconclusive - the gates decide alone" in line for line in state.journal())
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_inconclusive_review_and_failing_gates_stop(repo, phasekit, state):
     set_config(repo, review=True)
     r = auto(phasekit, PK_REVIEWS="NONE")
@@ -281,6 +289,7 @@ def test_auto_inconclusive_review_and_failing_gates_stop(repo, phasekit, state):
     assert "gate(s) failing" in state.stopped()
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_without_review_asks_no_reviewer(empty_repo, phasekit):
     add_plan(empty_repo, good=True)
     r = auto(phasekit)
@@ -288,6 +297,7 @@ def test_auto_without_review_asks_no_reviewer(empty_repo, phasekit):
     assert calls(phasekit) == ["run sonnet medium"]
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_agy_reviewer_refused_once_is_resumed_and_its_verdict_counts(repo, phasekit, state):
     set_config(repo, review=True, reviewModel="agy:gemini-fake")
     r = auto(phasekit, PK_AGY_DENY=1, PK_REVIEWS="FAIL")
@@ -298,6 +308,7 @@ def test_auto_agy_reviewer_refused_once_is_resumed_and_its_verdict_counts(repo, 
     assert any("A.1 : the review was refused a command - resumed once" in line for line in state.journal())
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_agy_reviewer_refused_twice_leaves_it_to_the_gates(empty_repo, phasekit, state):
     add_plan(empty_repo, settings={"review": True, "reviewModel": "agy:gemini-fake"}, good=True)
     r = auto(phasekit, PK_AGY_DENY=2, PK_REVIEWS="FAIL")
@@ -307,6 +318,7 @@ def test_auto_agy_reviewer_refused_twice_leaves_it_to_the_gates(empty_repo, phas
     assert any("A.1 : review inconclusive - the gates decide alone" in line for line in state.journal())
 
 
+@pytest.mark.area("runs", "sequence")
 def test_auto_two_reviewers_reject_then_pass_after_a_fix_round(empty_repo, phasekit):
     add_plan(empty_repo, settings={"review": True, "reviewModel": ["opus", "agy:gemini-fake"], "fixRounds": ["same"]},
              good=True)

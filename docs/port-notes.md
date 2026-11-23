@@ -1678,3 +1678,100 @@ the parts that live in the areas it already has.
   - **Hand checks, not tests:** Python's `invoke_agent` against the Python fake with
     `PK_STREAM_FAULT=1` raises `ValueError`, stops the fake and writes the traceback under the
     header. With `PK_LOG_HOLD=1` it logs all 200 lines and exits 0.
+
+## 3.12 Review, fix rounds and the arbiter
+
+- **`src/phasekit/review.py`** (new) ports, from `lib/PhaseKit.ps1`:
+  - `Test-ReviewWanted` (`review_wanted`) and `Get-FixRounds` (`fix_rounds`);
+  - `Get-ReviewPrompt` (`review_prompt`, with `$script:ReviewDiffMaxChars`);
+  - `ConvertFrom-ReviewVerdict` (`review_verdict`) and `Get-RejectionMessage`
+    (`rejection_message`);
+  - `Get-ArbiterPrompt` (`arbiter_prompt`), `ConvertFrom-ArbiterDecision` (`arbiter_decision`)
+    and `Add-ArbiterDecision` (`add_arbiter_decision`).
+
+  From `bin/phasekit.ps1` it ports `Invoke-Review` (`review`), `Invoke-OneReview`
+  (`one_review`), `Invoke-Arbiter` (`arbiter`) and `Resume-RefusedReadOnlyRun`
+  (`resume_refused_read_only_run`). The task does not name the last one, but it is the single
+  resumption of 1.8 that the task asks for.
+- **`review` is wired** in `cli.py` (`run_review`): "Which target?", `Initialize-Run`, the machine
+  kept awake, the findings printed, exit 0 only on PASS.
+- **Read-only (invariant 7) is kept as pwsh keeps it:**
+  - A Claude reviewer or arbiter gets the same `--allowedTools` and `--disallowedTools` lists.
+  - An `agy:` one runs with `--mode plan`, through `models.convert_to_agent_command`, and its
+    prompt carries `Get-AgyReadOnlyNote`. An `agy:` reviewer also gets the diff in its prompt,
+    cut at a line end after 20,000 UTF-16 units.
+  - `HEAD` and `git status --porcelain` are compared before and after. A change makes the
+    review TAMPERED and voids the arbiter's decision.
+  - A refused `agy` run is resumed once. A second refusal gives no verdict.
+- **Not wired yet, deliberately:** the fix-round loop and the arbiter step (`Invoke-ArbiterStep`,
+  the `decisions.md` write) live inside `Invoke-Auto`. They are wired with the sequence (3.14),
+  which calls `review.review`, `fix_rounds`, `rejection_message`, `arbiter` and
+  `add_arbiter_decision`.
+- **Deviation: the nine `auto` tests of `test_review.py` are re-marked.** The file is marked
+  `review` only, but its `test_auto_*` tests drive `auto`, which is the sequence (3.14) running
+  targets (3.13). They now also carry `area("runs", "sequence")`, as the `auto` tests of 3.8 and
+  3.10 do, and still run and pass under pwsh. `test_arbiter.py` was already marked
+  `review, sequence`.
+- **Line endings, as in 3.7:** pwsh's here-strings carry the checkout's CRLF, and Python's prompts
+  use LF.
+- **The git output that goes into a prompt** (the diff and its `--stat`) and the tamper check's
+  `rev-parse` and `status` are read with a local `_native_lines`. It splits on `\r\n`, `\r` and
+  `\n`, as pwsh reads a native command's lines.
+- **What the contract tests cover:**
+  - `test_review.py`, the 18 tests that now run under `--impl python`, all passing:
+    - one reviewer: `test_review_needs_a_target`, `test_a_passing_review`,
+      `test_a_failing_review_prints_its_findings`, `test_a_review_with_no_verdict_is_inconclusive`,
+      `test_a_reviewer_that_changes_the_repository_is_tampered` (TAMPERED),
+      `test_the_reviewer_model_and_effort_come_from_the_config`,
+      `test_the_reviewer_is_asked_for_a_verdict_line`, `test_a_review_changes_nothing`;
+    - several reviewers: `test_several_reviewers_are_asked_in_turn`,
+      `test_one_rejection_among_several_fails_and_names_its_reviewer`,
+      `test_every_rejection_is_reported`, `test_a_pass_and_no_verdict_passes`,
+      `test_no_verdict_from_any_reviewer_is_inconclusive`,
+      `test_a_tampering_reviewer_ends_the_review`;
+    - Antigravity: `test_an_agy_reviewer_runs_read_only`,
+      `test_an_agy_reviewer_refused_a_command_is_resumed_once`,
+      `test_an_agy_reviewer_refused_twice_is_not_resumed_again`,
+      `test_a_claude_and_an_agy_reviewer_together`.
+  - The nine `test_auto_*` tests of `test_review.py` and the whole of `test_arbiter.py` wait for
+    3.13 and 3.14.
+  - With `review` in `ported.txt`, `test_config.py` also runs
+    `test_a_single_review_model_and_the_review_defaults`,
+    `test_the_models_summary_reads_every_switch` and the four cases of
+    `test_a_one_element_array_takes_its_elements_truthiness` under `--impl python`. All pass.
+- **Hand checks, not tests:**
+  - **The pure functions, against pwsh.** Each was run on the same inputs in both implementations
+    and compared after CRLF was folded to LF. 0 differences. The inputs:
+    - `ConvertFrom-ReviewVerdict` and `ConvertFrom-ArbiterDecision` on 14 texts: empty; bold,
+      quoted and lowercase verdict lines; `PASSED`; a quoted earlier line; findings before the
+      line; 400 findings with non-BMP characters, past the 6,000 cap; a short ANSWER; ESCALATE.
+    - `Get-RejectionMessage`, both kinds, with and without a round.
+    - `Get-FixRounds` on `same`, `""`, `opus`, ` opus/xhigh ` and `agy:gemini-x/high`.
+    - `Get-ReviewPrompt`, on this repository's own config and plan:
+      - a Claude reviewer with a previous review;
+      - an agy reviewer with a 30,690-unit diff full of surrogate pairs and a `--stat`;
+      - a target that is not in the plan.
+    - `Get-ArbiterPrompt` with a 3,100-character question, and an agy arbiter with none.
+    - `Add-ArbiterDecision`, twice, into an empty folder. The bytes of `decisions.md` matched once
+      the time was masked.
+
+    The first run found the rejection message one blank line too long, and that was fixed.
+  - **`review` end to end.** These cases were run under both implementations, and their output
+    and the prompts the fakes recorded were compared:
+    - a FAIL;
+    - an agy reviewer refused once;
+    - a Claude and an agy reviewer that both give no verdict.
+
+    Only commit hashes, session ids and clock times differed.
+  - **`arbiter` against the fakes, from Python only** (it has no command until 3.14):
+    - ANSWER, ESCALATE and NONE gave the right decision and text.
+    - TAMPER gave NONE, "the repository changed while the arbiter ran".
+    - An agy arbiter refused once ran as `agy-arbiter gemini-fake plan` twice, the second time
+      with the refusal note, and then answered.
+- **Noticed, not acted on:**
+  - `git.git()` splits its output with `str.splitlines()`. That also splits on `\f`, `\v`,
+    `\x1c`-`\x1e`, `\x85`, `\u2028` and `\u2029`, where pwsh splits only on line ends. No
+    contract test reaches the difference. `review.py` does not use `git.git()` for the diff for
+    this reason.
+  - A reviewer that fails ("the reviewer failed: <message>") reports Python's exception text,
+    which is not .NET's. No contract test reads that message.
