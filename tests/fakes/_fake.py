@@ -175,6 +175,23 @@ def tick_a1():
         f.write(plan)
 
 
+def tick_target(target):
+    """Tick `target` in PLAN.md, leaving the rest of the file byte for byte."""
+    with open("PLAN.md", encoding="utf-8-sig", newline="") as f:
+        plan = f.read()
+    plan = re.sub(r"- \[ \] " + re.escape(target) + r"\b", "- [x] " + target, plan, flags=re.IGNORECASE)
+    with open("PLAN.md", "w", encoding="utf-8", newline="") as f:
+        f.write(plan)
+
+
+def branch_target():
+    """The target of the plan/phase-<target> branch the agent runs on, or '' on any other."""
+    head = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
+                          check=False).stdout.strip()
+    m = re.match(r"^plan/phase-(.+)$", head)
+    return m.group(1) if m else ""
+
+
 def git(*args):
     """git, its output discarded (`git ... 2>&1 | Out-Null`)."""
     subprocess.run(["git"] + list(args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)

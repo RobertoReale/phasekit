@@ -17,6 +17,8 @@ INCONCLUSIVE review leaves the decision to the gates; FAIL and TAMPERED stop it.
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -190,6 +192,41 @@ def test_an_agy_reviewer_runs_read_only(repo, phasekit):
     assert AGY_FINDING in r.lines
 
 
+# The six commands measured against agy 1.5.11 (PLAN.md 1.8), with what agy did with each, then
+# what the rule is for: nothing that writes, runs another program, pipes, redirects or
+# substitutes. The same list as "the allow rule" of tests/antigravity-readonly.tests.ps1. agy
+# matches a command() rule against the whole command line, and Python's re reads this regex as
+# .NET does.
+MEASURED = {
+    "git log --oneline -1": True,
+    "git status; git log --stat -1": True,
+    "git status && git log --oneline -1": True,
+    'git log -1 --format="%h %s"': True,
+    "git log --oneline -1; Get-Date -Format yyyy": False,
+    "git log --oneline -1 | Select-Object -First 1": False,
+    "git commit -m x": False,
+    "git status > out.txt": False,
+    "git log $(Remove-Item x)": False,
+    "git show `whoami`": False,
+    "git log; git push": False,
+    "Remove-Item -Recurse .; git status": False,
+    "git status\ngit push": False,
+}
+
+
+def test_the_agy_reviewers_rule_allows_the_measured_read_only_chains_and_nothing_else(repo, phasekit):
+    set_config(repo, reviewModel="agy:gemini-fake")
+    work_branch(repo)
+    review(phasekit, PK_REVIEWS="PASS")
+    sent = [json.loads(line) for line in phasekit.fake_file("settings.txt").splitlines() if line.strip()]
+    assert len(sent) == 1, sent
+    rules = sent[0]["permissions"]["allow"]
+    assert len(rules) == 1 and rules[0].startswith("command(regex:") and rules[0].endswith(")"), rules
+    rule = rules[0][len("command(regex:"):-1]
+    assert rule.startswith("^") and rule.endswith("$"), rule
+    assert {command: re.search(rule, command) is not None for command in MEASURED} == MEASURED, rule
+
+
 def test_an_agy_reviewer_refused_a_command_is_resumed_once(repo, phasekit):
     set_config(repo, reviewModel="agy:gemini-fake")
     work_branch(repo)
@@ -220,6 +257,47 @@ def test_a_claude_and_an_agy_reviewer_together(repo, phasekit):
     assert r.code == 1, r.output
     assert calls(phasekit) == ["review opus high", "agy-review gemini-fake plan"]
     assert "[reviewer agy:gemini-fake]" in r.lines
+
+
+# A reviewer that cannot even start (PLAN.md 1.11). Measured on 2026-11-18: an agy reviewer
+# given a 40,000-character diff on its command line failed with "The filename or extension is
+# too long", and that error erased the Claude reviewer's verdict. Prompts now go through a file,
+# so the same failure is made here with a model name past Windows' 32,767-character command line:
+# a valid "agy:<id>", which nothing checks against `agy models` before a review starts.
+UNSTARTABLE = "agy:" + "x" * 40000
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 32,767-character command line is Windows'")
+def test_a_reviewer_that_fails_to_start_does_not_erase_another_reviewers_verdict(repo, phasekit):
+    set_config(repo, reviewModel=["sonnet", UNSTARTABLE])
+    work_branch(repo)
+    r = review(phasekit, PK_REVIEWS="PASS")
+    assert r.code == 0, r.output[:4000]
+    assert calls(phasekit) == ["review sonnet high"]
+    assert "  Review verdict: PASS" in r.lines, r.output[:4000]
+
+    (phasekit.fake_dir / "calls.txt").unlink()
+    r = review(phasekit, PK_REVIEWS="FAIL")
+    assert r.code == 1, r.output[:4000]
+    assert calls(phasekit) == ["review sonnet high"]
+    assert "  Review verdict: FAIL" in r.lines, r.output[:4000]
+    assert CLAUDE_FINDING in r.lines, r.output[:4000]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 32,767-character command line is Windows'")
+def test_a_lone_reviewer_that_fails_to_start_is_inconclusive_with_the_error(repo, phasekit):
+    set_config(repo, reviewModel=UNSTARTABLE)
+    work_branch(repo)
+    r = review(phasekit, PK_REVIEWS="PASS")
+    shown = re.sub("x{50,}", "<x>", r.output)
+    assert r.code == 1, shown
+    assert calls(phasekit) == []
+    # The error is the finding, and the reviewer's log keeps it.
+    assert any(line.startswith("  [phasekit] The reviewer failed: ") for line in r.lines), shown
+    assert any(line.startswith("the reviewer failed: ") for line in r.lines), shown
+    logs = list((repo / ".phasekit" / "logs").glob("review-A.1-*.log"))
+    assert len(logs) == 1, logs
+    assert "The reviewer failed: " in logs[0].read_text(encoding="utf-8-sig", errors="replace")
 
 
 # --- inside auto -----------------------------------------------------------------------

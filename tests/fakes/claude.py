@@ -7,6 +7,8 @@ It speaks the stream-json the runner reads and does, in the current directory, w
 kind of call would do:
 
   run      (no --resume)       commits the target's work and ticks its ledger box
+                               (A.1's in work.txt; on the plan/phase-<target> branch of any
+                               other target, that target's in work-<target>.txt)
   resume   (--resume)          a fix round: on the call PK_FIX_AT names (1 = first),
                                creates good.txt and commits it
   review   (--allowedTools)    answers with the next verdict from PK_REVIEWS
@@ -30,8 +32,8 @@ import uuid
 
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _fake import (add_content, arguments, count_calls, env, get_arg, git, has_arg,  # noqa: E402
-                   list_env, read_prompt, set_content, setup_output, tick_a1)
+from _fake import (add_content, arguments, branch_target, count_calls, env, get_arg, git,  # noqa: E402
+                   has_arg, list_env, read_prompt, set_content, setup_output, tick_a1, tick_target)
 
 
 ORPHAN = r"""
@@ -437,10 +439,19 @@ def main():
             text = ("Read the plan and the code.\n\nDECISION: ANSWER\nTake option (a): the plan supports it "
                     "and nothing visible changes. Finish the task, run the gates, commit.")
     elif kind == "run":
-        set_content("work.txt", "work")
-        tick_a1()
-        git("add", "-A")
-        git("commit", "-q", "-m", "feat: A.1")
+        # A sequence of several targets (PLAN.md 4.7): each target other than A.1, on its own
+        # branch, gets a work file and a ledger box of its own, so it has something to commit.
+        other = branch_target()
+        if other and other.lower() != "a.1":
+            set_content("work-%s.txt" % other, "work")
+            tick_target(other)
+            git("add", "-A")
+            git("commit", "-q", "-m", "feat: %s" % other)
+        else:
+            set_content("work.txt", "work")
+            tick_a1()
+            git("add", "-A")
+            git("commit", "-q", "-m", "feat: A.1")
         # PK_FINAL: the final message in place of the usual one, so a test can end it with
         # the LESSONS block it needs (tests/contract/test_lessons.py).
         text = env("PK_FINAL") or "Done.\n\nLESSONS\nNONE"

@@ -90,7 +90,7 @@ and writes the stream-json the runner reads.
 
 | Kind | Recognised by | What it does |
 |---|---|---|
-| `run` | no `--resume` | writes `work.txt`, ticks `A.1` in `PLAN.md`, commits |
+| `run` | no `--resume` | writes `work.txt`, ticks `A.1` in `PLAN.md`, commits. The Python fake, on the `plan/phase-<target>` branch of any other target, writes `work-<target>.txt` and ticks that target instead, so a sequence of several targets has something to commit for each (`tests/contract/test_auto.py`, PLAN.md 4.7) |
 | `resume` | `--resume <id>` | a fix round: on the call `PK_FIX_AT` names, writes `good.txt` and commits |
 | `review` | `--allowedTools` | answers the next verdict from `PK_REVIEWS` |
 | `arbiter` | `--allowedTools`, and the prompt says "You are the ARBITER" | answers as `PK_ARBITER` says |

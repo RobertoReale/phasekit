@@ -23,7 +23,9 @@ end it, with `phasekit account b` (docs/port-notes.md, 2.5).
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -31,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import add_plan, contains_in_order, git, write
+from conftest import add_plan, contains_in_order, git, guard_fakes, kill_tree, write
 
 pytestmark = pytest.mark.area("limits")
 
@@ -267,6 +269,74 @@ def test_a_lost_agy_login_skips_agy_and_the_run_goes_on(empty_repo, phasekit, st
     assert any(f"login gone on {FALLBACK} - handing over to haiku" in line for line in journal), journal
     assert "that CLI's login is gone" in phasekit.fake_file("prompts.txt").split("=== run\n")[-1]
     assert (phasekit.fake_file("stdin.txt") or "").strip() == "eof"
+
+
+def journal_has(state, text: str) -> bool:
+    return any(text in line for line in (state.journal() or []))
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasekit, state):
+    """
+    PLAN.md 1.14: agy's "Individual quota reached ... Resets in 4h34m50s" sets the wait, as
+    Claude's reset time does; the fixed waitMinutes is for a refusal that names no time. The
+    wait is in the journal with its end. Four and a half hours are not waited out: the runner
+    is stopped once its wait is written down. Mirrors tests/models-agy-login.tests.ps1.
+    """
+    add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
+    env = phasekit.environment({"PK_CLAUDE_LIMIT": "1", "PK_AGY_LIMIT": "1", "PK_AGY_RESET": "4h34m50s"})
+    guard_fakes(env)
+    proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
+    try:
+        deadline = time.monotonic() + 300
+        while proc.poll() is None and time.monotonic() < deadline and not journal_has(state, "Usage limit reached. Waiting"):
+            time.sleep(0.5)
+        waiting = proc.poll() is None
+    finally:
+        kill_tree(proc)
+        proc.wait(timeout=60)
+    assert waiting, "the runner ended instead of waiting"
+    assert calls(phasekit)[:2] == ["run sonnet medium", "agy-fresh claude-opus-fake "], calls(phasekit)
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~\d\d:\d\d",
+                         line) for line in state.journal()), state.journal()
+    assert "[phasekit] Usage limit reached. Waiting 277 min (until the announced reset)" in phase_logs(state)
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its_own(empty_repo, phasekit, state):
+    """
+    PLAN.md 1.14, measured on 2026-11-21: both account directories held the same login, so both
+    were spent, and the runner waited on one of them. When main's directory is logged into a
+    subscription of its own, the wait sees it within a minute, without anyone typing `phasekit
+    account`, switches to it and says so in the journal. Mirrors tests/models-account-wait.tests.ps1.
+    """
+    add_plan(empty_repo, {"switchAccounts": True}, good=True)
+    home = add_accounts(phasekit)
+    for d in (".claude", ".claude-b"):
+        write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "shared-login" } }\n')
+    # Chosen by name, so the run sets CLAUDE_CONFIG_DIR and the fake reads that directory's login.
+    assert phasekit("account", "main").code == 0
+    result = {}
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_LOGINS="shared-login")))
+    runner.start()
+    deadline = time.monotonic() + 300
+    while runner.is_alive() and time.monotonic() < deadline and not journal_has(state, "Usage limit reached. Waiting"):
+        time.sleep(0.5)
+    assert journal_has(state, "Usage limit reached. Waiting"), state.journal()
+    time.sleep(2)
+    write(home / ".claude" / ".claude.json", '{ "oauthAccount": { "accountUuid": "main-own-login" } }\n')
+    relogged = time.monotonic()
+    runner.join(timeout=600)
+    assert not runner.is_alive()
+    assert "r" in result, "the runner never ended: the wait went on after main got a login of its own"
+    r = result["r"]
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert accounts_used(phasekit)[-1] == ".claude", accounts_used(phasekit)
+    assert journal_has(state, "account main is usable again - switched to it, the wait on b ends"), state.journal()
+    # The wait looks every 60 s; a loaded machine gets a margin, never the 10 hours to "resets 9pm".
+    assert time.monotonic() - relogged < 180
 
 
 # --- limitFallback ------------------------------------------------------------------------

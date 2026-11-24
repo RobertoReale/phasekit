@@ -100,6 +100,8 @@ def test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_throw
         # The agent was stopped with the error, not left working with nobody reading it.
         assert len(pids) == 1, pids
         assert not alive(pids[0])
+        # Not waited out either: an agent nobody stopped writes outlasted.txt when its 90 s end.
+        assert phasekit.fake_file("outlasted.txt") == ""
         lines = log_lines(state, state.logs("phase", "A.1")[-1])
         assert any("Reading part 20 of the sources." in line for line in lines)
         assert STREAM_FAULT not in lines

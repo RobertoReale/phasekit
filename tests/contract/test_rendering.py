@@ -267,3 +267,40 @@ def test_dashboard_finished(sandbox, phasekit):
     write(logs / "auto-finished.txt", "Finished: A.1, A.2, A.3.\n")
 
     check_dashboard("dashboard-finished.txt", phasekit, repo)
+
+
+# Two rate_limit_event lines shaped as Claude Code sends them with every request since
+# 2026-11-18 (PLAN.md 1.12): both allowance windows in unifiedWindows, under a top level that
+# names only the five-hour one and gives no share. The five-hour window resets at 12:00, the
+# weekly one on Saturday 13/06 at 12:00, on this machine's wall clock.
+def unified_event(five: float, week: float) -> str:
+    five_at, week_at = int(datetime(2026, 6, 10, 12, 0).timestamp()), int(datetime(2026, 6, 13, 12, 0).timestamp())
+    return ('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed",'
+            f'"resetsAt":{five_at},"rateLimitType":"five_hour","overageStatus":"allowed","isUsingOverage":false,'
+            f'"unifiedWindows":{{"five_hour":{{"utilization":{five},"resetsAt":{five_at},"status":"allowed"}},'
+            f'"seven_day":{{"utilization":{week},"resetsAt":{week_at},"status":"allowed"}}}}}},'
+            '"uuid":"0c1d2e3f-0000-4000-8000-000000000099","session_id":"5e6fb40d-de60-4057-a589-2495874c0fae"}')
+
+
+def utc_stamp(wall: datetime) -> str:
+    """A line's timestamp as Claude Code writes it, in UTC with a Z, for a wall-clock time here."""
+    return wall.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_dashboard_shows_both_windows_from_the_latest_reading(sandbox, phasekit):
+    # A.1's log read the five-hour window alone at 31%; A.2's, later, read both windows twice.
+    # The reading shown is the latest, with the time of its line, not of the log.
+    repo, logs = dashboard_repo(sandbox)
+    a2 = "\n".join([
+        "[phasekit] account main",
+        '{"type":"assistant","timestamp":"%s","message":{"content":[]}}' % utc_stamp(datetime(2026, 6, 10, 10, 10, 0)),
+        unified_event(0.5, 0.1),
+        '{"type":"assistant","timestamp":"%s","message":{"content":[]}}' % utc_stamp(datetime(2026, 6, 10, 10, 20, 15)),
+        unified_event(0.62, 0.14),
+    ]) + "\n"
+    put_log(logs / "phase-A.2-20260610-100500.log", a2, datetime(2026, 6, 10, 10, 26, 0))
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    accounts = [line for line in out.splitlines() if line.lstrip().startswith("accounts")]
+    assert accounts == ["  accounts   main   5h 62% (resets 12:00)   week 14% (resets Sat 12:00)   read 10:20"], out

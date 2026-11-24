@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import add_plan, contains_in_order, git
+from conftest import add_plan, contains_in_order, git, write
 
 pytestmark = pytest.mark.area("sequence", "resilience")
 
@@ -254,3 +254,45 @@ def test_a_target_that_ends_without_committing_twice_stops(empty_repo, phasekit,
     assert not merged(empty_repo)
     assert sum("ended without committing - reply" in line for line in state.journal()) == 1
     assert state.stopped().startswith("Unattended sequence stopped at A.1\n")
+
+
+# --- a sequence of several targets (PLAN.md 4.7) -----------------------------------------
+
+THREE = "\n\n".join(
+    f"### A.{n} - {title}\n\n**Problem.** {problem}\n\n**Done when.** {done}"
+    for n, title, problem, done in (
+        (1, "Add a setting", "Users want to choose the interval.", "the setting is stored and read."),
+        (2, "Read it back", "The setting is never read.", "the interval follows the setting."),
+        (3, "Show it", "Nobody can see the setting.", "the setting is shown."),
+    ))
+
+
+@pytest.mark.area("review", "models", "streams", "runs")
+def test_a_sequence_of_three_targets_merges_each_in_turn(empty_repo, phasekit, state):
+    # Each target on its own branch, reviewed by an agy reviewer: A.1's is refused a command
+    # and resumed once (1.8), A.2's rejects the work and a fix round in the same conversation
+    # mends it, A.3's passes. Every branch is merged, in order, and every box is ticked.
+    add_plan(empty_repo, {"autoSequence": ["A.1", "A.2", "A.3"], "review": True,
+                          "reviewModel": "agy:gemini-fake", "fixRounds": ["same"]}, section=THREE, good=True)
+    plan = empty_repo / "PLAN.md"
+    write(plan, plan.read_text(encoding="utf-8").replace(
+        "- [ ] A.1 the only task", "- [ ] A.1 the first\n- [ ] A.2 the second\n- [ ] A.3 the third"))
+    git(empty_repo, "commit", "-q", "-am", "three targets")
+    r = auto(phasekit, PK_AGY_DENY=1, PK_REVIEWS="PASS,FAIL")
+    assert r.code == 0, r.output
+    review = "agy-review gemini-fake plan"
+    assert calls(phasekit) == ["run sonnet medium", review, review,
+                               "run sonnet medium", review, "resume sonnet medium", review,
+                               "run sonnet medium", review]
+    merges = git(empty_repo, "log", "main", "--merges", "--format=%s").splitlines()
+    assert merges == [f"Merge branch 'plan/phase-A.{n}'" for n in (3, 2, 1)], merges
+    assert state.ledger() == {"A.1": True, "A.2": True, "A.3": True}
+    assert contains_in_order(state.journal(), [
+        "walking 3 target(s): A.1, A.2, A.3",
+        "A.1 : the review was refused a command - resumed once",
+        "A.1 : merged",
+        "A.2 : merged",
+        "A.3 : merged",
+        "sequence complete - every target ran, verified and merged",
+    ], lambda line, want: want in line), state.journal()
+    assert state.finished() is not None and state.stopped() is None

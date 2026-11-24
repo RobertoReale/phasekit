@@ -263,3 +263,33 @@ def test_an_agy_model_gets_the_working_discipline_note(repo, phasekit):
     assert "\nWORKING DISCIPLINE: stay strictly inside this task's scope;" in got, got
     assert "CONTEXT:" not in got, got
     assert phasekit.fake_file("calls.txt") == ""
+
+
+# --- a prompt longer than the command line (PLAN.md 1.11) --------------------------------
+
+# Measured on 2026-11-18: claude.exe and agy.exe start with at most 32,766 characters of
+# command line (CreateProcessW's limit), and cmd.exe's is 8,191. A prompt past 8,000 characters
+# goes to a file in the log folder, the command line gets a short prompt naming it, and the file
+# is gone when the run ends. The fakes read that file as the real agents are told to, and record
+# it in promptfiles.txt (tests/README.md). Mirrors tests/longprompt.tests.ps1.
+LONG_BLOCK = "\n".join(f"Line {i:05d} of a prompt too long for any command line, kept whole to the last one."
+                       for i in range(1, 801))
+
+
+@pytest.mark.area("prompt", "streams", "runs", "sequence")
+@pytest.mark.parametrize("model", ["sonnet", "agy:gemini-fake"])
+def test_a_prompt_longer_than_the_command_line_reaches_the_agent_whole(empty_repo, phasekit, state, model):
+    assert len(LONG_BLOCK) > 60000
+    add_plan(empty_repo, {"model": model}, good=True)
+    write(empty_repo / "PROMPTS.md", "# Prompts\n\n## task\n\n```\nDo {{TASK}}.\n" + LONG_BLOCK + "\n```\n")
+    git(empty_repo, "commit", "-q", "-am", "a long prompt")
+    r = phasekit("auto")
+    assert r.code == 0, r.output
+    assert "Merge branch" in git(empty_repo, "log", "main", "--oneline")
+    seen = phasekit.fake_file("prompts.txt").replace("\r\n", "\n")
+    assert LONG_BLOCK in seen
+    via = [line for line in phasekit.fake_file("promptfiles.txt").splitlines() if line.strip()]
+    assert len(via) == 1, via
+    assert int(via[0].split(" ")[0]) <= 8000, via
+    assert re.fullmatch(r"prompt-A\.1-\d{8}-\d{6}\.md", Path(via[0].split(" ", 1)[1]).name), via
+    assert not list(state.log_dir.glob("prompt-*.md"))
