@@ -41,6 +41,22 @@ try {
     Test-Case 'an executable alone has no arguments' (Split-CommandLineArgs 'pwsh') ''
     Test-Case 'nothing recorded, nothing to relaunch' (Split-CommandLineArgs '') ''
 
+    Write-Host 'relaunching a runner of either implementation (PLAN.md 4.1)'
+    $own = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\a b\bin\phasekit.ps1" auto -Push'
+    $r = Get-ResumeArguments -CommandLine $own -ScriptPath 'C:\x y\bin\phasekit.ps1'
+    Test-Case "a pwsh runner's arguments, as they are" $r.arguments '-NoProfile -ExecutionPolicy Bypass -File "C:\a b\bin\phasekit.ps1" auto -Push'
+    Test-Case 'are this implementation''s' $r.other $false
+    $policy = if ($IsWindows) { '-ExecutionPolicy Bypass ' } else { '' }
+    $r = Get-ResumeArguments -CommandLine '"C:\Py 3\python.exe" -m phasekit auto -Config "C:\a b\phasekit.json" -Push' -ScriptPath 'C:\x y\bin\phasekit.ps1'
+    Test-Case "a Python runner's go after this script" $r.arguments "-NoProfile $($policy)-File `"C:\x y\bin\phasekit.ps1`" auto -Config `"C:\a b\phasekit.json`" -Push"
+    Test-Case 'and are the other implementation''s' $r.other $true
+    $r = Get-ResumeArguments -CommandLine '/usr/bin/python3 -m phasekit' -ScriptPath '/opt/pk/bin/phasekit.ps1'
+    Test-Case 'a Python runner with no arguments' $r.arguments "-NoProfile $($policy)-File /opt/pk/bin/phasekit.ps1"
+    $r = Get-ResumeArguments -CommandLine 'pwsh -File C:\pk\bin\phasekit.ps1 auto -Model phasekit -m phasekit' -ScriptPath 'C:\x\phasekit.ps1'
+    Test-Case 'a pwsh runner that names the module is still pwsh''s' $r.other $false
+    $r = Get-ResumeArguments -CommandLine '' -ScriptPath 'C:\x\phasekit.ps1'
+    Test-Case 'nothing recorded, still nothing to relaunch' $r.arguments ''
+
     Write-Host 'a stale git lock'
     $repo = Join-Path $root 'repo'
     New-Item -ItemType Directory -Force -Path (Join-Path $repo '.git') | Out-Null

@@ -5147,6 +5147,35 @@ function Split-CommandLineArgs {
     return $s.Substring($space + 1).Trim()
 }
 
+function Get-ResumeArguments {
+    <#
+        What a resume hands this pwsh to start the paused runner again: the arguments of the
+        command line the runner was started with (Split-CommandLineArgs). A runner the Python
+        implementation started - `python -m phasekit auto ...` - cannot be handed to pwsh as
+        it is: its phasekit arguments go after this script instead, the way Start-Detached
+        starts a runner, so the sequence carries on in this implementation. A project can
+        switch implementation while paused (invariant 4, PLAN.md 4.1). .other says so.
+    #>
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $CommandLine,
+        [Parameter(Mandatory)] [string] $ScriptPath
+    )
+
+    $argLine = Split-CommandLineArgs -CommandLine $CommandLine
+    # A pwsh runner names this script; only a command line that does not, and runs the
+    # phasekit module, is the other implementation's.
+    if ($argLine -match '(?i)phasekit\.ps1' -or $argLine -notmatch '(?i)(?:^|\s)-m\s+phasekit(?:\s+(?<rest>.*))?$') {
+        return [pscustomobject]@{ arguments = $argLine; other = $false }
+    }
+    $rest = ([string] $Matches['rest']).Trim()
+    $quote = { param($a) if ($a -match '\s') { '"' + $a + '"' } else { $a } }
+    # -ExecutionPolicy is a Windows concept; pwsh elsewhere rejects it (Start-Detached).
+    $policy = if ($IsWindows) { @('-ExecutionPolicy', 'Bypass') } else { @() }
+    $own = @('-NoProfile') + $policy + @('-File', (& $quote $ScriptPath))
+    if ($rest) { $own += $rest }
+    return [pscustomobject]@{ arguments = ($own -join ' '); other = $true }
+}
+
 function Stop-ProcessTree {
     <#
         Stops a process and everything under it: the runner, the claude it started, the
