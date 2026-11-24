@@ -182,7 +182,7 @@ def write_stdout(text: str) -> None:
 
 
 def version_line() -> str:
-    """Get-PhaseKitVersionLine: "phasekit 1.0.0 (python 3.13.1, Windows-11-10.0.26100-SP0)"."""
+    """Get-PhaseKitVersionLine: "phasekit 2.0.0 (python 3.13.1, Windows-11-10.0.26100-SP0)"."""
     return f"phasekit {config_module.VERSION} (python {platform.python_version()}, {platform.platform()})"
 
 

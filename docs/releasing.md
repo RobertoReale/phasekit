@@ -21,8 +21,9 @@ tags; no agent tags, pushes or uploads (AGENT-RULES, rule 8).
 ## Each release
 
 1. The version is in three places, which must agree: `version` in `pyproject.toml`, `VERSION`
-   in `src/phasekit/config.py` and `$script:PhaseKitVersion` in `lib/PhaseKit.ps1`. Give the
-   release its date in `CHANGELOG.md`.
+   in `src/phasekit/config.py` and `$script:PhaseKitVersion` in `lib/PhaseKit.ps1`
+   (`tests/version.tests.ps1` fails when they differ, or when `CHANGELOG.md` has no entry for
+   the version). Give the release its date in `CHANGELOG.md`.
 2. Check the package locally, the same way CI and the publish workflow do:
 
    ```sh
@@ -37,10 +38,10 @@ tags; no agent tags, pushes or uploads (AGENT-RULES, rule 8).
 4. Tag the commit with the version and push the tag:
 
    ```sh
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v2.0.0
+   git push origin v2.0.0
    ```
 
 The workflow builds the sdist and the wheel, refuses a tag that does not name the version it
-built (`v1.0.1` on a 1.0.0 tree uploads nothing), runs the same check on the wheel, and only
+built (`v2.0.1` on a 2.0.0 tree uploads nothing), runs the same check on the wheel, and only
 then uploads both files from a separate job, the only one allowed to request the PyPI token.

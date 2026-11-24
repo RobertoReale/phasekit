@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 # The same value as $script:PhaseKitVersion in lib/PhaseKit.ps1 and `version` in pyproject.toml.
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 
 CONFIG_NAME = "phasekit.json"
 

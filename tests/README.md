@@ -22,6 +22,9 @@ pwsh -NoProfile -File tests/review.tests.ps1        # one file
 - **`-Serial`** is the old behaviour: one file at a time, by name, output streamed as it comes.
 - **In CI** each file is one `::group::`, printed when it finishes, and a failing file also
   gets an `::error::` line.
+- **No legacy note.** The runner sets `PHASEKIT_NO_LEGACY_NOTE=1`, so the line
+  `bin/phasekit.ps1` prints on stderr since 2.0.0 is in no file's output;
+  `version.tests.ps1` clears it to check the note itself.
 
 The slowest files were split by scenario group so that no single file sets the wall time.
 `models`, `review` and `arbiter` each keep their unit cases and some end-to-end scenarios; the
@@ -220,6 +223,9 @@ uv run --extra dev python -m pytest -q tests/contract/test_smoke.py           # 
 `--impl` defaults to `PHASEKIT_IMPL`, else `pwsh`. `pwsh` runs `pwsh -NoProfile -File
 bin/phasekit.ps1`, `python` runs `python -m phasekit`. Tests use the pwsh flag spelling
 (`-DryRun`, `-Json`).
+Every call gets `PHASEKIT_NO_LEGACY_NOTE=1`: pwsh's legacy note is not shared behaviour.
+`test_version_is_the_packages_and_the_note_stays_off_stdout` turns it on, and checks it stays
+on stderr.
 
 **Areas.** Every contract test carries `@pytest.mark.area(...)` naming every port area it needs:
 config, plan, git, gates, lessons, prompt, models, streams, limits, forecast, review, runs,

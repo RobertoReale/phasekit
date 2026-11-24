@@ -332,6 +332,10 @@ class PhaseKit:
         base["PHASEKIT_HOME"] = str(self.home)
         base["PHASEKIT_CLAUDE_HOME"] = str(self.home / "accounts")
         base["PYTHONIOENCODING"] = "utf-8"
+        # The legacy note bin/phasekit.ps1 prints to stderr since 2.0.0 is pwsh's alone, not
+        # shared behaviour: hidden here, checked by tests/version.tests.ps1. A test can pass
+        # None to see it.
+        base["PHASEKIT_NO_LEGACY_NOTE"] = "1"
         for k, v in (env or {}).items():
             if v is None:
                 base.pop(k, None)

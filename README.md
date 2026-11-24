@@ -41,7 +41,7 @@ bad run look like a good one.
 
 ## Requirements
 
-- PowerShell 7+ (Windows, macOS or Linux)
+- Python 3.10 or later (Windows, macOS or Linux); phasekit itself has no dependencies
 - `claude` on `PATH` ([Claude Code](https://claude.com/claude-code))
 - git
 
@@ -70,45 +70,16 @@ installed in a clean venv, runs `phasekit version`, `phasekit init` and `phaseki
 (`tools/wheel-smoke.py`). [tests/README.md](tests/README.md) describes the fakes, in pwsh and in
 Python, and the contract.
 
-`tools/resume-at-logon.ps1` and `tools/watchdog.ps1` register **Windows** Task Scheduler
-tasks. Elsewhere they refuse and print the launchd, systemd or cron equivalent to set up
-by hand.
-The Python implementation runs them as `python -m phasekit.resilience resume-at-logon` and
-`python -m phasekit.resilience watchdog`, with the same parameters and a `-DryRun` that prints
-what would be registered. Its resume-at-logon also registers a launchd agent on macOS and a
-systemd user unit on Linux.
+`python -m phasekit.resilience resume-at-logon` registers a task that resumes a sequence after
+a reboot: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on
+Linux. `python -m phasekit.resilience watchdog` registers a **Windows** Task Scheduler task;
+elsewhere it refuses and prints the cron line to set up by hand. Both take a `-DryRun` that
+prints what would be registered.
 
 ## Install
 
-```powershell
-git clone https://github.com/<you>/phasekit.git
-```
-
-Then either call it by path, or add a function to your PowerShell profile
-(`$PROFILE`) so `phasekit` works anywhere:
-
-```powershell
-function phasekit { & "C:\path\to\phasekit\bin\phasekit.ps1" @args }   # Windows
-function phasekit { & "$HOME/phasekit/bin/phasekit.ps1" @args }         # macOS, Linux
-```
-
-That checkout is the installation every project's runs load, so phasekit never runs a sequence
-on it: `run`, `reply`, `continue`, `finish`, `merge` and `auto` refuse there, because the branch
-a sequence checks out would be the code every other runner loads next. `-DryRun` and the
-read-only commands still work. To use phasekit on phasekit itself, run it in a separate clone
-and drive that clone from the installation:
-
-```powershell
-git clone C:\path\to\phasekit ..\phasekit-dev
-cd ..\phasekit-dev
-phasekit auto
-```
-
-### From PyPI: the Python implementation
-
-The Python implementation (`src/phasekit`) has the same commands and reads and writes the same
-files. It is packaged for PyPI as `phasekit`; it needs Python 3.10 or later and nothing else
-(no pwsh, no dependencies). Any one of these gives you a `phasekit` command:
+phasekit is on PyPI as `phasekit`. It needs Python 3.10 or later and nothing else. Any one of
+these gives you a `phasekit` command:
 
 ```sh
 uvx phasekit version              # run it without installing (https://docs.astral.sh/uv/)
@@ -119,8 +90,28 @@ pip install --user phasekit       # into your user site; its scripts folder must
 `uvx` keeps the environment it built in uv's cache: `uvx phasekit@latest <command>` picks up a
 newer release, and `uv tool install phasekit` installs it for good. Upgrade the others with
 `pipx upgrade phasekit` or `pip install --user --upgrade phasekit`.
-Commands and parameters are written as above (`phasekit auto -Detach`, `phasekit logs -Follow`).
-How a release reaches PyPI is in [docs/releasing.md](docs/releasing.md).
+Commands and parameters are written as in the rest of this README (`phasekit auto -Detach`,
+`phasekit logs -Follow`). How a release reaches PyPI is in [docs/releasing.md](docs/releasing.md).
+
+### From a clone
+
+To run a commit that is not released yet, install a clone instead:
+`pipx install --editable path/to/phasekit`. That checkout is then the installation every
+project's runs load, so phasekit never runs a sequence on it: `run`, `reply`, `continue`,
+`finish`, `merge` and `auto` refuse there, because the branch a sequence checks out would be
+the code every other runner loads next. `-DryRun` and the read-only commands still work. To use
+phasekit on phasekit itself, run it in a separate clone and drive that clone from the
+installation:
+
+```sh
+git clone path/to/phasekit ../phasekit-dev
+cd ../phasekit-dev
+phasekit auto
+```
+
+The PowerShell version (`bin/phasekit.ps1`) is legacy since 2.0.0: it keeps working, gets fixes
+for real bugs only, and is installed and run as [docs/legacy-pwsh.md](docs/legacy-pwsh.md)
+describes.
 
 ## Quickstart
 
@@ -232,7 +223,7 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit lessons drop <id>` | Retire one by hand; `-Text` says why |
 | `phasekit review <target>` | An independent, read-only review of a target's branch as it stands ([details](#a-second-opinion-and-a-second-chance-review-and-fixrounds)) |
 | `phasekit models` | Which model and effort each target runs on, and why ([details](#many-models-one-plan-tiers-the-right-model-per-task-and-a-second-quota)) |
-| `phasekit version` | Which phasekit, pwsh and OS this is: `phasekit 1.0.0 (pwsh <x>, <os>)`. Every agent log opens with the same line, so a bug report can quote either |
+| `phasekit version` | Which phasekit, Python and OS this is: `phasekit 2.0.0 (python <x>, <os>)`; the legacy PowerShell version says `(pwsh <x>, <os>)`. Every agent log opens with the same line, so a bug report can quote either |
 
 Useful flags: `-Detach` (survives closing the terminal), `-DryRun` (print the prompt and
 the exact `claude` command, run nothing), `-Watch` (redraw the dashboard), `-NoBranch`,
@@ -303,11 +294,11 @@ Everything above survives inside the running process. Nothing inside a process s
 that process dying, so a reboot is the one interruption the runner cannot handle on its
 own:
 
-```powershell
-tools/resume-at-logon.ps1 -Install -Push -Config path\to\phasekit.json
+```sh
+python -m phasekit.resilience resume-at-logon -Install -Push -Config path/to/phasekit.json
 ```
 
-That registers a logon task which resumes the sequence, and does nothing once it has
+Run it, and the watchdog below, with the Python phasekit is installed in. That registers a logon task which resumes the sequence, and does nothing once it has
 finished. Resuming is safe to repeat: merged targets are skipped, and a target with a
 pinned session is continued rather than restarted.
 
@@ -315,8 +306,8 @@ A reboot is not the only way a process dies, though, and a logon task only helps
 somebody logs on. Nobody does that over a weekend, so a run left alone wants the other
 half as well:
 
-```powershell
-tools/watchdog.ps1 -Install -Push -Config path\to\phasekit.json
+```sh
+python -m phasekit.resilience watchdog -Install -Push -Config path/to/phasekit.json
 ```
 
 That asks every quarter of an hour whether the runner is still there, and restarts it
@@ -1207,6 +1198,7 @@ Others solve the same problem differently, and two of phasekit's options come fr
 - [docs/method.md](docs/method.md) — why the plan is shaped this way
 - [docs/writing-a-plan.md](docs/writing-a-plan.md) — how to write tasks an agent can execute
 - [docs/troubleshooting.md](docs/troubleshooting.md) — the failure modes, and what they look like
+- [docs/legacy-pwsh.md](docs/legacy-pwsh.md) — the PowerShell version, legacy since 2.0.0
 - [CHANGELOG.md](CHANGELOG.md) — what each version added
 
 ## Licence

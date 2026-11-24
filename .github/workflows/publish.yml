@@ -4,7 +4,7 @@ name: publish
 #
 # It runs only when a tag matching v* is pushed, and only the owner pushes tags: no branch push,
 # pull request, schedule or manual dispatch starts it, and no agent tags (AGENT-RULES rule 8).
-# The tag must name the version in pyproject.toml (v1.0.0 for 1.0.0), or nothing is uploaded.
+# The tag must name the version in pyproject.toml (v2.0.0 for 2.0.0), or nothing is uploaded.
 # Trusted publishing needs no token or secret: PyPI trusts this workflow file in the `pypi`
 # environment once the owner has registered it there (docs/releasing.md).
 

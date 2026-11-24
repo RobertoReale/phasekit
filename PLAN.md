@@ -1541,6 +1541,16 @@ note pointing to the Python install. The README installs Python first. The pwsh 
 **Done when.** The README top shows only the Python install. Both implementations report their
 version. The suite and the contract are green.
 
+Deviation: the blast radius grows by the tests, the test runner and two release files. The
+note goes to stderr, and `PHASEKIT_NO_LEGACY_NOTE` hides it: `tools/run-tests.ps1` and the
+contract harness set it, because the note is pwsh's alone, and `tests/version.tests.ps1` plus
+one contract test (`test_inspect.py`) check it, the three version constants and the
+changelog entry. `uv.lock`, `docs/releasing.md`, `.github/workflows/publish.yml` and
+`tests/README.md` follow the new version and the switch. D4's "frozen at 1.x" is read as the
+feature set: the version number stays shared, as the task says. `templates/DRAFT.md` still
+names `bin/phasekit.ps1`, which a PyPI install lacks (4.3); changing it changes both
+implementations' draft prompt, so it is left open. Decisions in `docs/port-notes.md` (4.4).
+
 ### 4.6 Smaller and simpler: remove dead code from the Python version
 
 **Problem.** The pwsh version grew to about 8,900 lines, and the port copies it faithfully,
@@ -1670,7 +1680,7 @@ Ticked only when the commit exists.
 - [x] 3.16 draft, init
 - [x] 4.1 State hand-over between implementations
 - [x] 4.3 Packaging and release automation
-- [ ] 4.4 pwsh becomes the legacy version
+- [x] 4.4 pwsh becomes the legacy version
 - [x] 1.7 Run the test files in parallel
 - [x] 1.8 Read-only Antigravity runs that a refused command cannot break
 - [x] 1.9 Check everything a sequence needs before it starts: phasekit doctor
