@@ -969,14 +969,7 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
             rid = _RID.search(line)
             if not rid or last is None:
                 continue
-            read, write, fresh = _READ_TOKENS.search(line), _WRITE_TOKENS.search(line), _FRESH_TOKENS.search(line)
-            weight = 0.0
-            if read:
-                weight += float(read.group(1)) * 0.1
-            if write:
-                weight += float(write.group(1)) * 1.25
-            if fresh:
-                weight += float(fresh.group(1))
+            weight = _request_weight(line)
             # Streamed messages repeat a request; the first sighting dates it.
             folded = rid.group(1).upper()
             if folded not in current.requests:
@@ -1005,7 +998,27 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
                 current.usd = cost_increment(float(cost.group(1)), proc_usd)
                 current = None
 
-    # Price the finished sessions; leave the open one for the caller.
+    return _price_segments(segments, limits, active)
+
+
+def _request_weight(line: str) -> float:
+    """What one request weighs: cache reads at a tenth, cache writes at 1.25, fresh input whole."""
+    read, write, fresh = _READ_TOKENS.search(line), _WRITE_TOKENS.search(line), _FRESH_TOKENS.search(line)
+    weight = 0.0
+    if read:
+        weight += float(read.group(1)) * 0.1
+    if write:
+        weight += float(write.group(1)) * 1.25
+    if fresh:
+        weight += float(fresh.group(1))
+    return weight
+
+
+def _price_segments(segments: list[_Segment], limits: list[dict[str, Any]], active: float) -> dict[str, Any]:
+    """
+    The end of Read-LogUsage: the finished sessions priced, the open one left for the caller,
+    in the shape (and the key order) usage-cache.json keeps.
+    """
     requests: list[dict[str, Any]] = []
     usd = 0.0
     priced = True

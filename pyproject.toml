@@ -55,6 +55,10 @@ dev = [
     "pytest-xdist>=3",
     "ruff>=0.8",
     "mypy>=1.13",
+    # What the contract reaches in the package, and what nothing uses (PLAN.md 4.6):
+    # https://coverage.readthedocs.io and https://github.com/jendrikseipp/vulture.
+    "coverage>=7.10",
+    "vulture>=2.14",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -85,15 +89,21 @@ line-length = 120
 
 [tool.ruff.lint]
 # Pinned, so that a newer ruff with other default rules does not turn the gate red by itself.
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PIE"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PIE", "C901"]
+
+[tool.ruff.lint.mccabe]
+# C901 (https://docs.astral.sh/ruff/rules/complex-structure/), PLAN.md 4.6: a function with more
+# than this many paths is split. 20 is what the package met once its seven largest were split.
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 # The contract, the fakes and the tools were written before there was a linter, and the pwsh
 # contract gate is what vouches for them. They keep their style (short names such as `l`,
-# %-formatting, long assertion lines); every other rule applies to them as to the package.
-"tests/**" = ["E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
+# %-formatting, long assertion lines, the fake CLI's one long main); every other rule applies
+# to them as to the package.
+"tests/**" = ["C901", "E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
               "UP030", "UP031", "UP032", "UP035"]
-"tools/**" = ["E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
+"tools/**" = ["C901", "E501", "E741", "I001", "PIE804", "RUF001", "RUF005", "RUF059", "SIM105", "SIM115",
               "UP030", "UP031", "UP032", "UP035"]
 
 [tool.mypy]

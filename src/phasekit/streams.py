@@ -389,55 +389,70 @@ def write_stream_line(line: str, session_file: str | None = None) -> None:
 
     kind = lower_invariant(_s(_prop(ev, "type")))
     if kind == "system":
-        if ieq(_prop(ev, "subtype"), "init"):
-            _say(f"{t}  session {_s(session_id)}  cwd {_s(_prop(ev, 'cwd'))}")
-        elif ieq(_prop(ev, "subtype"), "compact_boundary"):
-            # Each compaction gets a line, so a log shows a conversation that loops (PLAN.md 1.15).
-            m = _prop(ev, "compact_metadata")
-            pre, post = _prop(m, "pre_tokens"), _prop(m, "post_tokens")
-            sizes = ""
-            if m and pre and post:
-                sizes = f" ({usage.format_token_count(float(pre))} -> {usage.format_token_count(float(post))} tokens)"
-            _say(f"{t}  context compacted{sizes}")
+        _write_system_event(ev, t, session_id)
     elif kind == "assistant":
         for c in _items(_prop(_prop(ev, "message"), "content")):
-            ctype = lower_invariant(_s(_prop(c, "type")))
-            if ctype == "text":
-                text = _trim(_prop(c, "text"))
-                if text:
-                    _say(f"{t}  {text}")
-            elif ctype == "thinking":
-                if STATE.full:
-                    _say(f"{t}  (thinking)")
-            elif ctype == "tool_use":
-                if STATE.full:
-                    write_stream_tool_use(t, c)
-                    continue
-                name = _prop(c, "name")
-                field = _DETAIL_FIELDS.get(lower_invariant(_s(name)))
-                detail = _squeeze(_s(_prop(_prop(c, "input"), field) if field else ""))
-                if net_len(detail) > 100:
-                    detail = _utf16_head(detail, 100) + "..."
-                _say(f"{t}  -> {_s(name)} {detail}")
+            _write_assistant_content(c, t)
     elif kind == "user":
         if STATE.full:
             for c in _items(_prop(_prop(ev, "message"), "content")):
                 if ps_truthy(c) and ieq(_prop(c, "type"), "tool_result"):
                     write_stream_tool_result(c)
     elif kind == "result":
-        cost = _cost(_prop(ev, "total_cost_usd"))
-        _say("")
-        if ps_truthy(_prop(ev, "is_error")):
-            _say(f"{t}  FAILED  {_s(_prop(ev, 'subtype'))}  turns={_s(_prop(ev, 'num_turns'))}{cost}")
-            for e in _items(_prop(ev, "errors")):
-                msg = e if isinstance(e, str) else _prop(e, "message")
-                if ps_truthy(msg):
-                    _say(f"          {_s(msg)}")
-        else:
-            _say(f"{t}  DONE  turns={_s(_prop(ev, 'num_turns'))}{cost}")
-        write_target_so_far()
-        if ps_truthy(_prop(ev, "result")):
-            _say(_s(_prop(ev, "result")))
+        _write_result_event(ev, t)
+
+
+def _write_system_event(ev: dict[str, Any], t: str, session_id: Any) -> None:
+    """A system event: the session's start, or a compaction."""
+    if ieq(_prop(ev, "subtype"), "init"):
+        _say(f"{t}  session {_s(session_id)}  cwd {_s(_prop(ev, 'cwd'))}")
+    elif ieq(_prop(ev, "subtype"), "compact_boundary"):
+        # Each compaction gets a line, so a log shows a conversation that loops (PLAN.md 1.15).
+        m = _prop(ev, "compact_metadata")
+        pre, post = _prop(m, "pre_tokens"), _prop(m, "post_tokens")
+        sizes = ""
+        if m and pre and post:
+            sizes = f" ({usage.format_token_count(float(pre))} -> {usage.format_token_count(float(post))} tokens)"
+        _say(f"{t}  context compacted{sizes}")
+
+
+def _write_assistant_content(c: Any, t: str) -> None:
+    """One part of an assistant message: its text, its thinking, or a tool it calls."""
+    ctype = lower_invariant(_s(_prop(c, "type")))
+    if ctype == "text":
+        text = _trim(_prop(c, "text"))
+        if text:
+            _say(f"{t}  {text}")
+    elif ctype == "thinking":
+        if STATE.full:
+            _say(f"{t}  (thinking)")
+    elif ctype == "tool_use":
+        if STATE.full:
+            write_stream_tool_use(t, c)
+            return
+        name = _prop(c, "name")
+        field = _DETAIL_FIELDS.get(lower_invariant(_s(name)))
+        detail = _squeeze(_s(_prop(_prop(c, "input"), field) if field else ""))
+        if net_len(detail) > 100:
+            detail = _utf16_head(detail, 100) + "..."
+        _say(f"{t}  -> {_s(name)} {detail}")
+
+
+def _write_result_event(ev: dict[str, Any], t: str) -> None:
+    """The result event: DONE or FAILED, what the target has used so far, and the last answer."""
+    cost = _cost(_prop(ev, "total_cost_usd"))
+    _say("")
+    if ps_truthy(_prop(ev, "is_error")):
+        _say(f"{t}  FAILED  {_s(_prop(ev, 'subtype'))}  turns={_s(_prop(ev, 'num_turns'))}{cost}")
+        for e in _items(_prop(ev, "errors")):
+            msg = e if isinstance(e, str) else _prop(e, "message")
+            if ps_truthy(msg):
+                _say(f"          {_s(msg)}")
+    else:
+        _say(f"{t}  DONE  turns={_s(_prop(ev, 'num_turns'))}{cost}")
+    write_target_so_far()
+    if ps_truthy(_prop(ev, "result")):
+        _say(_s(_prop(ev, "result")))
 
 
 _TARGET_LOG = re.compile(r"^(phase|review)-(?P<target>.+)-\d{8}-\d{6}\.log\Z", re.IGNORECASE)

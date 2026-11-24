@@ -9,8 +9,7 @@ named parameters, in any order. Each parameter has two spellings:
   one contract test drives both implementations (PLAN.md 2.2);
 - the usual Python one, `--dry-run`, `--follow`, `--text <value>` or `--text=<value>`.
 
-Every command of `Show-Help` is here. A command not ported yet says so on stderr and exits 2;
-each port task of PLAN.md Phase 3 replaces its entries in HANDLERS.
+Every command of `Show-Help` is here, each with its handler in HANDLERS.
 """
 
 from __future__ import annotations
@@ -52,13 +51,6 @@ from phasekit import streams as streams_module
 from phasekit import usage as usage_module
 from phasekit.helptext import HELP_TEXT
 from phasekit.limits import set_machine_awake
-
-# The commands of Show-Help in bin/phasekit.ps1, in its order.
-COMMANDS: tuple[str, ...] = (
-    "init", "draft", "lint", "doctor", "models", "run", "reply", "continue", "finish", "check",
-    "merge", "status", "dashboard", "steps", "spend", "forecast", "gates", "auto", "logs",
-    "account", "review", "lessons", "pause", "resume", "version",
-)
 
 # The other names the pwsh command switch accepts. `help` is also what a missing or unknown
 # command runs, as in pwsh (its `default` branch).
@@ -167,11 +159,6 @@ def resolve_command(word: str) -> str:
     name = word.lower()
     name = ALIASES.get(name, name)
     return name if name in HANDLERS else HELP
-
-
-def not_ported(args: argparse.Namespace) -> int:
-    print(f"phasekit {args.command}: not ported yet", file=sys.stderr)
-    return 2
 
 
 def write_stdout(text: str) -> None:
@@ -1042,62 +1029,15 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
     into `out`, so a failure half-way still leaves what was drawn before it.
     """
     pct = int(usage_module.round_even(100 * frame.done_count / frame.total)) if frame.total > 0 else 0
-    now_ticks = usage_module.ticks_of(frame.now)
     stamp = forecast_module.invariant(frame.now, "dd/MM HH:mm")
     out += ["", f"  phasekit  {frame.name}" + f"{stamp:>{max(1, 62 - len(frame.name))}}", "",
             "  " + progress_bar(frame.done_count, frame.total, 50) + f"   {frame.done_count} / {frame.total}   {pct}%",
             ""]
 
-    def on_line(r: forecast_module.Row) -> str:
-        kilo = usage_module.net_double(usage_module.round_even(r.context / 1000))
-        spent = f"   context {kilo}k" if r.context > 0 else ""
-        return f"            on {models_module.format_model_label(r.model, r.effort, ' / effort ')}{spent}"
-
-    running = [r for r in frame.rows if r.state == "running"]
-    merging = [r for r in frame.rows if r.state == "merging"]
-    stalled = [r for r in frame.rows if r.state == "stalled"]
-    if merging and not running:
-        # Committed, gates running, no log growing: not a stall.
-        for r in merging:
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, merging")
-            out.append(on_line(r))
-    elif running:
-        for r in running:
-            assert r.latest is not None
-            since = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.latest))
-            # Its compactions so far, and whether the loop guard is acting on it (PLAN.md 1.15).
-            rows = loopguard_module.compaction_summary(frame.log_dir, str(r.target))
-            row = loopguard_module.lookup(rows, str(r.target))
-            state = f"looping, running {since}" if row is not None and row.looping else f"running {since}"
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}{state}")
-            out.append(on_line(r) + loopguard_module.format_compaction_note(row))
-    elif stalled:
-        for r in stalled:
-            assert r.last is not None
-            quiet = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.last))
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}quiet for {quiet}")
-            out.append(on_line(r))
-    elif frame.remaining > 0:
-        out.append("  now       nothing running")
+    _dashboard_now(frame, out)
     if frame.spend and frame.spend.requests > 0:
         out.append("  so far    " + usage_module.format_spend_line(frame.spend))
-
-    # Everything above outlives the process that wrote it: this line tells a killed run apart.
-    rn = frame.runner
-    if rn and not rn.alive:
-        if rn.here:
-            out += [f"  runner    no process — the runner was killed on {rn.target}, it did not stop",
-                    "            nothing else records this: restart with  phasekit auto -Push -Detach"]
-        else:
-            out.append(f"  runner    marked as running on {rn.machine}, which is not this machine")
-    elif rn and rn.alive:
-        if rn.started is None:
-            raise _NullMethodCall("You cannot call a method on a null-valued expression.")
-        out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, 'dd/MM HH:mm')}")
-    elif frame.live:
-        out.append("  runner    unmarked — something is running that did not leave a mark")
-    elif frame.remaining > 0 and not frame.finished:
-        out.append("  runner    none — no sequence is walking these targets")
+    _dashboard_runner(frame, out)
 
     queued = [r.target for r in frame.rows if r.state == "queued"][:3]
     if queued:
@@ -1112,23 +1052,7 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
         model += "   except " + ", ".join(named) + more
     out.append(model)
 
-    p = frame.pace
-    if p.samples > 0:
-        typical = usage_module.format_duration(p.typical_minutes)
-        quick = usage_module.format_duration(p.quick_minutes)
-        out += ["", f"  pace      typical target {typical}   quickest quarter {quick}   ({p.samples} measured)"]
-        if p.observed_minutes is not None:
-            out.append(f"            {usage_module.format_duration(p.observed_minutes)} per target as it has actually "
-                       "gone, waits included")
-        out.append("")
-        if frame.remaining == 0:
-            out.append("  left      nothing — every target in the sequence has landed")
-        else:
-            word = "target" if frame.remaining == 1 else "targets"
-            left = f"  left      {frame.remaining} {word}   ~{usage_module.format_duration(p.working_left)} of work"
-            if p.observed_left is not None:
-                left += f"   ~{usage_module.format_duration(p.observed_left)} at the observed pace"
-            out.append(left)
+    _dashboard_pace(frame, out)
 
     out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast)]
     # `if ($Frame.readings)`: a hashtable is true even when empty.
@@ -1165,6 +1089,87 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
             out += [f"  STOPPED   {_wall(frame.stop.when)}  {limit_text(text, 60)}",
                     f"            full reason: {gates_module.join_path(frame.log_dir, 'auto-stopped.txt')}"]
     out.append("")
+
+
+def _dashboard_on_line(r: forecast_module.Row) -> str:
+    """The line under a target that is on now: its model and effort, and its context so far."""
+    kilo = usage_module.net_double(usage_module.round_even(r.context / 1000))
+    spent = f"   context {kilo}k" if r.context > 0 else ""
+    return f"            on {models_module.format_model_label(r.model, r.effort, ' / effort ')}{spent}"
+
+
+def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
+    """Show-Dashboard's "now": what is merging, running or quiet, or nothing."""
+    now_ticks = usage_module.ticks_of(frame.now)
+    running = [r for r in frame.rows if r.state == "running"]
+    merging = [r for r in frame.rows if r.state == "merging"]
+    stalled = [r for r in frame.rows if r.state == "stalled"]
+    if merging and not running:
+        # Committed, gates running, no log growing: not a stall.
+        for r in merging:
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, merging")
+            out.append(_dashboard_on_line(r))
+    elif running:
+        for r in running:
+            assert r.latest is not None
+            since = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.latest))
+            # Its compactions so far, and whether the loop guard is acting on it (PLAN.md 1.15).
+            rows = loopguard_module.compaction_summary(frame.log_dir, str(r.target))
+            row = loopguard_module.lookup(rows, str(r.target))
+            state = f"looping, running {since}" if row is not None and row.looping else f"running {since}"
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}{state}")
+            out.append(_dashboard_on_line(r) + loopguard_module.format_compaction_note(row))
+    elif stalled:
+        for r in stalled:
+            assert r.last is not None
+            quiet = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.last))
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}quiet for {quiet}")
+            out.append(_dashboard_on_line(r))
+    elif frame.remaining > 0:
+        out.append("  now       nothing running")
+
+
+def _dashboard_runner(frame: forecast_module.Frame, out: list[str]) -> None:
+    """
+    Show-Dashboard's "runner". Everything above it outlives the process that wrote it: this
+    line tells a killed run apart.
+    """
+    rn = frame.runner
+    if rn and not rn.alive:
+        if rn.here:
+            out += [f"  runner    no process — the runner was killed on {rn.target}, it did not stop",
+                    "            nothing else records this: restart with  phasekit auto -Push -Detach"]
+        else:
+            out.append(f"  runner    marked as running on {rn.machine}, which is not this machine")
+    elif rn and rn.alive:
+        if rn.started is None:
+            raise _NullMethodCall("You cannot call a method on a null-valued expression.")
+        out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, 'dd/MM HH:mm')}")
+    elif frame.live:
+        out.append("  runner    unmarked — something is running that did not leave a mark")
+    elif frame.remaining > 0 and not frame.finished:
+        out.append("  runner    none — no sequence is walking these targets")
+
+
+def _dashboard_pace(frame: forecast_module.Frame, out: list[str]) -> None:
+    """Show-Dashboard's "pace" and "left", once a target's time has been measured."""
+    p = frame.pace
+    if p.samples > 0:
+        typical = usage_module.format_duration(p.typical_minutes)
+        quick = usage_module.format_duration(p.quick_minutes)
+        out += ["", f"  pace      typical target {typical}   quickest quarter {quick}   ({p.samples} measured)"]
+        if p.observed_minutes is not None:
+            out.append(f"            {usage_module.format_duration(p.observed_minutes)} per target as it has actually "
+                       "gone, waits included")
+        out.append("")
+        if frame.remaining == 0:
+            out.append("  left      nothing — every target in the sequence has landed")
+        else:
+            word = "target" if frame.remaining == 1 else "targets"
+            left = f"  left      {frame.remaining} {word}   ~{usage_module.format_duration(p.working_left)} of work"
+            if p.observed_left is not None:
+                left += f"   ~{usage_module.format_duration(p.observed_left)} at the observed pace"
+            out.append(left)
 
 
 def run_dashboard(args: argparse.Namespace) -> int:
@@ -1273,14 +1278,16 @@ def run_draft(args: argparse.Namespace) -> int:
     return code
 
 
-HANDLERS: dict[str, Handler] = {name: not_ported for name in (*COMMANDS, HELP)}
-HANDLERS.update({HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
-                 "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
-                 "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
-                 "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
-                 "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
-                 "merge": run_merge, "auto": run_auto, "steps": run_steps, "pause": run_pause,
-                 "resume": run_resume, "init": run_init, "draft": run_draft})
+# `help` and every command of Show-Help in bin/phasekit.ps1, each with its handler.
+HANDLERS: dict[str, Handler] = {
+    HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
+    "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
+    "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
+    "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
+    "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
+    "merge": run_merge, "auto": run_auto, "steps": run_steps, "pause": run_pause,
+    "resume": run_resume, "init": run_init, "draft": run_draft,
+}
 # Hidden, as in pwsh: not in the help, only what a run's SessionStart hook calls.
 HANDLERS["context-notice"] = run_context_notice
 
