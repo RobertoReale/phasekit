@@ -2235,3 +2235,62 @@ A product change, not a port: written in pwsh and Python together, pinned by con
     `test_inspect.py`'s help test checks the two new help lines.
   - Not tested: outside a git repository under Python (pwsh only), and a file name that is not
     ASCII (read, not run).
+
+## 4.1 State hand-over between implementations
+
+New contract tests, and one fix they needed in both implementations.
+
+- **The tests.** `tests/contract/test_handover.py` starts a sequence with the implementation
+  `--impl` names, stops it, and carries it on with the other, in the same repository, fakes
+  and `PHASEKIT_HOME`. So the contract (pwsh) gate runs pwsh to Python, and the contract
+  (python) gate runs Python to pwsh. The second implementation is always one of the two, so a
+  test there runs only when Python has every area it names (`ported.txt`), whichever `--impl`.
+  Which implementation made an agent call is read from the fake's `flags.txt`: the
+  SessionStart hook (1.15) names the executable of the implementation that started it. A call
+  stopped before the fake writes that line (a hang, a limit) leaves nothing there, so the
+  tests expect only the second implementation's calls.
+  - `test_a_target_cut_off_mid_run_is_resumed_in_the_same_conversation_by_the_other`: the first
+    runner is killed (its whole tree) while the agent hangs after writing `draft.txt` and
+    pinning its conversation (`PK_STALL=hang`, `PK_BUSY_WRITE=1`, `stallMinutes` 0). Checked:
+    the killed runner's mark, the branch, the uncommitted draft; then the second's `auto` says
+    "already started (uncommitted work on disk) - resuming that session", resumes the pinned
+    session id, and merges with the draft in it.
+  - `test_a_limit_wait_cut_off_is_carried_on_by_the_other_on_another_account`: the first runner
+    is killed while it waits out a limit on account main (`PK_CLAUDE_LIMIT_ACCOUNTS=.claude`,
+    `waitMinutes` 45). Checked: main written down as spent in `account-limits.json`; the
+    second's `phasekit account` shows main as spent, `account b` chooses b, and its `auto`
+    runs on `.claude-b` and merges.
+  - `test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other`: the first's
+    detached runner is paused by the first. The second's `auto` says the sequence is paused
+    at A.1 and runs nothing, its `pause` says "Already paused at A.1", and its `resume` lifts
+    the pause and starts its own runner, which resumes the pinned conversation and merges.
+  - `test_a_question_asked_under_one_is_answered_and_merged_under_the_other`: the first stops
+    on a question (`PK_ASK=1`). The second's `reply A.1 -Text` resumes the pinned conversation
+    with the answer, and its `auto` merges.
+- **The fix: a resume across implementations.** The pause marker records the paused runner's
+  command line, and both resumes started their own executable with that line's arguments. A
+  line written by the other implementation does not run that way: Python started `python
+  -NoProfile -ExecutionPolicy Bypass -File ...\phasekit.ps1 auto`, pwsh started `pwsh -m
+  phasekit auto`, both exited at once, and resume said "no runner has announced itself yet".
+  Found by the pause test, pwsh to Python. The marker's format does not change (invariant 4):
+  the reader does.
+  - `Get-ResumeArguments` (`lib/PhaseKit.ps1`) and `resume_arguments`
+    (`src/phasekit/resilience.py`) return the arguments to hand this implementation and whether
+    the runner was the other's. A pwsh runner's command line names `phasekit.ps1`; a Python
+    runner's runs `-m phasekit`. A line of the other implementation keeps only what follows
+    that, and puts this implementation's own start in front, as its `-Detach` does:
+    `-NoProfile [-ExecutionPolicy Bypass] -File "<bin/phasekit.ps1>"` for pwsh, `-m phasekit`
+    for Python. Anything else, a line of its own included, is handed on as before.
+  - Resume then says "The paused runner was the Python implementation's: this one carries on,
+    with its arguments." (or "the pwsh implementation's"), and the rest of its output is
+    unchanged.
+  - Decision: the implementation that typed `resume` carries on, not the one that paused.
+    Whoever switches implementation mid-sequence resumes with the new one, and the old one may
+    no longer be installed.
+  - Not recognised: a Python runner started through an installed `phasekit` script rather
+    than `-m phasekit` (every detached runner uses `-m phasekit`; a foreground one paused from
+    another terminal may not). Its line is handed on as it is, as before.
+  - `tests/pause.tests.ps1`, "relaunching a runner of either implementation" (7 cases): a pwsh
+    line as it is, a Python line after this script (with and without arguments), a pwsh line
+    that also names the module stays pwsh's, nothing recorded. The Python function is covered
+    by the pause test above, in both directions.

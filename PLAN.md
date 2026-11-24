@@ -1489,6 +1489,15 @@ limit, paused, and stopped with a question. Repeat in both directions.
 
 **Done when.** Every combination is green (invariant 4).
 
+Deviation: one combination was red, and its fix reaches past the tests. `phasekit resume`
+started its own executable with the paused runner's arguments, so a pause written under one
+implementation could not be resumed under the other: Python ran `python -NoProfile -File
+...\phasekit.ps1 auto`, pwsh ran `pwsh -m phasekit auto`, and nothing started. Both resumes
+now recognise a runner of the other implementation and start their own with its phasekit
+arguments (`Get-ResumeArguments`, `resume_arguments`); a runner of their own is relaunched as
+before. The tests are in `tests/contract/test_handover.py`; the decisions are in
+`docs/port-notes.md` (4.1).
+
 ### 4.3 Packaging and release automation
 
 Follows D3 (§3).
@@ -1651,7 +1660,7 @@ Ticked only when the commit exists.
 - [x] 3.14 The sequence
 - [x] 3.15 Pause, resume, watchdog, detach, resume-at-logon
 - [x] 3.16 draft, init
-- [ ] 4.1 State hand-over between implementations
+- [x] 4.1 State hand-over between implementations
 - [ ] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
 - [x] 1.7 Run the test files in parallel

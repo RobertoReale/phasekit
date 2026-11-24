@@ -137,6 +137,30 @@ def split_command_line_args(command_line: str) -> str:
     return s[space + 1:].strip()
 
 
+_MODULE = re.compile(r"(?:^|\s)-m\s+phasekit(?:\s|$)", re.IGNORECASE)
+_PWSH_SCRIPT = re.compile(r'(?:^|\s)(?:"[^"]*phasekit\.ps1"|[^\s"]*phasekit\.ps1)(?:\s+(?P<rest>.*))?$', re.IGNORECASE)
+
+
+def resume_arguments(command_line: str) -> tuple[str, bool]:
+    """
+    Get-ResumeArguments: what a resume hands this Python to start the paused runner again, and
+    whether the runner was the other implementation's. The arguments of the command line it was
+    started with (split_command_line_args); but a runner pwsh started - `pwsh -File
+    ...\\phasekit.ps1 auto ...` - cannot be handed to Python as it is: its phasekit arguments go
+    after `-m phasekit` instead, the way start_detached starts a runner, so the sequence carries
+    on in this implementation. A project can switch implementation while paused (invariant 4,
+    PLAN.md 4.1).
+    """
+    arg_line = split_command_line_args(command_line)
+    # A Python runner runs the phasekit module; only a command line that does not, and names
+    # bin/phasekit.ps1, is the other implementation's.
+    m = None if _MODULE.search(arg_line) else _PWSH_SCRIPT.search(arg_line)
+    if m is None:
+        return arg_line, False
+    rest = (m.group("rest") or "").strip()
+    return "-m phasekit" + (" " + rest if rest else ""), True
+
+
 def stop_process_tree(pid: int) -> None:
     """Stop-ProcessTree: the process and everything under it (agent.stop_process_tree)."""
     agent_module.stop_process_tree(pid)
@@ -499,10 +523,13 @@ def invoke_resume(cfg: Config) -> int:
         _run_quiet(["schtasks", "/Run", "/TN", RESUME_TASK])
         how = "the phasekit-resume task"
     elif pause is not None and split_command_line_args(pause.command):
+        arguments, other = resume_arguments(pause.command)
+        if other:
+            write_host("  The paused runner was the pwsh implementation's: this one carries on, with its arguments.")
         exe, extra = interpreter()
         env = dict(os.environ, **extra)
         env["PHASEKIT_DETACHED"] = "1"
-        start_hidden(exe, split_command_line_args(pause.command), env)
+        start_hidden(exe, arguments, env)
         how = "the command the paused runner was started with"
     else:
         write_host("  The pause is lifted, but nothing records how this sequence was started. Start it as usual:")

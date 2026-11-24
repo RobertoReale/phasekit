@@ -438,7 +438,10 @@ trusting its own memory of what it had finished.
 `resume` removes a `.git/index.lock` a stopped git command may have left, deletes the
 marker and starts the sequence detached — through the `phasekit-resume` logon task when
 one is registered for this config, so the runner survives the terminal that typed the
-command; otherwise with the command line the paused runner had.
+command; otherwise with the command line the paused runner had. A runner the other
+implementation started (pwsh's `-File ...\phasekit.ps1`, Python's `-m phasekit`) carries on in
+the implementation that typed `resume`, with the same phasekit arguments, and resume says so:
+a project can switch implementation while paused.
 
 Closing the lid *without* pausing usually survives too — a dropped connection is resumed,
 and a usage-limit wait is measured against the wall clock — but a gate that was halfway

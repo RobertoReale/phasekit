@@ -268,6 +268,7 @@ user could reach, maps to the behaviour it serves. Its unit check stays in the p
 | resilience | the prompt for work nobody remembers writing | `test_a_dead_session_drops_the_pin_and_a_fresh_session_finishes_the_work` (the prompt the fresh session gets) |
 | pause | the marker | `test_pause_with_nothing_running_holds_the_sequence`, `test_an_unreadable_marker_still_holds_the_sequence`, `test_pause_over_a_killed_runner_keeps_the_target_it_died_on` |
 | pause | relaunching the same runner | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on`, `test_resume_without_a_recorded_command_lifts_the_pause_and_says_how_to_start` |
+| pause | relaunching a runner of either implementation | `test_handover::test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other` |
 | pause | a stale git lock | `test_resume_removes_a_git_lock_left_by_the_stopped_run`, `test_resume_leaves_a_git_lock_alone_while_a_git_runs` |
 | pause | stopping a runner stops what it started | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on` |
 | pause | what the runner left in the background | `test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on` (`PK_ORPHAN`) |
@@ -282,6 +283,15 @@ user could reach, maps to the behaviour it serves. Its unit check stays in the p
 | stall | a runner that lost its console mid-run | `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark` (`PK_STALL=killhost`) |
 | stall | this repository, after both sequences | every contract test runs in its own temporary repository, and the fakes refuse any other (`killhost` checks the repository and the runner before acting) |
 | stall | settings | `test_config::test_every_validation_error` and `test_values_that_are_accepted` (their `stallMinutes` rows), `test_stall_minutes_0_waits_for_the_agent_as_before`. The 45-minute default shows only after 45 silent minutes, so it stays in `stall.tests.ps1` |
+
+### Hand-over between the implementations (4.1)
+
+`test_handover.py` starts a sequence with the implementation `--impl` names, stops it, and
+carries it on with the other one, in the same repository, fakes and `PHASEKIT_HOME`: mid-target
+(the runner killed while its agent works), waiting out a usage limit (killed during the wait),
+paused, and stopped with a question. The contract (pwsh) gate runs each of them pwsh to Python,
+the contract (python) gate Python to pwsh. Which implementation made an agent call is read from
+the fake's `flags.txt`, whose SessionStart hook names the executable that started it.
 
 ### Rendering: golden files and a frozen clock (2.7)
 

@@ -2757,7 +2757,11 @@ function Invoke-Resume {
         $how = 'the phasekit-resume task'
     }
     elseif ($pause -and (Split-CommandLineArgs -CommandLine $pause.command)) {
-        $argLine = Split-CommandLineArgs -CommandLine $pause.command
+        $relaunch = Get-ResumeArguments -CommandLine $pause.command -ScriptPath $PSCommandPath
+        $argLine = $relaunch.arguments
+        if ($relaunch.other) {
+            Write-Host '  The paused runner was the Python implementation''s: this one carries on, with its arguments.' -ForegroundColor DarkGray
+        }
         $env:PHASEKIT_DETACHED = '1'
         try {
             if ($IsWindows) { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argLine -WindowStyle Hidden | Out-Null }
