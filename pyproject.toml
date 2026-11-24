@@ -36,6 +36,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/phasekit"]
 
+# templates/ ships inside the package (scaffold.install_root finds it either way).
+[tool.hatch.build.targets.wheel.force-include]
+"templates" = "phasekit/templates"
+
 [tool.pytest.ini_options]
 # A bare `pytest` collects the contract too, so its --impl option is always known.
 testpaths = ["tests/contract"]

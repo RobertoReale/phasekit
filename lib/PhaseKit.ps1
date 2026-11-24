@@ -2937,12 +2937,29 @@ function Test-NativeCommand {
         cannot: every start fails with "No process is on the other end of the pipe" (0xE9)
         when it throws, or exits -1073741502 when its output is redirected. Nothing short
         of a new process has a console again.
+
+        Or the start hangs: git.exe waits on the console that is gone (LpcReply) and never
+        ends, and so would the runner, before it could leave its stop. So the start is
+        bounded: git still inherits this process's console, as `& git` gives it, and a git
+        that has not ended in -TimeoutSeconds is stopped and counts as a start that failed.
     #>
+    param([int] $TimeoutSeconds = 30)
+    $p = $null
     try {
-        $null = & git --version
-        return ($LASTEXITCODE -eq 0)
+        $exe = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, '--version')
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $null = $p.StandardOutput.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $p.Kill() } catch { }
+            return $false
+        }
+        return ($p.ExitCode -eq 0)
     }
     catch { return $false }
+    finally { if ($p) { $p.Dispose() } }
 }
 
 function Get-RunFailureStop {

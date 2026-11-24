@@ -69,3 +69,17 @@ def test_init_commits_nothing(empty_repo, phasekit):
     head = git(empty_repo, "rev-parse", "HEAD")
     assert phasekit("init").code == 0
     assert git(empty_repo, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.area("draft", "config")
+def test_init_reads_a_gitignore_that_is_not_utf8(empty_repo, phasekit):
+    # A cp1252 file (a name with an accent) is read, not refused: the entry is appended.
+    old = "caf\xe9/\n".encode("cp1252")
+    (empty_repo / ".gitignore").write_bytes(old)
+    r = phasekit("init")
+    assert r.code == 0, r.output
+    assert "  append  .gitignore  (.phasekit/)" in r.lines, r.output
+    kept = (empty_repo / ".gitignore").read_bytes()
+    assert kept.startswith(old) and b".phasekit/" in kept[len(old):], kept
+    again = phasekit("init")
+    assert not any("append" in line for line in again.lines), again.output

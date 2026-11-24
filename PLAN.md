@@ -1639,7 +1639,7 @@ Ticked only when the commit exists.
 - [x] 3.13 Single runs
 - [x] 3.14 The sequence
 - [x] 3.15 Pause, resume, watchdog, detach, resume-at-logon
-- [ ] 3.16 draft, init
+- [x] 3.16 draft, init
 - [ ] 4.1 State hand-over between implementations
 - [ ] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
