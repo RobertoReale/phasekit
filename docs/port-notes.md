@@ -2394,3 +2394,93 @@ stderr.
   `pwsh -NoProfile -File ".../bin/phasekit.ps1"`, word for word as pwsh does; and
   `python -m phasekit.resilience` has to be run with the Python phasekit is installed in,
   which for `pipx` and `uvx` is not the `python` on PATH.
+
+## 4.6 Dead code and complexity (Python only)
+
+No behaviour changes: two module-level names went away, and seven functions were split into
+helpers whose bodies are the old code in the old order. The contract with `--impl python` is
+the check: 402 passed and 1 skipped (403 tests) before and after.
+
+- **How it was measured.** coverage.py and vulture joined the dev extra (`uv.lock` follows).
+  The contract runs `python -m phasekit` in a subprocess, so coverage needs its subprocess
+  patch and an absolute data file; the run used a scratch rc file (not committed):
+
+  ```
+  [run]
+  source = phasekit
+  parallel = true
+  patch = subprocess
+  sigterm = true
+  data_file = <absolute path>/.coverage
+  ```
+
+  then `uv run --extra dev coverage run --rcfile=<rc> -m pytest -q -n auto tests/contract
+  --impl python`, `coverage combine` and `coverage report`. The data files start with a dot,
+  so a plain `ls` of the data folder shows none. Unused code: `uv run --extra dev vulture
+  src/phasekit --min-confidence <n>`.
+- **What they found.**
+
+  |                     | before          | after           |
+  |---------------------|-----------------|-----------------|
+  | `src/phasekit` lines (`wc -l`) | 13,787 | 14,050 |
+  | statements (coverage)          | 8,637  | 8,777  |
+  | statements the contract reaches | 7,124 (82.48%) | 7,261 (82.73%) |
+
+  The "after" coverage was measured before `COMMANDS` went (below: one statement, always
+  run). The lines grew: the splits add a `def`, a docstring and a few returns each, and the
+  removals are small. Least reached: `resilience.py` 61% (the Task Scheduler and registry
+  paths) and `limits.py` 69% (waits, notices, keeping the machine awake).
+
+  vulture reports nothing at `--min-confidence 100`, and nine names at 60%, every one reached by
+  the contract, so the rule "unreached and reported unused" removes nothing by itself:
+  - `agent.py` `dwSize` and `resilience.py` `dwFlags`, `wShowWindow`: ctypes structure fields,
+    which Windows reads. Kept.
+  - `agent.StallGuard.stopped` and `usage.TargetSpend.review_usd`, `review_requests`: written,
+    never read in Python. The pwsh originals are the same (`$state.stopped`,
+    `reviewUsd`/`reviewRequests`), and `tests/usage.tests.ps1` checks `reviewUsd`. Kept, as
+    ported; reached by the contract.
+
+  vulture does not see code whose only caller is itself dead, so the 42 functions the contract
+  never enters were checked by hand (`coverage json`, per function). All but one are kept: the
+  non-Windows halves of `agent.py` and `auto.py` (process tables, kill), real features the
+  contract cannot drive (`git.push_with_retry`, the notices, `python -m phasekit.resilience`
+  and its scheduler paths), `usage`'s introsort for more than 16 items, `review`'s UTF-16
+  cuts of a long diff, and `plan.CaseInsensitiveDict.__delitem__`, which `MutableMapping` needs.
+- **Removed.**
+  - `cli.not_ported`, the "phasekit <command>: not ported yet" handler of PLAN.md 3.1. Since
+    3.16 every command has its own handler, so no command reached it (never entered by the
+    contract). `HANDLERS` is now one dict literal; its 27 keys (the 25 commands of Show-Help,
+    `help`, `context-notice`) were compared before and after.
+  - `cli.COMMANDS`, the list of Show-Help's commands, which only built `not_ported`'s map.
+    Removing `not_ported` left it with no reader (vulture then reported it); nothing in
+    `src`, `tests` or `tools` names it.
+- **C901 at 20.** `[tool.ruff.lint.mccabe] max-complexity = 20`, and `C901` in `select`.
+  Before: 45 functions above 10, 18 above 15, 7 above 20. 20 is the threshold the package met
+  once the seven were split; lowering it to 15 means splitting 14 more (16-20 today:
+  `watch_logs` and `plan_reference_findings` at 20, then `write_agy_stream_event`, `log_spend`,
+  `limit_signal` at 19, ..., and three of the parts below), left for later. `tests/**` and `tools/**` are exempt, as they are
+  from the other style rules: the fake CLI's `main` (`tests/fakes/claude.py`) is 56. The seven:
+  - `auto._Sequence.walk` (81): `_start_walk` (pause, markers, journal, `_another_runner`,
+    `_list_sequence`, `_lint_stops`, `_preflight_stops`), `_reread_sequence`, `_walk_target`
+    (`_start_mode`, the run, `_login_gone`, `_retry_failed_run`), `_settle_target`
+    (`_answer_unfinished`, the arbiter, `_review_and_merge` with `_review_rejection`,
+    `_merge_rejection`, `_fix_round`, `_after_fix_round`; `_push`), `_sequence_complete`. A
+    step that returns an int ends the walk with it; None moves on. `walk` is 5 now, and its
+    largest part, `_review_and_merge`, 11.
+  - `config.config_from_dict` (45): `_read_settings`, `_read_numbers`, `_read_models`,
+    `_read_switches`, called in the order the keys were read, so the first bad key is still the
+    error.
+  - `streams.write_stream_line` (31): `_write_system_event`, `_write_assistant_content`,
+    `_write_result_event`.
+  - `cli.show_dashboard` (29): `_dashboard_on_line`, `_dashboard_now`, `_dashboard_runner`,
+    `_dashboard_pace`. They append to the same `out`, so a failure half-way still leaves what
+    was drawn before it.
+  - `limits.invoke_agent_retries` (28): the loop stays; its state (retries, restarts, switches,
+    `live`) moved into `_Retries`, with `after_loop_guard`/`_nudge`, `after_stall`,
+    `after_stop`, `_switch_account`, `_stops_here` and `_wait_and_resume`.
+  - `usage.read_log_usage` (24): `_request_weight` and `_price_segments`, which builds the
+    usage-cache.json entry with its keys in the same order.
+  - `forecast.dashboard_frame` (23): `_frame_row`.
+
+  After the splits the largest of these is `config._read_models` (18); `write_stream_line` and
+  `read_log_usage` are 17, `dashboard_frame` 15, `show_dashboard` 11.

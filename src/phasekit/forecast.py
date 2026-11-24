@@ -19,9 +19,9 @@ from typing import Any
 from phasekit import accounts as accounts_module
 from phasekit.auto import RunnerState, runner_state
 from phasekit.config import Config, ps_str, ps_truthy
-from phasekit.git import repo_snapshot, safe_name, target_done
+from phasekit.git import RepoSnapshot, repo_snapshot, safe_name, target_done
 from phasekit.lessons import ieq
-from phasekit.models import auto_sequence, resolve_target_model
+from phasekit.models import SequenceEntry, auto_sequence, resolve_target_model
 from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
 from phasekit.prompt import _prop
 from phasekit.streams import now as phasekit_now
@@ -599,44 +599,9 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
     now = phasekit_now()
     now_ticks = ticks_of(now)
 
-    rows: list[Row] = []
-    for item in sequence:
-        name = safe_name(item.target)
-        log: LogStats | None = stats.get(name)
-        done = target_done(config, item.target, snapshot)
-        branch = f"{ps_str(config.branch_prefix)}{item.target}"
-        carries = snapshot.ahead.get(branch, 0)
-
-        state = "queued"
-        if done:
-            state = "done"
-        elif log and total_minutes(now_ticks - log.last) < live_minutes:
-            state = "running"
-        elif carries > 0:
-            state = "merging"
-        elif log:
-            state = "stalled"
-
-        if item.target in labels:
-            label = labels[item.target]
-        elif item.target in outline.targets:
-            label = outline.targets[item.target].title
-        else:
-            label = ""
-        about = outline.targets[item.target].summary if item.target in outline.targets else ""
-
-        chosen = resolve_target_model(config, item)
-        context = 0
-        if state in ("running", "stalled") and log and log.latest_log:
-            context = log_spend(log.latest_log, tail_lines=400).last
-
-        rows.append(Row(target=item.target, label=label, about=about, model=chosen.model, effort=chosen.effort,
-                        context=context,
-                        custom=not ieq(chosen.model, config.model) or not ieq(chosen.effort, config.effort),
-                        note=item.note, state=state, commits=carries,
-                        attempts=log.attempts if log else 0, minutes=log.minutes if log else None,
-                        latest=log.latest if log else None, first=log.first if log else None,
-                        last=log.last if log else None))
+    rows = [_frame_row(config, item, snapshot, stats.get(safe_name(item.target)), labels, outline,
+                       now_ticks, live_minutes)
+            for item in sequence]
 
     done_rows = [r for r in rows if r.state == "done"]
     remaining = len(rows) - len(done_rows)
@@ -713,4 +678,43 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                  model=config.model, effort=config.effort, auto_compact=config.auto_compact, log_dir=config.log_dir,
                  finished=os.path.exists(done_file), live=any(_in(r.state, "running", "merging") for r in rows),
                  spend=spend, readings=readings, account=account)
+
+
+def _frame_row(config: Config, item: SequenceEntry, snapshot: RepoSnapshot, log: LogStats | None,
+               labels: CaseInsensitiveDict[str], outline: Outline, now_ticks: int, live_minutes: int) -> Row:
+    """One target of Get-DashboardFrame: its state, its label, its model and what its logs say."""
+    done = target_done(config, item.target, snapshot)
+    branch = f"{ps_str(config.branch_prefix)}{item.target}"
+    carries = snapshot.ahead.get(branch, 0)
+
+    state = "queued"
+    if done:
+        state = "done"
+    elif log and total_minutes(now_ticks - log.last) < live_minutes:
+        state = "running"
+    elif carries > 0:
+        state = "merging"
+    elif log:
+        state = "stalled"
+
+    if item.target in labels:
+        label = labels[item.target]
+    elif item.target in outline.targets:
+        label = outline.targets[item.target].title
+    else:
+        label = ""
+    about = outline.targets[item.target].summary if item.target in outline.targets else ""
+
+    chosen = resolve_target_model(config, item)
+    context = 0
+    if state in ("running", "stalled") and log and log.latest_log:
+        context = log_spend(log.latest_log, tail_lines=400).last
+
+    return Row(target=item.target, label=label, about=about, model=chosen.model, effort=chosen.effort,
+               context=context,
+               custom=not ieq(chosen.model, config.model) or not ieq(chosen.effort, config.effort),
+               note=item.note, state=state, commits=carries,
+               attempts=log.attempts if log else 0, minutes=log.minutes if log else None,
+               latest=log.latest if log else None, first=log.first if log else None,
+               last=log.last if log else None)
 

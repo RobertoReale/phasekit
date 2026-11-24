@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from phasekit import agent as agent_module
 from phasekit import config as config_module
@@ -823,7 +823,34 @@ class _Sequence:
 
     def walk(self) -> int:
         """Invoke-Auto from the pause check on. The exit code of `phasekit auto`."""
-        from phasekit.cli import doctor_findings  # the CLI imports this module
+        started = self._start_walk()
+        if isinstance(started, int):
+            return started
+        sequence = started
+
+        # -Model and -Effort on the command line are this run's defaults; a sequence entry
+        # overrides them for its own target.
+        cli_model = self.opts.model
+        cli_effort = self.opts.effort
+
+        while True:
+            sequence = self._reread_sequence(sequence)
+            item = next((s for s in sequence if s.target.lower() not in self.attempted), None)
+            if item is None:
+                break
+            self.attempted.add(item.target.lower())
+            code = self._walk_target(item, cli_model, cli_effort)
+            if code is not None:
+                return code
+
+        self._sequence_complete(sequence)
+        return 0
+
+    # The walk's steps. A step that returns an int ends the walk with that exit code; one that
+    # returns None moves on.
+
+    def _start_walk(self) -> list[models_module.SequenceEntry] | int:
+        """Everything before the first target: the pause, the other runner, the listing, the checks."""
         from phasekit.resilience import pause_state
 
         cfg, opts = self.cfg, self.opts
@@ -847,9 +874,24 @@ class _Sequence:
                 os.remove(marker)
         open_auto_journal(cfg)
 
-        # Two runners on one repository is not a race worth having.
+        if self._another_runner():
+            return 1
+        set_runner_mark(cfg, "(starting)")
+
+        to_run = self._list_sequence(sequence)
+        if self.opts.push:
+            write_host("  Pushing after each merge.")
+        write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
+
+        if self._lint_stops() or self._preflight_stops(to_run):
+            return 1
+        return sequence
+
+    def _another_runner(self) -> bool:
+        """Two runners on one repository is not a race worth having: True when this one must not start."""
+        cfg = self.cfg
         runner = runner_state(cfg)
-        if runner is not None and runner.alive and runner.pid != os.getpid() and not opts.force:
+        if runner is not None and runner.alive and runner.pid != os.getpid() and not self.opts.force:
             if runner.started is None:
                 raise run_module.RunError("You cannot call a method on a null-valued expression.")
             write_host("")
@@ -857,15 +899,18 @@ class _Sequence:
                        f"{runner.started:%d/%m %H:%M}, on {runner.target}.")
             write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
             write_host("  -Force starts anyway, which is almost never what you want.")
-            return 1
+            return True
         if runner is not None and not runner.alive and runner.here:
             # The one failure an unattended run cannot report: the process that would have
             # reported it is the one that died.
             write_host("")
             write_host(f"  The previous runner (process {runner.pid}) was killed while on {runner.target} - "
                        "it never stopped, it died.")
-        set_runner_mark(cfg, "(starting)")
+        return False
 
+    def _list_sequence(self, sequence: list[models_module.SequenceEntry]) -> int:
+        """The listing at the start: every target, done or not. How many are left to run."""
+        cfg = self.cfg
         write_host("")
         write_host(f"  Unattended sequence — {len(sequence)} target(s)")
         # One reading for the whole listing.
@@ -881,429 +926,528 @@ class _Sequence:
             note = f"   ({ps_str(s.note)})" if ps_truthy(s.note) else ""
             write_host(f"    [{mark}] {s.target:<6} {ps_str(m)}/{ps_str(e)}{note}")
         write_host("")
-        if opts.push:
-            write_host("  Pushing after each merge.")
-        write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
+        return to_run
 
-        # A plan with a structural error fails somewhere in the middle of an unattended night.
-        # Found here, it costs nothing. Warnings are printed and stop nothing.
-        if ps_truthy(cfg.lint_before_auto) and not opts.dry_run:
-            lint = plan_module.lint_plan(cfg)
-            lint_errors = [f for f in lint if ieq(f.level, "error")]
-            if lint:
-                write_host("")
-                for f in lint:
-                    write_host(plan_module.format_finding(f.level.upper(), f.where, f.message))
-            if lint_errors:
-                self.stop("(the plan)", f"the plan has {len(lint_errors)} error(s), found before any target ran",
-                          'phasekit lint   to see them; fix the plan, then rerun phasekit auto ("lintBeforeAuto": '
-                          "false skips this check)",
-                          [Detail("phasekit lint", None, "\n".join(f"{f.where}: {f.message}" for f in lint_errors))])
-                return 1
-
-        # The same for what the plan cannot say (Get-DoctorFindings -SkipLint). A sequence with
-        # nothing left to run starts no agent, so it needs none of this.
-        if ps_truthy(cfg.preflight) and not opts.dry_run and to_run:
-            found, _, _ = doctor_findings(cfg, skip_lint=True)
-            doctor = [f for f in found if f.level.lower() in ("error", "warning")]
-            doctor_errors = [f for f in doctor if ieq(f.level, "error")]
-            if doctor:
-                write_host("")
-                for d in doctor:
-                    write_host(plan_module.format_finding("OK" if ieq(d.level, "info") else d.level.upper(),
-                                                          d.where, d.message))
-                    if d.fix:
-                        write_host(plan_module.format_finding("", "", f"fix: {d.fix}"))
-            if doctor_errors:
-                self.stop("(pre-flight)", f"phasekit doctor found {len(doctor_errors)} error(s), before any target ran",
-                          'phasekit doctor   to see them; fix them, then rerun phasekit auto ("preflight": false '
-                          "skips this check)",
-                          [Detail("phasekit doctor", None,
-                                  "\n".join(f"{d.where}: {d.message}   fix: {d.fix}" for d in doctor_errors))])
-                return 1
-
-        # -Model and -Effort on the command line are this run's defaults; a sequence entry
-        # overrides them for its own target.
-        cli_model = opts.model
-        cli_effort = opts.effort
-
-        while True:
-            # Re-read on every iteration, so a target appended to autoSequence while the run is
-            # going is picked up. -Targets is the exception: an explicit list is the caller's.
-            if not ps_truthy(opts.targets):
-                try:
-                    fresh = models_module.auto_sequence(config_module.load_config(cfg.config_path))
-                    known = {s.target.lower() for s in sequence}
-                    added = [s for s in fresh if s.target.lower() not in known]
-                    if added:
-                        write_host("")
-                        write_host(f"  autoSequence grew while this run was walking it: "
-                                   f"{', '.join(s.target for s in added)}")
-                    sequence = fresh
-                except Exception as exc:
-                    # A half-written config is a normal thing to catch mid-save.
-                    write_host(f"  autoSequence could not be re-read ({exc}) - continuing with the "
-                               "sequence this run started with.")
-            item = next((s for s in sequence if s.target.lower() not in self.attempted), None)
-            if item is None:
-                break
-            self.attempted.add(item.target.lower())
-            target = item.target
-            # The entry's own model, else its tier, else the defaults.
-            pick = models_module.resolve_target_model(cfg, item, cli_model or "", cli_effort or "")
-            self.model = pick.model
-            self.effort = pick.effort
-
-            if self._done(target, item):
-                write_host(f"  {target} already done — skipping.")
-                write_auto_progress(f"{target} already done - skipping")
-                continue
-
-            if ps_truthy(item.note):
-                write_host("")
-                write_host(f"  Note on {target} : {ps_str(item.note)}")
-
+    def _lint_stops(self) -> bool:
+        """
+        A plan with a structural error fails somewhere in the middle of an unattended night.
+        Found here, it costs nothing. Warnings are printed and stop nothing.
+        """
+        cfg = self.cfg
+        if not ps_truthy(cfg.lint_before_auto) or self.opts.dry_run:
+            return False
+        lint = plan_module.lint_plan(cfg)
+        lint_errors = [f for f in lint if ieq(f.level, "error")]
+        if lint:
             write_host("")
-            write_host("=" * 72)
-            write_host(f"  {target}")
-            write_host("=" * 72)
+            for f in lint:
+                write_host(plan_module.format_finding(f.level.upper(), f.where, f.message))
+        if not lint_errors:
+            return False
+        self.stop("(the plan)", f"the plan has {len(lint_errors)} error(s), found before any target ran",
+                  'phasekit lint   to see them; fix the plan, then rerun phasekit auto ("lintBeforeAuto": '
+                  "false skips this check)",
+                  [Detail("phasekit lint", None, "\n".join(f"{f.where}: {f.message}" for f in lint_errors))])
+        return True
 
-            self.phase = target
-            set_runner_mark(cfg, target)
-            write_auto_progress(f"{target} starting")
+    def _preflight_stops(self, to_run: int) -> bool:
+        """
+        The same for what the plan cannot say (Get-DoctorFindings -SkipLint). A sequence with
+        nothing left to run starts no agent, so it needs none of this.
+        """
+        from phasekit.cli import doctor_findings  # the CLI imports this module
 
-            # -DryRun prints each target's prompt and stops there.
-            if opts.dry_run:
-                self._invoke_run("run")
-                continue
+        cfg = self.cfg
+        if not ps_truthy(cfg.preflight) or self.opts.dry_run or not to_run:
+            return False
+        found, _, _ = doctor_findings(cfg, skip_lint=True)
+        doctor = [f for f in found if f.level.lower() in ("error", "warning")]
+        doctor_errors = [f for f in doctor if ieq(f.level, "error")]
+        if doctor:
+            write_host("")
+            for d in doctor:
+                write_host(plan_module.format_finding("OK" if ieq(d.level, "info") else d.level.upper(),
+                                                      d.where, d.message))
+                if d.fix:
+                    write_host(plan_module.format_finding("", "", f"fix: {d.fix}"))
+        if not doctor_errors:
+            return False
+        self.stop("(pre-flight)", f"phasekit doctor found {len(doctor_errors)} error(s), before any target ran",
+                  'phasekit doctor   to see them; fix them, then rerun phasekit auto ("preflight": false '
+                  "skips this check)",
+                  [Detail("phasekit doctor", None,
+                          "\n".join(f"{d.where}: {d.message}   fix: {d.fix}" for d in doctor_errors))])
+        return True
 
-            # Is there work, and is there a conversation? Work on the branch - commits, or
-            # uncommitted work on disk - decides against starting over; the conversation decides
-            # only how to carry on.
-            session_file = prompt_module.session_file(cfg, target)
-            branch_name = f"{ps_str(cfg.branch_prefix)}{target}"
-            branch_exists = bool(git_module.git(cfg.code_dir, "rev-parse", "--verify", "--quiet", branch_name).lines)
-            own_commits = 0
-            if branch_exists:
-                counted = git_module.git(cfg.code_dir, "rev-list", "--count",
-                                         f"{git_module.main_branch(cfg)}..{branch_name}").lines
-                own_commits = int(counted[0]) if counted else 0
-            tree_dirty = bool(git_module.git(cfg.code_dir, "status", "--porcelain").lines)
-            has_work = branch_exists and (own_commits > 0 or tree_dirty)
-            has_session = os.path.exists(session_file)
-            mode = "continue" if has_work and has_session else "finish" if has_work else "run"
+    def _reread_sequence(self, sequence: list[models_module.SequenceEntry]) -> list[models_module.SequenceEntry]:
+        """
+        Re-read on every iteration, so a target appended to autoSequence while the run is going
+        is picked up. -Targets is the exception: an explicit list is the caller's.
+        """
+        if ps_truthy(self.opts.targets):
+            return sequence
+        try:
+            fresh = models_module.auto_sequence(config_module.load_config(self.cfg.config_path))
+            known = {s.target.lower() for s in sequence}
+            added = [s for s in fresh if s.target.lower() not in known]
+            if added:
+                write_host("")
+                write_host(f"  autoSequence grew while this run was walking it: "
+                           f"{', '.join(s.target for s in added)}")
+            return fresh
+        except Exception as exc:
+            # A half-written config is a normal thing to catch mid-save.
+            write_host(f"  autoSequence could not be re-read ({exc}) - continuing with the "
+                       "sequence this run started with.")
+            return sequence
 
-            if has_work:
-                evidence = f"{own_commits} commit(s) on the branch" if own_commits > 0 else "uncommitted work on disk"
-                if has_session:
-                    write_host(f"  {target} was already started ({evidence}) - resuming that session, not "
-                               "restarting the phase.")
-                else:
-                    write_host(f"  {target} was already started ({evidence}) and its conversation is gone - a "
-                               "fresh session finishes it.")
-                    # One shot at finishing it.
-                    self.answered.add(target.lower())
-            elif has_session:
-                # Drop the pin: there is no session worth keeping behind a branch with nothing on it.
-                write_host(f"  {target} left a session behind but committed nothing - starting it fresh.")
+    def _walk_target(self, item: models_module.SequenceEntry, cli_model: str | None,
+                     cli_effort: str | None) -> int | None:
+        """One target: run it, retry what is worth retrying, then judge and land it."""
+        cfg, opts = self.cfg, self.opts
+        target = item.target
+        # The entry's own model, else its tier, else the defaults.
+        pick = models_module.resolve_target_model(cfg, item, cli_model or "", cli_effort or "")
+        self.model = pick.model
+        self.effort = pick.effort
+
+        if self._done(target, item):
+            write_host(f"  {target} already done — skipping.")
+            write_auto_progress(f"{target} already done - skipping")
+            return None
+
+        if ps_truthy(item.note):
+            write_host("")
+            write_host(f"  Note on {target} : {ps_str(item.note)}")
+
+        write_host("")
+        write_host("=" * 72)
+        write_host(f"  {target}")
+        write_host("=" * 72)
+
+        self.phase = target
+        set_runner_mark(cfg, target)
+        write_auto_progress(f"{target} starting")
+
+        # -DryRun prints each target's prompt and stops there.
+        if opts.dry_run:
+            self._invoke_run("run")
+            return None
+
+        mode = self._start_mode(target)
+        verb = {"continue": "resuming", "finish": "finishing what was left on the branch with",
+                "run": "running"}[mode]
+        on = models_module.format_model_label(self.model if ps_truthy(self.model) else cfg.model,
+                                              self.effort if ps_truthy(self.effort) else cfg.effort)
+        write_auto_progress(f"{target} : {verb} the agent on {on} ({pick.source})")
+        # A precondition that raises stops on purpose, said once; an error after the agent
+        # was launched is resumed twice (run_resuming), and only the third reaches here.
+        agent_module.AGENT.launched = False
+        try:
+            res = self.run_with_fallback(mode)
+            exit_code = res.exit
+            if res.handed_over:
+                # From here the target belongs to this model.
+                self.model, self.effort = res.model, res.effort
+                pick = models_module.TargetModel(self.model, self.effort, pick.tier, "limitFallback")
+        except Exception as exc:
+            self.stop_on_run_error(exc)
+            return 1
+        finally:
+            limits_module.LIMITS.allow_limit_fallback = False
+        write_auto_progress(f"{target} : the agent ended with exit {exit_code}")
+
+        if self._login_gone(target, exit_code):
+            return 1
+        retried = self._retry_failed_run(target, exit_code)
+        if retried is None:
+            return 1
+        exit_code = retried
+
+        # A run can end non-zero after its work already landed. Ask the outcome, not the
+        # exit code.
+        if self._done(target, item):
+            write_host(f"  {target} landed and merged despite exit {exit_code} - moving on.")
+            write_auto_progress(f"{target} : already landed and merged - moving on")
+            return None
+        return self._settle_target(item, pick, cli_model, cli_effort)
+
+    def _start_mode(self, target: str) -> str:
+        """
+        Is there work, and is there a conversation? Work on the branch - commits, or uncommitted
+        work on disk - decides against starting over; the conversation decides only how to carry on.
+        """
+        cfg = self.cfg
+        session_file = prompt_module.session_file(cfg, target)
+        branch_name = f"{ps_str(cfg.branch_prefix)}{target}"
+        branch_exists = bool(git_module.git(cfg.code_dir, "rev-parse", "--verify", "--quiet", branch_name).lines)
+        own_commits = 0
+        if branch_exists:
+            counted = git_module.git(cfg.code_dir, "rev-list", "--count",
+                                     f"{git_module.main_branch(cfg)}..{branch_name}").lines
+            own_commits = int(counted[0]) if counted else 0
+        tree_dirty = bool(git_module.git(cfg.code_dir, "status", "--porcelain").lines)
+        has_work = branch_exists and (own_commits > 0 or tree_dirty)
+        has_session = os.path.exists(session_file)
+        mode = "continue" if has_work and has_session else "finish" if has_work else "run"
+
+        if has_work:
+            evidence = f"{own_commits} commit(s) on the branch" if own_commits > 0 else "uncommitted work on disk"
+            if has_session:
+                write_host(f"  {target} was already started ({evidence}) - resuming that session, not "
+                           "restarting the phase.")
+            else:
+                write_host(f"  {target} was already started ({evidence}) and its conversation is gone - a "
+                           "fresh session finishes it.")
+                # One shot at finishing it.
+                self.answered.add(target.lower())
+        elif has_session:
+            # Drop the pin: there is no session worth keeping behind a branch with nothing on it.
+            write_host(f"  {target} left a session behind but committed nothing - starting it fresh.")
+            with contextlib.suppress(OSError):
+                os.remove(session_file)
+        return mode
+
+    def _login_gone(self, target: str, exit_code: int) -> bool:
+        """An expired login is a person's to fix: True when the walk stops for it."""
+        stop_reason = limits_module.LIMITS.last_stop_reason
+        if exit_code != 0 and stop_reason == "auth" and ieq(agent_module.AGENT.backend, "agy"):
+            self.stop(target, "the Antigravity (agy) login is gone, and no other model could carry on",
+                      "Log in again: run  agy  in a terminal, then log in; then  phasekit resume.\n"
+                      f"  Nothing of {target} is lost: its branch and its conversation are kept.")
+            return True
+        if exit_code != 0 and stop_reason == "auth":
+            from phasekit.accounts import active_account
+
+            who = active_account()
+            self.stop(target, f"the Claude login of account {who.name} has expired",
+                      f"Log in again:  $env:CLAUDE_CONFIG_DIR = '{who.dir}'; claude   then /login\n"
+                      "  (or switch to an account that works:  phasekit account <name>), then  phasekit resume.\n"
+                      f"  Nothing of {target} is lost: its branch and its conversation are kept.")
+            return True
+        return False
+
+    def _retry_failed_run(self, target: str, exit_code: int) -> int | None:
+        """
+        Usage limits are handled inside the run. What reaches here is a question, a crash, or a
+        dropped connection; only the last is worth retrying. The exit code it ends with, or None
+        when the walk stopped.
+        """
+        cfg = self.cfg
+        tries = 0
+        while exit_code != 0 and tries < 5:
+            log_now = self._newest_log(target)
+            tail = _log_tail(Path(log_now), 40) if log_now else ""
+
+            if test_dead_session(tail):
+                # Retrying a conversation this machine no longer holds cannot work: drop the pin
+                # and judge what the branch holds.
+                write_host("")
+                write_host(f"  {target}'s pinned session no longer exists - retrying cannot bring it back.")
+                write_host("  Dropping the pin and judging the branch on what is committed to it.")
+                write_auto_progress(f"{target} : pinned session gone - judging the branch instead")
                 with contextlib.suppress(OSError):
-                    os.remove(session_file)
+                    os.remove(prompt_module.session_file(cfg, target))
+                break
 
-            verb = {"continue": "resuming", "finish": "finishing what was left on the branch with",
-                    "run": "running"}[mode]
-            on = models_module.format_model_label(self.model if ps_truthy(self.model) else cfg.model,
-                                                  self.effort if ps_truthy(self.effort) else cfg.effort)
-            write_auto_progress(f"{target} : {verb} the agent on {on} ({pick.source})")
-            # A precondition that raises stops on purpose, said once; an error after the agent
-            # was launched is resumed twice (run_resuming), and only the third reaches here.
-            agent_module.AGENT.launched = False
+            if not test_transient_failure(tail):
+                if tries == 0:
+                    # An interruption with no diagnosis at all gets exactly one resume.
+                    write_host("")
+                    write_host(f"  {target} ended non-zero with no network error in the log — one resume, "
+                               "then I stop.")
+                else:
+                    break
+            else:
+                write_host("")
+                write_host(f"  {target} hit a network error — resuming in 2 min (attempt {tries + 1} of 5).")
+                note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%H:%M} "
+                        f"(attempt {tries + 1} of 5).")
+                write_auto_progress(f"{target} : {note}")
+                if log_now:
+                    with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
+                        handle.write(f"{NOTE_MARKER} A {note}{os.linesep}")
+                time.sleep(120)
+
+            tries += 1
+            if not prompt_module.pinned_session(cfg, target):
+                write_host("  ...and there is no conversation left to resume, so this is where it stops.")
+                break
             try:
-                res = self.run_with_fallback(mode)
-                exit_code = res.exit
-                if res.handed_over:
-                    # From here the target belongs to this model.
-                    self.model, self.effort = res.model, res.effort
-                    pick = models_module.TargetModel(self.model, self.effort, pick.tier, "limitFallback")
+                exit_code = self.run_resuming("continue")
             except Exception as exc:
                 self.stop_on_run_error(exc)
-                return 1
-            finally:
-                limits_module.LIMITS.allow_limit_fallback = False
-            write_auto_progress(f"{target} : the agent ended with exit {exit_code}")
+                return None
+        return exit_code
 
-            # An expired login is a person's to fix.
-            stop_reason = limits_module.LIMITS.last_stop_reason
-            if exit_code != 0 and stop_reason == "auth" and ieq(agent_module.AGENT.backend, "agy"):
-                self.stop(target, "the Antigravity (agy) login is gone, and no other model could carry on",
-                          "Log in again: run  agy  in a terminal, then log in; then  phasekit resume.\n"
-                          f"  Nothing of {target} is lost: its branch and its conversation are kept.")
-                return 1
-            if exit_code != 0 and stop_reason == "auth":
-                from phasekit.accounts import active_account
+    def _settle_target(self, item: models_module.SequenceEntry, pick: models_module.TargetModel,
+                       cli_model: str | None, cli_effort: str | None) -> int | None:
+        """After the run: verify, answer once or ask the arbiter, then review, merge and push."""
+        target = item.target
+        report = self._ready(target, item)
+        write_auto_progress(f"{target} : verify "
+                            + ("passed" if report.ok else "failed - " + "; ".join(report.problems)))
 
-                who = active_account()
-                self.stop(target, f"the Claude login of account {who.name} has expired",
-                          f"Log in again:  $env:CLAUDE_CONFIG_DIR = '{who.dir}'; claude   then /login\n"
-                          "  (or switch to an account that works:  phasekit account <name>), then  phasekit resume.\n"
-                          f"  Nothing of {target} is lost: its branch and its conversation are kept.")
-                return 1
+        answered = self._answer_unfinished(item, report)
+        if not isinstance(answered, git_module.PhaseReport):
+            return answered
+        report = answered
 
-            # Usage limits are handled inside the run. What reaches here is a question, a crash,
-            # or a dropped connection; only the last is worth retrying.
-            tries = 0
-            while exit_code != 0 and tries < 5:
-                log_now = self._newest_log(target)
-                tail = _log_tail(Path(log_now), 40) if log_now else ""
-
-                if test_dead_session(tail):
-                    # Retrying a conversation this machine no longer holds cannot work: drop the pin
-                    # and judge what the branch holds.
-                    write_host("")
-                    write_host(f"  {target}'s pinned session no longer exists - retrying cannot bring it back.")
-                    write_host("  Dropping the pin and judging the branch on what is committed to it.")
-                    write_auto_progress(f"{target} : pinned session gone - judging the branch instead")
-                    with contextlib.suppress(OSError):
-                        os.remove(prompt_module.session_file(cfg, target))
-                    break
-
-                if not test_transient_failure(tail):
-                    if tries == 0:
-                        # An interruption with no diagnosis at all gets exactly one resume.
-                        write_host("")
-                        write_host(f"  {target} ended non-zero with no network error in the log — one resume, "
-                                   "then I stop.")
-                    else:
-                        break
-                else:
-                    write_host("")
-                    write_host(f"  {target} hit a network error — resuming in 2 min (attempt {tries + 1} of 5).")
-                    note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%H:%M} "
-                            f"(attempt {tries + 1} of 5).")
-                    write_auto_progress(f"{target} : {note}")
-                    if log_now:
-                        with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
-                            handle.write(f"{NOTE_MARKER} A {note}{os.linesep}")
-                    time.sleep(120)
-
-                tries += 1
-                if not prompt_module.pinned_session(cfg, target):
-                    write_host("  ...and there is no conversation left to resume, so this is where it stops.")
-                    break
-                try:
-                    exit_code = self.run_resuming("continue")
-                except Exception as exc:
-                    self.stop_on_run_error(exc)
-                    return 1
-
-            # A run can end non-zero after its work already landed. Ask the outcome, not the
-            # exit code.
-            if self._done(target, item):
-                write_host(f"  {target} landed and merged despite exit {exit_code} - moving on.")
-                write_auto_progress(f"{target} : already landed and merged - moving on")
-                continue
-
-            report = self._ready(target, item)
-            write_auto_progress(f"{target} : verify "
-                                + ("passed" if report.ok else "failed - " + "; ".join(report.problems)))
-
-            # A task that ended without committing has a mechanical answer: give it, once per
-            # target. With the conversation there, a reply; without, a fresh session.
-            if not report.ok and test_unfinished_work_stop(report) and target.lower() not in self.answered:
-                self.answered.add(target.lower())
-                has_session = bool(prompt_module.pinned_session(cfg, target))
-                how = "reply" if has_session else "finish"
-                write_host("")
-                if has_session:
-                    write_host(f"  {target} ended without committing - answering it once, in the same conversation.")
-                else:
-                    write_host(f"  {target} ended without committing and its conversation is gone - a fresh "
-                               "session finishes it.")
-                write_auto_progress(f"{target} : ended without committing - {how}")
-                # An exception here falls through to the stop it was trying to avoid.
-                try:
-                    note = ""
-                    if has_session:
-                        self.text = prompt_module.unfinished_work_answer(target)
-                        self.file = ""
-                        note = self.text
-                    self.run_with_fallback(how, note)
-                except Exception as exc:
-                    if self.run_gave_up is not None:
-                        return self._stop_gave_up()
-                    write_host(f"  that did not get through ({exc}).")
-                finally:
-                    self.text = ""
-
+        arb: review_module.ArbiterResult | None = None
+        if not report.ok:
+            arb = self.arbiter_step(target, "; ".join(report.problems))
+            if self.run_gave_up is not None:
+                return self._stop_gave_up()
+            if arb is not None and ieq(arb.decision, "ANSWER"):
                 if self._done(target, item):
-                    write_host(f"  {target} landed after the answer - moving on.")
-                    write_auto_progress(f"{target} : landed after the answer - moving on")
-                    continue
+                    write_auto_progress(f"{target} : landed after the arbiter's answer - moving on")
+                    return None
                 report = self._ready(target, item)
 
-            arb: review_module.ArbiterResult | None = None
-            if not report.ok:
-                arb = self.arbiter_step(target, "; ".join(report.problems))
-                if self.run_gave_up is not None:
-                    return self._stop_gave_up()
-                if arb is not None and ieq(arb.decision, "ANSWER"):
-                    if self._done(target, item):
-                        write_auto_progress(f"{target} : landed after the arbiter's answer - moving on")
-                        continue
-                    report = self._ready(target, item)
+        if not report.ok:
+            # The problems say what the repository shows; the agent's last message says why.
+            words = self._last_words(target)
+            said = [Detail("what the agent said last", None, words)] if words else []
+            self.stop(target, "; ".join(report.problems),
+                      "Read the log, then answer in the same conversation:\n"
+                      f'    phasekit reply {target} -Text "your answer"\n'
+                      f"  ...or -File <path> for a long one, or  phasekit continue {target}  to just carry on.",
+                      said + _arbiter_detail(arb))
+            return 1
 
-            if not report.ok:
-                # The problems say what the repository shows; the agent's last message says why.
-                words = self._last_words(target)
-                said = [Detail("what the agent said last", None, words)] if words else []
-                self.stop(target, "; ".join(report.problems),
-                          "Read the log, then answer in the same conversation:\n"
-                          f'    phasekit reply {target} -Text "your answer"\n'
-                          f"  ...or -File <path> for a long one, or  phasekit continue {target}  to just carry on.",
-                          said + _arbiter_detail(arb))
-                return 1
+        outcome = self._review_and_merge(item, pick)
+        if isinstance(outcome, int):
+            return outcome
+        # The model and effort a fix round chose belong to that round, not to the next target.
+        self.model = cli_model
+        self.effort = cli_effort
+        if outcome == "landed":
+            write_auto_progress(f"{target} : landed during a fix round - moving on")
+            return None
 
-            # Review (when on), then the gates and the merge. A rejection by either is told to the
-            # target in its own conversation for as many rounds as fixRounds allows.
-            review_wanted = review_module.review_wanted(cfg, item)
-            rounds = review_module.fix_rounds(cfg)
-            round_no = 0
-            previous: review_module.PreviousReview | None = None
-            landed = False
-            while True:
-                rejection: _Rejection | None = None
-                if review_wanted:
-                    write_auto_progress(f"{target} : independent review")
-                    try:
-                        rv = review_module.review(cfg, target, previous)
-                    except Exception as exc:
-                        rv = review_module.ReviewResult(verdict="INCONCLUSIVE", findings=str(exc), log="")
-                    write_auto_progress(f"{target} : review {rv.verdict}")
-                    if ieq(rv.verdict, "TAMPERED"):
-                        self.stop(target, "the repository changed while the read-only reviewer ran",
-                                  f'git -C "{cfg.code_dir}" status  and  git log  on the branch, then rerun '
-                                  "phasekit auto",
-                                  [Detail("review log", None, rv.log)])
-                        return 1
-                    if ieq(rv.verdict, "FAIL"):
-                        rejection = _Rejection(
-                            kind="review", detail=rv.findings, why=f"the independent review rejected {target}",
-                            stop_detail=[Detail("review findings", None, rv.findings)],
-                            next=f"Read the findings and the review log ({rv.log}), then answer:  "
-                                 f"phasekit reply {target} -File <answer>")
-                    elif ieq(rv.verdict, "INCONCLUSIVE"):
-                        # The reviewer is an extra layer, not the gate.
-                        write_host(f"  The review gave no verdict ({rv.findings}) - the gates decide alone.")
-                        write_auto_progress(f"{target} : review inconclusive - the gates decide alone")
+        write_auto_progress(f"{target} : merged")
+        if self.opts.push:
+            return self._push(target)
+        return None
 
+    def _answer_unfinished(self, item: models_module.SequenceEntry,
+                           report: git_module.PhaseReport) -> git_module.PhaseReport | int | None:
+        """
+        A task that ended without committing has a mechanical answer: give it, once per target.
+        With the conversation there, a reply; without, a fresh session. The report to judge the
+        target on, or what _walk_target returns.
+        """
+        cfg = self.cfg
+        target = item.target
+        if report.ok or not test_unfinished_work_stop(report) or target.lower() in self.answered:
+            return report
+        self.answered.add(target.lower())
+        has_session = bool(prompt_module.pinned_session(cfg, target))
+        how = "reply" if has_session else "finish"
+        write_host("")
+        if has_session:
+            write_host(f"  {target} ended without committing - answering it once, in the same conversation.")
+        else:
+            write_host(f"  {target} ended without committing and its conversation is gone - a fresh "
+                       "session finishes it.")
+        write_auto_progress(f"{target} : ended without committing - {how}")
+        # An exception here falls through to the stop it was trying to avoid.
+        try:
+            note = ""
+            if has_session:
+                self.text = prompt_module.unfinished_work_answer(target)
+                self.file = ""
+                note = self.text
+            self.run_with_fallback(how, note)
+        except Exception as exc:
+            if self.run_gave_up is not None:
+                return self._stop_gave_up()
+            write_host(f"  that did not get through ({exc}).")
+        finally:
+            self.text = ""
+
+        if self._done(target, item):
+            write_host(f"  {target} landed after the answer - moving on.")
+            write_auto_progress(f"{target} : landed after the answer - moving on")
+            return None
+        return self._ready(target, item)
+
+    def _review_and_merge(self, item: models_module.SequenceEntry,
+                          pick: models_module.TargetModel) -> int | Literal["merged", "landed"]:
+        """
+        Review (when on), then the gates and the merge. A rejection by either is told to the
+        target in its own conversation for as many rounds as fixRounds allows. "merged", "landed"
+        (by a fix round, merged by its own agent), or the exit code the walk stops with.
+        """
+        cfg = self.cfg
+        target = item.target
+        review_wanted = review_module.review_wanted(cfg, item)
+        rounds = review_module.fix_rounds(cfg)
+        round_no = 0
+        previous: review_module.PreviousReview | None = None
+        while True:
+            rejection: _Rejection | None = None
+            if review_wanted:
+                reviewed = self._review_rejection(target, previous)
+                if isinstance(reviewed, int):
+                    return reviewed
+                rejection = reviewed
+
+            if rejection is None:
+                rejection = self._merge_rejection(item)
                 if rejection is None:
-                    write_auto_progress(f"{target} : merging - the gates run first")
-                    merged = run_module.invoke_merge(target, self._options(), quiet=True,
-                                                     allow_no_commits=item.allow_no_commits)
-                    if merged == 0:
-                        break
-                    failures = gates_module.last_gate_failures()
-                    rejection = _Rejection(
-                        kind="gates",
-                        detail="\n".join(f"--- {ps_str(f.name)} (exit {f.code}) ---\n{f.tail}" for f in failures),
-                        why=gates_module.format_gate_failures(failures),
-                        stop_detail=[Detail(ps_str(f.name), f.code, f.tail) for f in failures],
-                        next=f"phasekit merge {target}   to see what blocked it")
+                    return "merged"
 
-                if round_no >= len(rounds):
-                    more = f" (after {len(rounds)} fix round(s))" if rounds else ""
-                    self.stop(target, rejection.why + more, rejection.next, rejection.stop_detail)
-                    return 1
+            if round_no >= len(rounds):
+                more = f" (after {len(rounds)} fix round(s))" if rounds else ""
+                self.stop(target, rejection.why + more, rejection.next, rejection.stop_detail)
+                return 1
 
-                step = rounds[round_no]
-                round_no += 1
-                if not prompt_module.pinned_session(cfg, target):
-                    self.stop(target, f"{rejection.why}, and its conversation is gone, so no fix round can be held",
-                              rejection.next, rejection.stop_detail)
-                    return 1
-                self.model = step.model if step.model else pick.model
-                self.effort = step.effort if step.effort else (None if step.model else pick.effort)
-                write_host("")
-                write_host(f"  {target} was rejected ({rejection.kind}) - fix round {round_no} of {len(rounds)}, "
-                           f"{step.label}.")
-                write_auto_progress(f"{target} : rejected by the {rejection.kind} - fix round {round_no} of "
-                                    f"{len(rounds)} ({step.label})")
-                # The same CLI resumes the target's own conversation; a round on the other one
-                # starts a fresh session over the branch, told what was rejected.
-                pinned = ps_str(prompt_module.pinned_session(cfg, target))
-                session_backend = "agy" if re.match(r"(?i)^agy:", pinned) else "claude"
-                round_model = self.model if ps_truthy(self.model) else cfg.model
-                how = "reply" if ieq(models_module.agent_backend(ps_str(round_model)), session_backend) else "finish"
-                try:
-                    message = review_module.rejection_message(target, rejection.kind, rejection.detail,
-                                                              f"{round_no} of {len(rounds)}")
-                    if how == "reply":
-                        self.text = message
-                    else:
-                        self.extra_prompt = message
-                    self.file = ""
-                    res = self.run_with_fallback(how, message)
-                    if res.handed_over:
-                        pick = models_module.TargetModel(res.model, res.effort, pick.tier, "limitFallback")
-                except Exception as exc:
-                    if self.run_gave_up is not None:
-                        return self._stop_gave_up()
-                    write_host(f"  the fix round did not get through ({exc}).")
-                finally:
-                    self.text = ""
-                    self.extra_prompt = ""
+            step = rounds[round_no]
+            round_no += 1
+            if not prompt_module.pinned_session(cfg, target):
+                self.stop(target, f"{rejection.why}, and its conversation is gone, so no fix round can be held",
+                          rejection.next, rejection.stop_detail)
+                return 1
+            held = self._fix_round(target, rejection, step, f"{round_no} of {len(rounds)}", pick)
+            if isinstance(held, int):
+                return held
+            pick = held
 
-                if rejection.kind == "review":
-                    previous = review_module.PreviousReview(findings=rejection.detail,
-                                                            answer=self._last_words(target, max_chars=4000))
+            if rejection.kind == "review":
+                previous = review_module.PreviousReview(findings=rejection.detail,
+                                                        answer=self._last_words(target, max_chars=4000))
 
+            after = self._after_fix_round(item, round_no)
+            if after is not None:
+                return after
+
+    def _review_rejection(self, target: str,
+                          previous: review_module.PreviousReview | None) -> _Rejection | int | None:
+        """The independent review: its rejection, None when it lets the gates decide, or a stop."""
+        cfg = self.cfg
+        write_auto_progress(f"{target} : independent review")
+        try:
+            rv = review_module.review(cfg, target, previous)
+        except Exception as exc:
+            rv = review_module.ReviewResult(verdict="INCONCLUSIVE", findings=str(exc), log="")
+        write_auto_progress(f"{target} : review {rv.verdict}")
+        if ieq(rv.verdict, "TAMPERED"):
+            self.stop(target, "the repository changed while the read-only reviewer ran",
+                      f'git -C "{cfg.code_dir}" status  and  git log  on the branch, then rerun '
+                      "phasekit auto",
+                      [Detail("review log", None, rv.log)])
+            return 1
+        if ieq(rv.verdict, "FAIL"):
+            return _Rejection(
+                kind="review", detail=rv.findings, why=f"the independent review rejected {target}",
+                stop_detail=[Detail("review findings", None, rv.findings)],
+                next=f"Read the findings and the review log ({rv.log}), then answer:  "
+                     f"phasekit reply {target} -File <answer>")
+        if ieq(rv.verdict, "INCONCLUSIVE"):
+            # The reviewer is an extra layer, not the gate.
+            write_host(f"  The review gave no verdict ({rv.findings}) - the gates decide alone.")
+            write_auto_progress(f"{target} : review inconclusive - the gates decide alone")
+        return None
+
+    def _merge_rejection(self, item: models_module.SequenceEntry) -> _Rejection | None:
+        """The gates, then the merge: None when it merged, else the gates' rejection."""
+        target = item.target
+        write_auto_progress(f"{target} : merging - the gates run first")
+        merged = run_module.invoke_merge(target, self._options(), quiet=True,
+                                         allow_no_commits=item.allow_no_commits)
+        if merged == 0:
+            return None
+        failures = gates_module.last_gate_failures()
+        return _Rejection(
+            kind="gates",
+            detail="\n".join(f"--- {ps_str(f.name)} (exit {f.code}) ---\n{f.tail}" for f in failures),
+            why=gates_module.format_gate_failures(failures),
+            stop_detail=[Detail(ps_str(f.name), f.code, f.tail) for f in failures],
+            next=f"phasekit merge {target}   to see what blocked it")
+
+    def _fix_round(self, target: str, rejection: _Rejection, step: review_module.FixRound, of: str,
+                   pick: models_module.TargetModel) -> models_module.TargetModel | int:
+        """One fix round, on the model it names. The target's model from now on, or a stop."""
+        cfg = self.cfg
+        self.model = step.model if step.model else pick.model
+        self.effort = step.effort if step.effort else (None if step.model else pick.effort)
+        write_host("")
+        write_host(f"  {target} was rejected ({rejection.kind}) - fix round {of}, {step.label}.")
+        write_auto_progress(f"{target} : rejected by the {rejection.kind} - fix round {of} ({step.label})")
+        # The same CLI resumes the target's own conversation; a round on the other one
+        # starts a fresh session over the branch, told what was rejected.
+        pinned = ps_str(prompt_module.pinned_session(cfg, target))
+        session_backend = "agy" if re.match(r"(?i)^agy:", pinned) else "claude"
+        round_model = self.model if ps_truthy(self.model) else cfg.model
+        how = "reply" if ieq(models_module.agent_backend(ps_str(round_model)), session_backend) else "finish"
+        try:
+            message = review_module.rejection_message(target, rejection.kind, rejection.detail, of)
+            if how == "reply":
+                self.text = message
+            else:
+                self.extra_prompt = message
+            self.file = ""
+            res = self.run_with_fallback(how, message)
+            if res.handed_over:
+                pick = models_module.TargetModel(res.model, res.effort, pick.tier, "limitFallback")
+        except Exception as exc:
+            if self.run_gave_up is not None:
+                return self._stop_gave_up()
+            write_host(f"  the fix round did not get through ({exc}).")
+        finally:
+            self.text = ""
+            self.extra_prompt = ""
+        return pick
+
+    def _after_fix_round(self, item: models_module.SequenceEntry, round_no: int) -> int | Literal["landed"] | None:
+        """
+        Where a fix round left the target: "landed", a stop, or None to go round again, where
+        the reviewer and the gates judge it.
+        """
+        target = item.target
+        if self._done(target, item):
+            return "landed"
+        report = self._ready(target, item)
+        arb = None
+        if not report.ok:
+            # The fix round stopped to ask: the arbiter may answer that too.
+            arb = self.arbiter_step(target, f"after fix round {round_no}: " + "; ".join(report.problems))
+            if self.run_gave_up is not None:
+                return self._stop_gave_up()
+            if arb is not None and ieq(arb.decision, "ANSWER"):
                 if self._done(target, item):
-                    landed = True
-                    break
+                    return "landed"
                 report = self._ready(target, item)
-                arb = None
-                if not report.ok:
-                    # The fix round stopped to ask: the arbiter may answer that too.
-                    arb = self.arbiter_step(target, f"after fix round {round_no}: " + "; ".join(report.problems))
-                    if self.run_gave_up is not None:
-                        return self._stop_gave_up()
-                    if arb is not None and ieq(arb.decision, "ANSWER"):
-                        if self._done(target, item):
-                            landed = True
-                            break
-                        report = self._ready(target, item)
-                        # Ready again: back to the top, where the reviewer and the gates judge it.
-                        if report.ok:
-                            continue
-                if not report.ok:
-                    self.stop(target, f"after fix round {round_no}: " + "; ".join(report.problems),
-                              "Read the log, then answer in the same conversation:\n"
-                              f'    phasekit reply {target} -Text "your answer"',
-                              _arbiter_detail(arb))
-                    return 1
-            # The model and effort a fix round chose belong to that round, not to the next target.
-            self.model = cli_model
-            self.effort = cli_effort
-            if landed:
-                write_auto_progress(f"{target} : landed during a fix round - moving on")
-                continue
+        if not report.ok:
+            self.stop(target, f"after fix round {round_no}: " + "; ".join(report.problems),
+                      "Read the log, then answer in the same conversation:\n"
+                      f'    phasekit reply {target} -Text "your answer"',
+                      _arbiter_detail(arb))
+            return 1
+        return None
 
-            write_auto_progress(f"{target} : merged")
+    def _push(self, target: str) -> int | None:
+        """-Push: the code repository, then the notes repository that carries the ledger."""
+        cfg = self.cfg
+        if git_module.push_with_retry(cfg.code_dir) != 0:
+            self.stop(target, "push failed, and retrying did not help",
+                      f'git -C "{cfg.code_dir}" push   to see what the remote says, then rerun phasekit auto')
+            return 1
+        # The notes repo carries the ledger: pushing only the code repo leaves it alone.
+        notes = git_module.notes_repo(cfg)
+        tracked = bool(notes) and bool(git_module.git(notes or "", "rev-parse", "--abbrev-ref", "@{upstream}",
+                                                      quiet=True).lines)
+        if notes and tracked and git_module.push_with_retry(notes) != 0:
+            self.stop(target, "push of the notes repository failed, and retrying did not help",
+                      f'git -C "{notes}" push   to see what the remote says, then rerun phasekit auto')
+            return 1
+        write_auto_progress(f"{target} : pushed")
+        return None
 
-            if opts.push:
-                if git_module.push_with_retry(cfg.code_dir) != 0:
-                    self.stop(target, "push failed, and retrying did not help",
-                              f'git -C "{cfg.code_dir}" push   to see what the remote says, then rerun phasekit auto')
-                    return 1
-                # The notes repo carries the ledger: pushing only the code repo leaves it alone.
-                notes = git_module.notes_repo(cfg)
-                tracked = bool(notes) and bool(git_module.git(notes or "", "rev-parse", "--abbrev-ref", "@{upstream}",
-                                                              quiet=True).lines)
-                if notes and tracked and git_module.push_with_retry(notes) != 0:
-                    self.stop(target, "push of the notes repository failed, and retrying did not help",
-                              f'git -C "{notes}" push   to see what the remote says, then rerun phasekit auto')
-                    return 1
-                write_auto_progress(f"{target} : pushed")
-
+    def _sequence_complete(self, sequence: list[models_module.SequenceEntry]) -> None:
+        """Every target ran, verified and merged: the marker, the journal, the notice."""
+        cfg = self.cfg
         text = os.linesep.join(["Unattended sequence complete", f"{datetime.now():%Y-%m-%d %H:%M}", "",
                                 "Every target ran, verified and merged."])
         Path(self.done_file).write_bytes((text + os.linesep).encode("utf-8"))
@@ -1316,7 +1460,6 @@ class _Sequence:
             limits_module.send_notice("phasekit: sequence complete",
                                       f"{len(sequence)} target(s) ran, verified and merged into "
                                       f"{git_module.main_branch(cfg)}.", kind="done")
-        return 0
 
 
 def _wildcard(name: str, pattern: str) -> bool:

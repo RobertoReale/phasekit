@@ -1692,5 +1692,5 @@ Ticked only when the commit exists.
 - [x] 1.15 An agent that loops on compaction is noticed and set back to work
 - [x] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
 - [x] 1.17 Faster tasks: gates run once, and a gate skips what a change cannot affect
-- [ ] 4.6 Smaller and simpler: remove dead code from the Python version
+- [x] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

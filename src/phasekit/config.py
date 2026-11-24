@@ -236,7 +236,24 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
 def config_from_dict(raw: dict[str, Any], path: str) -> Config:
     config_dir = os.path.dirname(os.path.abspath(path))
     cfg = Config(config_path=path, config_dir=config_dir, working_dir=config_dir, code_dir=config_dir)
+    # In the order pwsh reads the keys: with two bad keys, the first one is the error.
+    _read_settings(cfg, raw)
+    _read_numbers(cfg, raw)
+    _read_models(cfg, raw)
+    _read_switches(cfg, raw)
 
+    # Relative paths are relative to the config file, never to the current directory, with the
+    # "." and ".." segments collapsed.
+    for attr in ("working_dir", "code_dir", "log_dir", "plan", "prompts"):
+        value = ps_str(getattr(cfg, attr))
+        if not _is_rooted(value):
+            value = os.path.join(config_dir, value)
+        setattr(cfg, attr, os.path.abspath(value))
+    return cfg
+
+
+def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
+    """The paths, the names and the first switches."""
     for key in ("workingDir", "codeDir", "plan", "prompts", "logDir", "model", "effort", "branchPrefix", "mainBranch"):
         if key in raw and ps_truthy(raw[key]):
             setattr(cfg, _snake(key), raw[key])
@@ -252,6 +269,10 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
         if mode not in ("full", "fast"):
             raise _fail(f"\"verify\" is '{ps_str(raw['verify'])}'. It must be \"full\" or \"fast\".")
         cfg.verify = mode
+
+
+def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:
+    """The guards' minutes and the lessons' limits."""
     if "stallMinutes" in raw and raw["stallMinutes"] is not None:
         text = ps_str(raw["stallMinutes"])
         minutes = float(text) if _FLOAT.match(text) else -1.0
@@ -273,6 +294,9 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
                 raise _fail(f"\"{key}\" is '{text}'. It must be a whole number above 0.")
             setattr(cfg, _snake(key), n)
 
+
+def _read_models(cfg: Config, raw: dict[str, Any]) -> None:
+    """Every key that names a model: a typo is an error now, not hours later."""
     if "reviewModel" in raw and ps_truthy(raw["reviewModel"]):
         # One reviewer or several.
         models = _trimmed(raw["reviewModel"])
@@ -321,6 +345,10 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
                     "effort (\"opus/xhigh\") or an Antigravity model (\"agy:gemini-4-hydrogen-high\")."
                 )
         cfg.fix_rounds = rounds
+
+
+def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
+    """The plan's checks, the on/off keys, usageLimit, autoCompact, the gates and the sequence."""
     if "planSections" in raw and raw["planSections"] is not None:
         cfg.plan_sections = _trimmed(raw["planSections"])
     if "planReferenceLabel" in raw:
@@ -344,15 +372,6 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
         cfg.gates = _as_list(raw["gates"])
     if ps_truthy(raw.get("autoSequence")):
         cfg.auto_sequence = _as_list(raw["autoSequence"])
-
-    # Relative paths are relative to the config file, never to the current directory, with the
-    # "." and ".." segments collapsed.
-    for attr in ("working_dir", "code_dir", "log_dir", "plan", "prompts"):
-        value = ps_str(getattr(cfg, attr))
-        if not _is_rooted(value):
-            value = os.path.join(config_dir, value)
-        setattr(cfg, attr, os.path.abspath(value))
-    return cfg
 
 
 def _snake(key: str) -> str:
