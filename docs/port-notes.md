@@ -2146,3 +2146,92 @@ the parts that live in the areas it already has.
   UTF-32 byte-order mark names the encoding, and the `.phasekit/` entry is appended in the file's
   own encoding (as `Add-Content` does). Pinned by `test_init_reads_a_gitignore_that_is_not_utf8`
   (cp1252 file, both implementations); the UTF-16 path is a hand check only.
+
+## 1.17 The gates once, and gates by path (both implementations)
+
+A product change, not a port: written in pwsh and Python together, pinned by contract tests.
+
+- **pwsh.** `lib/PhaseKit.ps1`: `Get-GatePaths`, `ConvertTo-GatePathRegex`,
+  `Test-GatePathsChanged`, `Get-GateChanges`, and `Invoke-Gates -ByPath`. `bin/phasekit.ps1`:
+  the `-All` switch, `gates` passes `-ByPath` unless `-All`, and `Invoke-Merge` passes it
+  except at a checkpoint of fast verify mode. The help text names `-All`.
+- **Python.** `src/phasekit/gates.py`: `gate_paths`, `gate_path_regex`, `gate_paths_changed`,
+  `gate_changes`, `run_gates(..., by_path=)`. `cli.py`: the `All` option and `gates`.
+  `run.py`: the merge's `by_path`. `helptext.py`: the same two help lines.
+- **The changed files.** `git merge-base <main> HEAD`, then `git diff --name-only --no-renames
+  -z <base>` (committed, staged and unstaged; a rename by both names, so a file moved out of a
+  gate's paths still runs it) and `git ls-files --others --exclude-standard --full-name -z`
+  (untracked), both relative to the repository root. The branch is read first, so outside a
+  repository nothing prints a git error. pwsh reads them with the console set to UTF-8.
+- **Decisions.**
+  - *The glob syntax*, the same in both, by a small converter rather than a library: `**`
+    crosses folders (`**/` matches no folder too), `*` and `?` stay inside one, a trailing
+    slash is the folder and everything under it, everything else is literal (no `[...]`
+    classes). A backslash is a slash, a leading `./` or `/` is dropped, letter case is ignored
+    (as `-match` does; on Windows a path's case is not the file's identity).
+  - *`!` excludes, the last matching glob decides*, as in GitHub Actions' `paths` filters. It
+    is what "tests/ outside tests/contract/" needs without listing every other folder of
+    tests/. With only `!` globs, every other file counts; with no usable glob, the gate runs,
+    as one without `paths` does.
+  - *"At a milestone checkpoint" means a checkpoint of fast verify mode.* In full mode
+    `Get-GatePlan` calls every target a checkpoint (nothing is deferred), which would make
+    `paths` do nothing on a merge. In fast mode every gate runs at the checkpoint: the slow
+    gates catch up on every target since the last one, and this branch's change is only the
+    last of them.
+  - *`-All` is a switch of `gates` only*, as the task says. A merge is forced to run every gate
+    with `PHASEKIT_FULL_GATES=1`.
+  - *A detached HEAD runs every gate*: it is not a task branch. So does any `git` failure, a
+    main branch git cannot work out included.
+  - *A skipped gate counts as passed in `gates-green.json`*: the merge still passes its whole
+    `plan.run` to `Save-GreenGates`; nothing else changed there.
+  - *Python reads the key `paths` exactly*; pwsh's property lookup ignores its case. The same
+    holds for `slow` and `retries` since 3.5.
+- **This repository's gates.** The pwsh suite gate has `"paths"`: `bin/`, `lib/`, `tools/`,
+  `tests/`, `!tests/contract/`, `phasekit.json`, the rule `tools/gate-select.ps1` had. Moved: the
+  rule; phasekit applies it and skips the gate itself. Stayed, as a deviation: the gate's command
+  still goes through `tools/gate-select.ps1 -Gate pwsh-suite`. That mode no longer has a list of
+  its own. It reads the gate's `paths` from `phasekit.json` and applies them with lib's
+  functions, for a phasekit before 1.17, which ignores `paths`: the stable installation in
+  `../phasekit` (5de7034, 2026-11-17) that runs this sequence's merges. With `run-tests.ps1` as
+  the command, its merges would run the pwsh suite every time until it is updated. Once it is,
+  the command can become `tools/run-tests.ps1` and the mode can go. Stayed entirely: the contract
+  (pwsh) gate's choice of single test files (finer than a skip; its skip alone in `paths` would
+  keep its list in two places). `Get-ChangedFiles` in the script gained `--no-renames`.
+  Consequence: in this repository `phasekit gates -All` starts both scripts, which still choose
+  for themselves; `PHASEKIT_FULL_GATES=1` runs them in full.
+- **The template.** `templates/PROMPTS.md`: the task block's and the Phase 1 block's CHECK FIRST
+  no longer ask for the gates (the plan lint only, if the gates include one), both blocks say
+  "the full gates exactly ONCE, just before the commit; red: rerun only the failing part, then
+  the full gates once more", Phase 0 (a baseline, nothing merged before it) says the same for
+  each task's commit, and the introduction no longer calls the check "mostly running the gates".
+  `templates/phasekit.json`: the one gate has `"paths": ["**", "!docs/", "!*.md"]`, an example
+  that only skips it when nothing but documentation changed. A second gate with a narrow
+  example was not added: it would be one more placeholder (lint's error count on a fresh
+  `init`, `test_smoke.py`) and a narrow default is a gate that quietly stops checking.
+- **Tests.**
+  - `tests/gate-paths.tests.ps1` (61 cases): the globs (27: folder with a slash, depth, a
+    folder whose name starts the same, a plain name at the root only, `*`, `**/`, `**` at the
+    end, `?`, literal characters, case, backslash, `./` and `/`, `!`, last match wins, only
+    `!` globs, globs naming nothing, many files, no files); `Get-GatePaths` (4); on a task
+    branch with `Invoke-Gates -ByPath` (12: main runs all, nothing changed skips with the SKIP
+    line and no failure, a change outside skips, committed, staged, unstaged, untracked, moved
+    out, deleted run it); every gate runs (6: without `-ByPath`, `PHASEKIT_FULL_GATES=1`, any
+    other value does not count, a base git cannot find, a detached HEAD, outside a repository);
+    the command (5: `phasekit gates` skips and prints the line and "All gates green.", `-All`
+    runs it); `tools/gate-select.ps1 -Gate pwsh-suite -DryRun` on a scratch repository (7:
+    nothing, a doc, a contract test skip; lib/, a pwsh test, phasekit.json run; the variable).
+  - `tests/contract/test_gates.py`, both implementations (23 new of 35):
+    `test_a_gate_with_paths_the_branch_did_not_touch_is_skipped_and_one_without_runs`,
+    `test_a_change_under_its_paths_runs_it` (committed, staged, unstaged, untracked, deleted,
+    moved out), `test_every_gate_runs_on_the_main_branch`,
+    `test_every_gate_runs_on_a_detached_head`, `test_all_runs_every_gate`,
+    `test_phasekit_full_gates_runs_every_gate`,
+    `test_when_git_cannot_name_the_changes_every_gate_runs` (a main branch that does not exist),
+    `test_the_globs` (9 cases), `test_a_merge_skips_a_gate_the_agent_did_not_reach_and_runs_one_it_did`
+    (the fake claude's `run`, then `merge`: "docs" skipped, "work" run, merged, the record
+    counts both), `test_a_checkpoint_of_fast_verify_mode_runs_every_gate`.
+  - `tests/contract/test_init.py`: `test_init_prompts_ask_for_the_full_gates_once_and_not_at_the_start`
+    (the task and Phase 1 blocks of what `init` writes) and `test_init_config_shows_a_gate_with_paths`.
+    `test_inspect.py`'s help test checks the two new help lines.
+  - Not tested: outside a git repository under Python (pwsh only), and a file name that is not
+    ASCII (read, not run).

@@ -7,6 +7,8 @@ No pwsh test runs Invoke-Init (bin/phasekit.ps1); test_smoke.py has the first ru
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from conftest import TEMPLATES, git, write
@@ -83,3 +85,34 @@ def test_init_reads_a_gitignore_that_is_not_utf8(empty_repo, phasekit):
     assert kept.startswith(old) and b".phasekit/" in kept[len(old):], kept
     again = phasekit("init")
     assert not any("append" in line for line in again.lines), again.output
+
+
+def prompt_block(text: str, heading: str) -> str:
+    """The fenced block under `## <heading>` in a PROMPTS.md: what the agent is sent."""
+    section = text.split(f"\n## {heading}", 1)[1].split("\n## ", 1)[0]
+    return section.split("```", 2)[1]
+
+
+@pytest.mark.area("draft", "config")
+def test_init_prompts_ask_for_the_full_gates_once_and_not_at_the_start(empty_repo, phasekit):
+    # PLAN.md 1.17: phasekit ran every gate before it merged the previous target, so the task
+    # block and the phase block check with the plan lint only, and run the full gates once,
+    # just before the commit.
+    assert phasekit("init").code == 0
+    text = (empty_repo / "PROMPTS.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    for heading in ("task", "Phase 1"):
+        block = prompt_block(text, heading)
+        check = block.split("CHECK FIRST", 1)[1].split("THEN:", 1)[0]
+        assert "the gates are green" not in check, heading
+        assert "are all green" not in check, heading
+        assert "Do NOT run the full gates" in check, heading
+        assert "only the plan lint" in check, heading
+        assert "Run the full gates exactly ONCE" in block, heading
+        assert "rerun only the failing" in block, heading
+
+
+@pytest.mark.area("draft", "config")
+def test_init_config_shows_a_gate_with_paths(empty_repo, phasekit):
+    assert phasekit("init").code == 0
+    cfg = json.loads((empty_repo / "phasekit.json").read_text(encoding="utf-8"))
+    assert [g["paths"] for g in cfg["gates"] if "paths" in g] == [["**", "!docs/", "!*.md"]]

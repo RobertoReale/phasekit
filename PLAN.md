@@ -68,7 +68,7 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 | Gate | Command | Green means | From |
 |---|---|---|---|
 | plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
-| pwsh suite | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate pwsh-suite` (runs `tools/run-tests.ps1`) | exit 0, every `tests/*.tests.ps1` passes | now |
+| pwsh suite | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate pwsh-suite` (runs `tools/run-tests.ps1`), with `"paths"`: `bin/`, `lib/`, `tools/`, `tests/` but `tests/contract/`, `phasekit.json` (1.17) | exit 0, every `tests/*.tests.ps1` passes | now |
 | contract (pwsh) | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate contract-pwsh` (runs `tools/contract-coverage.py`, then the contract with `--impl pwsh`) | every config key covered, 0 failed | now |
 | contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | now |
 | python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | now |
@@ -81,6 +81,17 @@ fakes or the shared contract files changed, which runs the whole contract. Measu
 3.2–3.10: about 12 of the 14 minutes of every gate run were spent re-testing pwsh code that
 port tasks never touch. On main, or with `PHASEKIT_FULL_GATES=1`, every gate runs in full, and
 4.7 and CI always run everything.
+
+Since 1.17 phasekit itself skips a gate whose `"paths"` the branch did not touch, and the pwsh
+suite's rule moved there: phasekit prints `SKIP  pwsh suite (nothing changed under its paths)`
+and never starts the script. `tools/gate-select.ps1 -Gate pwsh-suite` keeps no list of its own:
+it applies the same `paths`, read from `phasekit.json`, only for a phasekit older than 1.17,
+which ignores them. That is the stable installation in `../phasekit` that drives this sequence;
+once it understands `paths`, the gate can run `tools/run-tests.ps1` directly. The contract
+(pwsh) gate's choice stayed in the script: running only the changed contract test files is
+finer than a skip, and its skip alone in `paths` would keep its file list in two places.
+`phasekit gates -All` runs every gate, but both scripts still choose for themselves; with
+`PHASEKIT_FULL_GATES=1` they run in full too.
 
 Python gates run through `uv run`, so the dev tools (pytest, ruff, mypy) live in the project's
 own `.venv` (git-ignored), never in the machine's Python. `uv` is a dev tool, not a dependency
@@ -1653,6 +1664,6 @@ Ticked only when the commit exists.
 - [x] 1.14 A fallback CLI whose login is gone never stalls the run
 - [x] 1.15 An agent that loops on compaction is noticed and set back to work
 - [x] 1.16 A passing error mid-run resumes the conversation instead of stopping the sequence
-- [ ] 1.17 Faster tasks: gates run once, and a gate skips what a change cannot affect
+- [x] 1.17 Faster tasks: gates run once, and a gate skips what a change cannot affect
 - [ ] 4.6 Smaller and simpler: remove dead code from the Python version
 - [ ] 4.7 Acceptance: the final version works, and every weakness is fixed

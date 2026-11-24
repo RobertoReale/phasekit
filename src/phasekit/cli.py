@@ -107,6 +107,7 @@ OPTIONS: tuple[Option, ...] = (
     Option("Push", "switch"),
     Option("Force", "switch"),
     Option("Live", "switch"),
+    Option("All", "switch"),
 )
 
 _BY_PWSH_NAME: dict[str, Option] = {o.name.lower(): o for o in OPTIONS}
@@ -674,12 +675,15 @@ def run_context_notice(args: argparse.Namespace) -> int:
 
 
 def run_gates(args: argparse.Namespace) -> int:
-    """`gates`: every gate, without an agent, then the verdict. Exit 0 when all of them passed."""
+    """
+    `gates`: every gate, without an agent, then the verdict. Exit 0 when all of them passed. On a
+    task branch a gate with "paths" the branch did not touch is skipped, unless -All.
+    """
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
     write_stdout("\n")
-    failed = gates_module.run_gates(cfg)
+    failed = gates_module.run_gates(cfg, by_path=not args.all)
     write_stdout("\n")
     if failed == 0:
         write_stdout("All gates green.\n")

@@ -4069,6 +4069,123 @@ function Select-FailureLines {
     return ($out -join "`n")
 }
 
+# ---------------------------------------------------------------------------
+# Gates by path
+# ---------------------------------------------------------------------------
+# A gate may list "paths": globs relative to the repository root. On a task branch, a gate
+# whose paths no changed file falls under is skipped. Measured on this project's own
+# sequence: a merge whose change touched no pwsh file ran its gates in about 8 minutes
+# instead of 19, because the suites that only test what it did not touch stayed put.
+
+function Get-GatePaths {
+    <#
+        The globs a gate's "paths" lists, as strings. None means the gate always runs.
+    #>
+    param($Gate)
+    if (-not ($Gate -and $Gate.PSObject.Properties['paths'] -and $Gate.paths)) { return @() }
+    return @(@($Gate.paths) | Where-Object { $null -ne $_ -and "$_".Trim() } | ForEach-Object { "$_" })
+}
+
+function ConvertTo-GatePathRegex {
+    <#
+        One glob of a gate's "paths" as a regular expression over a path relative to the
+        repository root, written with forward slashes. `**` crosses folders (`**/` also matches
+        no folder at all), `*` and `?` stay inside one, a trailing slash means the folder and
+        everything under it, and every other character is itself. A backslash is read as a
+        slash and a leading `./` or `/` is dropped. '' for a glob that names nothing.
+    #>
+    param([string] $Glob)
+    $g = ("$Glob" -replace '\\', '/').Trim()
+    $g = $g -replace '^(\./|/)+', ''
+    if (-not $g) { return '' }
+    if ($g.EndsWith('/')) { $g += '**' }
+    $sb = [System.Text.StringBuilder]::new('^')
+    $i = 0
+    while ($i -lt $g.Length) {
+        $c = [string] $g[$i]
+        $next = if ($i + 1 -lt $g.Length) { [string] $g[$i + 1] } else { '' }
+        $after = if ($i + 2 -lt $g.Length) { [string] $g[$i + 2] } else { '' }
+        if ($c -eq '*' -and $next -eq '*') {
+            if ($after -eq '/') { [void] $sb.Append('(?:.*/)?'); $i += 3 }
+            else { [void] $sb.Append('.*'); $i += 2 }
+        }
+        elseif ($c -eq '*') { [void] $sb.Append('[^/]*'); $i++ }
+        elseif ($c -eq '?') { [void] $sb.Append('[^/]'); $i++ }
+        else { [void] $sb.Append([regex]::Escape($c)); $i++ }
+    }
+    [void] $sb.Append('\z')
+    return $sb.ToString()
+}
+
+function Test-GatePathsChanged {
+    <#
+        Whether any of $Files falls under the globs in $Paths, letter case aside. The last glob
+        that matches a file decides; one that starts with "!" takes the file back out, so
+        "tests/" then "!tests/contract/" is everything under tests/ but that folder. With no
+        glob but "!" ones, every other file counts. With no usable glob at all, the answer is
+        yes: a gate whose paths name nothing runs, as one with no paths does.
+    #>
+    param([string[]] $Paths, [string[]] $Files)
+    $rules = @(foreach ($p in @($Paths)) {
+            $text = "$p".Trim()
+            $exclude = $text.StartsWith('!')
+            if ($exclude) { $text = $text.Substring(1) }
+            $rx = ConvertTo-GatePathRegex -Glob $text
+            if ($rx) { [pscustomobject]@{ exclude = $exclude; regex = $rx } }
+        })
+    if ($rules.Count -eq 0) { return $true }
+    $default = (@($rules | Where-Object { -not $_.exclude }).Count -eq 0)
+    foreach ($f in @($Files)) {
+        if (-not $f) { continue }
+        $path = "$f" -replace '\\', '/'
+        $in = $default
+        foreach ($r in $rules) { if ($path -match $r.regex) { $in = -not $r.exclude } }
+        if ($in) { return $true }
+    }
+    return $false
+}
+
+function Get-GateChanges {
+    <#
+        The files this task branch changed since it left the main branch, relative to the
+        repository root: committed, staged, unstaged and untracked, a renamed file under both
+        its names. $null means "run every gate": with PHASEKIT_FULL_GATES=1, on the main
+        branch or a detached HEAD, and whenever git cannot name the files. An empty list is
+        an answer of its own: nothing changed.
+    #>
+    param([Parameter(Mandatory)] $Config)
+    if ($env:PHASEKIT_FULL_GATES -eq '1') { return $null }
+    $repo = $Config.codeDir
+    # git writes file names in UTF-8; read with the console's code page, an accented folder
+    # name would match no glob.
+    $prior = $null
+    try {
+        $prior = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    }
+    catch { $prior = $null }
+    try {
+        # The branch first: outside a repository that is the quiet way to find out.
+        $branch = ([string] (git -C $repo rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $branch -or $branch -eq 'HEAD') { return $null }
+        $main = Get-MainBranch -Config $Config
+        if ($branch -eq $main) { return $null }
+        $base = ([string] (git -C $repo merge-base $main HEAD 2>$null)).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $base) { return $null }
+        # --no-renames: a file moved out of a gate's paths changed them as much as one moved in.
+        $tracked = @(git -C $repo diff --name-only --no-renames -z $base 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $untracked = @(git -C $repo ls-files --others --exclude-standard --full-name -z 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) { return $null }
+        # The comma keeps an empty list a list: "nothing changed" is not "run everything".
+        return , @(("$tracked`0$untracked" -split "`0") | Where-Object { $_ })
+    }
+    catch { return $null }
+    finally {
+        if ($prior) { try { [Console]::OutputEncoding = $prior } catch { } }
+    }
+}
+
 function Invoke-Gates {
     <#
         Runs the project's gates without an agent, so a human can check the state of the
@@ -4078,8 +4195,12 @@ function Invoke-Gates {
         left in $script:LastGateFailures for a caller that has to explain itself later.
 
         -Gates runs that subset instead of the whole list (fast verify mode, Get-GatePlan).
+
+        -ByPath skips a gate with "paths" when the task branch changed nothing under them
+        (Get-GateChanges, Test-GatePathsChanged), and says so on the gate's line. A skipped
+        gate is not a failure: the change could not reach it.
     #>
-    param([Parameter(Mandatory)] $Config, [object[]] $Gates)
+    param([Parameter(Mandatory)] $Config, [object[]] $Gates, [switch] $ByPath)
 
     $script:LastGateFailures = @()
 
@@ -4108,9 +4229,23 @@ function Invoke-Gates {
         $priorEncoding = $null
     }
 
+    # Asked once, and only when a gate has paths: a project without them never calls git here.
+    $changes = $null
+    $asked = $false
+
     try {
 
     foreach ($g in $list) {
+        $paths = @(Get-GatePaths -Gate $g)
+        if ($ByPath -and $paths.Count -gt 0) {
+            if (-not $asked) { $changes = Get-GateChanges -Config $Config; $asked = $true }
+            if ($null -ne $changes -and -not (Test-GatePathsChanged -Paths $paths -Files $changes)) {
+                Write-Host ("  SKIP  {0,-22} (nothing changed under its paths)" -f $g.name) -ForegroundColor Yellow
+                Write-AutoProgress "  SKIP  $($g.name) (nothing changed under its paths)"
+                continue
+            }
+        }
+
         $cwd = if ($g.cwd) { Join-Path $Config.configDir $g.cwd } else { $Config.workingDir }
         if (-not (Test-Path $cwd)) {
             Write-Host ("  FAIL  {0,-22} directory not found: {1}" -f $g.name, $cwd) -ForegroundColor Red

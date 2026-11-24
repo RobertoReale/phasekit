@@ -88,7 +88,10 @@ param(
     [switch] $Force,
 
     # doctor: add one tiny read-only Antigravity run. It spends a little quota.
-    [switch] $Live
+    [switch] $Live,
+
+    # gates: run every gate, whatever its "paths" and whatever the branch changed.
+    [switch] $All
 )
 
 $ErrorActionPreference = 'Stop'
@@ -139,7 +142,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit steps [G|G.2]           what every phase and target is, in the plan's words
   phasekit spend                   what each target cost: requests, peak context, weight
   phasekit forecast [-Json]        when the sequence ends, usage limits and resets included
-  phasekit gates                   run the project's gates locally, no agent
+  phasekit gates [-All]            run the project's gates locally, no agent
   phasekit auto [-Push]            walk autoSequence unattended: run, verify, merge, next
   phasekit logs [-Follow] [-Full]  follow the run; -Full adds whole commands, edits and outputs
   phasekit account [<name>|next]   list the Claude accounts here, or switch the one runs use
@@ -156,6 +159,7 @@ Options
   -Watch           dashboard: redraw every 20s instead of printing once
   -Json            forecast: print the estimate as JSON, for another tool to read
   -Live            doctor: also one tiny read-only agy run (spends a little quota)
+  -All             gates: every gate, even one whose "paths" the branch did not touch
   -NoFollow        with -Detach, return to the prompt instead of following
   -DryRun          print the prompt and the claude command, run nothing
   -NoBranch        stay on the current branch
@@ -637,7 +641,11 @@ function Invoke-Merge {
         Write-Host "  DEFER  $deferred  (fast verify mode: they run at $($plan.next))" -ForegroundColor Yellow
         Write-AutoProgress "  DEFER $deferred to $($plan.next) (fast verify mode)"
     }
-    $failed = Invoke-Gates -Config $cfg -Gates @($plan.run)
+    # A gate with "paths" is skipped when the branch changed nothing under them, except at a
+    # checkpoint of fast verify mode: there the gates catch up on every target since the last
+    # checkpoint, and this branch's change is only the last of them.
+    $byPath = -not ($cfg.verify -eq 'fast' -and $plan.checkpoint)
+    $failed = Invoke-Gates -Config $cfg -Gates @($plan.run) -ByPath:$byPath
     Write-Host ''
 
     # Green on this exact tree: the next target starts from it, and its agent is told so
@@ -3059,7 +3067,7 @@ switch ($Command.ToLowerInvariant()) {
     'gates' {
         $cfg = Get-PhaseKitConfig -Path $Config
         Write-Host ''
-        $failed = Invoke-Gates -Config $cfg
+        $failed = Invoke-Gates -Config $cfg -ByPath:(-not $All)
         Write-Host ''
         if ($failed -eq 0) { Write-Host 'All gates green.' -ForegroundColor Green; exit 0 }
         Write-Host "$failed gate(s) failing." -ForegroundColor Red

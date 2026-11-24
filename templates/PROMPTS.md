@@ -6,9 +6,10 @@ stand on its own.
 
 **Every block opens with a verification of the one before it.** That is deliberate: an
 unattended run can end early, leave a task half-committed, or tick a box it did not earn.
-The check is cheap — mostly running the gates plus a grep or two — and it is the only
-thing standing between "phase 2 built on phase 1" and "phase 2 built on what phase 1 was
-supposed to have done".
+The check is cheap — a grep or two and the plan lint — and it is the only thing standing
+between "phase 2 built on phase 1" and "phase 2 built on what phase 1 was supposed to have
+done". It does not run the gates: phasekit ran every one of them before it merged the
+phase before, and the agent runs them once more, in full, just before its own commit.
 
 When a check fails the instruction is always the same: **stop and report, do not repair
 silently and do not continue.** A failed check means the ledger and reality disagree, and
@@ -30,9 +31,11 @@ something to compare against. If something is broken in a way PLAN.md does not
 describe, tell me before touching anything.
 
 THEN: execute PHASE 0 in order. Follow the rules of engagement in section 1.2. For
-each task: make the change, run the gates, update any documentation the change
-invalidates, commit separately with a Conventional Commit message, and tick the task
-in the ledger (section 8).
+each task: make the change, running only the tests it touches while you work; run the
+full gates exactly once, just before its commit (red: fix it, rerun only the failing
+part until it passes, then the full gates once more); update any documentation the
+change invalidates, commit separately with a Conventional Commit message, and tick the
+task in the ledger (section 8).
 
 If a task turns out to be wrong or impossible, stop and report instead of
 improvising. Do not start Phase 1.
@@ -46,15 +49,23 @@ improvising. Do not start Phase 1.
 Read AGENT-RULES.md and PLAN.md.
 
 CHECK FIRST — verify Phase 0 actually landed, do not trust the ledger:
-  1. The gates (section 1.1) are all green.
-  2. <a concrete, greppable consequence of task 0.1>
-  3. <a concrete, greppable consequence of task 0.2>
-  4. Every Phase 0 box in the ledger is ticked AND has a commit behind it in git log.
+  1. <a concrete, greppable consequence of task 0.1>
+  2. <a concrete, greppable consequence of task 0.2>
+  3. Every Phase 0 box in the ledger is ticked AND has a commit behind it in git log.
 Report each as pass or fail. If any fails, STOP and tell me — do not fix it silently
-and do not continue into Phase 1.
+and do not continue into Phase 1. Do NOT run the full gates for this check: Phase 0
+was merged only after phasekit ran every one of them. Run only the plan lint, if the
+gates include one (it takes seconds).
 
 THEN: execute PHASE 1 in order. Same rules as always: one commit per task, gates
-green, docs updated in the same commit, ledger ticked. Stop at the end of the phase.
+green before it, docs updated in the same commit, ledger ticked. Stop at the end of
+the phase.
+
+TIME MATTERS: the full gates are the slowest thing you run, and phasekit runs all of
+them again before it merges. So while you work, run only the tests your change
+touches. Run the full gates exactly ONCE per task, just before its commit. Green:
+commit, and do not run them again to make sure. Red: fix it, rerun only the failing
+part until it passes, then the full gates once more.
 
 Keep your working memory in .phasekit/notes/phase-1.md (git-ignored) and current:
 after a compaction or a resume, phasekit shows you that file. Trust it, do not re-read
@@ -100,10 +111,13 @@ Read AGENT-RULES.md.
 The task itself is quoted at the end of this prompt. Do not read all of PLAN.md:
 grep it for the one line you need (the ledger row, a neighbouring task) instead.
 
-CHECK FIRST: the gates are green, the working tree is clean, and the target
-immediately before {{TASK}} in the autoSequence of phasekit.json (or, if it is not
-there, in the ledger) is both ticked and backed by a commit in git log. Report each;
-if any fails, STOP and tell me.
+CHECK FIRST: the working tree is clean, and the target immediately before {{TASK}}
+in the autoSequence of phasekit.json (or, if it is not there, in the ledger) is both
+ticked and backed by a commit in git log. Report each; if any fails, STOP and tell me.
+Do NOT run the full gates for this check: the previous target was merged only after
+phasekit ran every one of them. Run only the plan lint, if the gates include one (it
+takes seconds). If you later find something red that your change cannot explain, fix
+it in this task's commit and say so in the report.
 
 THEN: execute task {{TASK}} and nothing else. Respect every constraint listed under
 it — those are the invariants the task is most likely to break.
@@ -118,6 +132,12 @@ the background, poll it to completion inside the same turn — polling means cal
 again until it answers, not waiting to be told. A task whose last words are "I'll
 report the result when the run completes" is a task that ends with its work
 uncommitted on a branch with no commits on it.
+
+TIME MATTERS: the full gates are the slowest thing you run, and phasekit runs all of
+them again before it merges. So while you work, run only the tests your change
+touches. Run the full gates exactly ONCE, just before the commit. Green: commit, and
+do not run them again to make sure. Red: fix it, rerun only the failing part until it
+passes, then the full gates once more.
 
 One commit. Gates green before it. Documentation updated in the same commit. Tick
 the ledger. Then stop.

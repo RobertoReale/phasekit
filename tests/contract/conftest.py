@@ -320,9 +320,11 @@ class PhaseKit:
         # PHASEKIT_DETACHED: set when the gate runs inside a detached sequence, where it would
         # keep every test's -Detach in the foreground. PHASEKIT_NOW: a frozen clock is a test's
         # own choice (test_rendering.py), never one left in the caller's shell; so is a line
-        # that makes the runner's read fail (PHASEKIT_TEST_STREAM_FAULT, test_midrun.py).
+        # that makes the runner's read fail (PHASEKIT_TEST_STREAM_FAULT, test_midrun.py), and so
+        # is running every gate whatever changed (PHASEKIT_FULL_GATES, test_gates.py).
         for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
-                  "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PHASEKIT_TEST_STREAM_FAULT", "PK_CONTRACT_TIMEOUT"):
+                  "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PHASEKIT_TEST_STREAM_FAULT", "PK_CONTRACT_TIMEOUT",
+                  "PHASEKIT_FULL_GATES"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)
