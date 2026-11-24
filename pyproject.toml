@@ -5,6 +5,10 @@
 # "not ported yet" (PLAN.md 3.1). `uv run --extra dev` installs it into the project's .venv
 # (git-ignored) in editable mode, so `python -m phasekit` runs the tree as it stands.
 # The version follows $script:PhaseKitVersion in lib/PhaseKit.ps1.
+#
+# Published on PyPI as `phasekit` (PLAN.md D3, 4.3): `uv build` makes the sdist and the wheel,
+# tools/wheel-smoke.py checks the wheel in a clean venv, and .github/workflows/publish.yml
+# uploads both on a v* tag the owner pushes (docs/releasing.md).
 
 [build-system]
 requires = ["hatchling>=1.26"]
@@ -19,6 +23,26 @@ license = "Apache-2.0"
 requires-python = ">=3.10"
 # Standard library only, always (PLAN.md §2, invariant 3).
 dependencies = []
+keywords = ["agents", "claude", "automation", "plan", "runner"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/RobertoReale/phasekit"
+Documentation = "https://github.com/RobertoReale/phasekit#readme"
+Changelog = "https://github.com/RobertoReale/phasekit/blob/main/CHANGELOG.md"
+Issues = "https://github.com/RobertoReale/phasekit/issues"
 
 [project.scripts]
 phasekit = "phasekit.cli:main"
@@ -36,9 +60,19 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/phasekit"]
 
-# templates/ ships inside the package (scaffold.install_root finds it either way).
+# templates/ ships inside the package (scaffold.install_root finds it either way), and so do
+# the two guides templates/DRAFT.md sends `phasekit draft`'s agent to ({{PHASEKIT}}/docs/...).
 [tool.hatch.build.targets.wheel.force-include]
 "templates" = "phasekit/templates"
+"docs/method.md" = "phasekit/docs/method.md"
+"docs/writing-a-plan.md" = "phasekit/docs/writing-a-plan.md"
+
+# The source distribution holds what builds the wheel and nothing else. Without this list
+# hatchling takes every file .gitignore does not exclude, so a local build would also sweep in
+# untracked scratch files, and the plan, the pwsh version and the tests besides.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/phasekit", "templates", "docs/method.md", "docs/writing-a-plan.md",
+                "README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 # A bare `pytest` collects the contract too, so its --impl option is always known.

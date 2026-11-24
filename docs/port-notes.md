@@ -2294,3 +2294,45 @@ New contract tests, and one fix they needed in both implementations.
     line as it is, a Python line after this script (with and without arguments), a pwsh line
     that also names the module stays pwsh's, nothing recorded. The Python function is covered
     by the pause test above, in both directions.
+
+## 4.3 Packaging and release automation
+
+Packaging only: no module of `src/phasekit` changed, so no contract test changed either.
+
+- **The build.** `pyproject.toml` already had the name D3 chose, the `phasekit` script and
+  hatchling; it gains the PyPI metadata (keywords, classifiers, project URLs). Two decisions:
+  - **The sdist lists what it holds** (`[tool.hatch.build.targets.sdist] only-include`): the
+    package, `templates/`, the two guides below, README, CHANGELOG, LICENSE, NOTICE and
+    pyproject. Without the list hatchling takes every file `.gitignore` does not exclude, and
+    a local `uv build` put untracked files into the sdist (the local `Prompt/` folder, which
+    only `.git/info/exclude` hides), besides PLAN.md, the pwsh version and the tests.
+  - **The wheel carries `docs/method.md` and `docs/writing-a-plan.md`** as
+    `phasekit/docs/...`, beside `phasekit/templates`. `templates/DRAFT.md` sends `phasekit
+    draft`'s agent to `{{PHASEKIT}}/docs/writing-a-plan.md` and `.../method.md`, and an
+    installed wheel's `{{PHASEKIT}}` is the package folder (`scaffold.install_root`), where
+    they were missing.
+- **The check of the installed wheel** is `tools/wheel-smoke.py`, standard library only, so
+  CI, the publish workflow and a local run do the same thing: a new venv, the wheel installed
+  from its file, then in an empty temporary folder `phasekit version` (exit 0, the wheel's
+  version), `phasekit init` (the four starter files) and `phasekit lint`, which must give the
+  verdict `tests/contract/test_smoke.py` pins for an untouched starter (exit 1, the template's
+  placeholder gate, "3 error(s), 1 warning(s)"). It also checks that the package is imported
+  from the venv and holds `templates/DRAFT.md` and the two guides. It is not a gate: the
+  gates are the same as before, and this check runs in CI (the `package` job of `tests.yml`,
+  three platforms, Python 3.10 and 3.13). Checked by hand on Windows: `uv build --out-dir
+  dist`, then `uv run --no-project --python 3.10 python tools/wheel-smoke.py dist`, and the
+  same with 3.13 and 3.14.
+- **The publish workflow** (`.github/workflows/publish.yml`) runs only on a pushed `v*` tag.
+  It builds, refuses a tag that does not name the version built (the tag check was run by
+  hand with `v1.0.0` and `v1.0.1`), runs the same check, and uploads from a second job, the
+  only one with `id-token: write`, in the `pypi` environment. It uploads with `uv publish
+  --trusted-publishing always` rather than a third-party publishing action, so the only
+  actions it uses are the ones `tests.yml` already uses plus GitHub's artifact actions. It has
+  never run. The owner's steps are in `docs/releasing.md`.
+- **Noticed, not changed.** `templates/DRAFT.md` also tells the draft agent to run `pwsh
+  -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`). A wheel has no
+  `bin/phasekit.ps1`, so a draft started from a PyPI install points its agent at a missing
+  script. The template is shared by both implementations, and the contract checks that the
+  draft prompt is that template's text (`tests/contract/test_lessons.py`), so changing its
+  wording is left to the task that makes Python the default (4.4).
+  The README's relative links and images do not resolve on PyPI's project page.

@@ -65,7 +65,9 @@ The whole test suite runs on all three, on every push ([the badge above](https:/
 It drives `phasekit auto` end to end against a fake `claude` (`tests/fake-claude`), so
 reviews, fix rounds, lessons and the plan check are exercised on each platform without an
 account. A language-neutral behaviour contract (`tests/contract`, pytest through `uv`) runs on
-all three as well. [tests/README.md](tests/README.md) describes the fakes, in pwsh and in
+all three as well, and so does a check of the package: the wheel built from the commit,
+installed in a clean venv, runs `phasekit version`, `phasekit init` and `phasekit lint`
+(`tools/wheel-smoke.py`). [tests/README.md](tests/README.md) describes the fakes, in pwsh and in
 Python, and the contract.
 
 `tools/resume-at-logon.ps1` and `tools/watchdog.ps1` register **Windows** Task Scheduler
@@ -101,6 +103,24 @@ git clone C:\path\to\phasekit ..\phasekit-dev
 cd ..\phasekit-dev
 phasekit auto
 ```
+
+### From PyPI: the Python implementation
+
+The Python implementation (`src/phasekit`) has the same commands and reads and writes the same
+files. It is packaged for PyPI as `phasekit`; it needs Python 3.10 or later and nothing else
+(no pwsh, no dependencies). Any one of these gives you a `phasekit` command:
+
+```sh
+uvx phasekit version              # run it without installing (https://docs.astral.sh/uv/)
+pipx install phasekit             # its own environment, `phasekit` on your PATH
+pip install --user phasekit       # into your user site; its scripts folder must be on PATH
+```
+
+`uvx` keeps the environment it built in uv's cache: `uvx phasekit@latest <command>` picks up a
+newer release, and `uv tool install phasekit` installs it for good. Upgrade the others with
+`pipx upgrade phasekit` or `pip install --user --upgrade phasekit`.
+Commands and parameters are written as above (`phasekit auto -Detach`, `phasekit logs -Follow`).
+How a release reaches PyPI is in [docs/releasing.md](docs/releasing.md).
 
 ## Quickstart
 

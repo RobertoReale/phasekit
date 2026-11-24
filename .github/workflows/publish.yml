@@ -1,0 +1,65 @@
+name: publish
+
+# Builds phasekit and uploads it to PyPI with trusted publishing (PLAN.md §3, D3).
+#
+# It runs only when a tag matching v* is pushed, and only the owner pushes tags: no branch push,
+# pull request, schedule or manual dispatch starts it, and no agent tags (AGENT-RULES rule 8).
+# The tag must name the version in pyproject.toml (v1.0.0 for 1.0.0), or nothing is uploaded.
+# Trusted publishing needs no token or secret: PyPI trusts this workflow file in the `pypi`
+# environment once the owner has registered it there (docs/releasing.md).
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Build the sdist and the wheel
+        run: uv build --out-dir dist
+
+      - name: The tag names the version that was built
+        run: |
+          wheel="dist/phasekit-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+          if [ ! -f "$wheel" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version built: $(ls dist)"
+            exit 1
+          fi
+
+      - name: Install the wheel in a clean venv and run it
+        run: uv run --no-project --python 3.13 python tools/wheel-smoke.py dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # The only job that can mint the PyPI token, and it runs nothing from the repository.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/phasekit/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Upload to PyPI
+        run: uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz
