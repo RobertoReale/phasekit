@@ -201,7 +201,7 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit steps [<phase>\|<target>]` | What every phase and target is, in the plan's own words |
 | `phasekit spend` | What each target cost: requests, peak context, one weighted number |
 | `phasekit forecast [-Json]` | When the sequence ends, with the five-hour and weekly limits and their resets |
-| `phasekit gates` | Run the gates yourself, no agent, no cost |
+| `phasekit gates [-All]` | Run the gates yourself, no agent, no cost; on a task branch a gate whose `paths` the branch did not touch is skipped, unless `-All` ([details](#gates-by-path-paths)) |
 | `phasekit auto [-Push]` | Walk `autoSequence` unattended: run, verify, merge, next |
 | `phasekit logs [-Follow] [-Full]` | Follow the run, rolling over to each new phase's log (and the reviewer's). One line per action by default; `-Full` shows whole commands with their purpose, the edits (lines removed and added), the head of every tool's output, errors in red, and when the model is thinking. What it thinks is not shown: headless runs record only that it did |
 | `phasekit pause` | Stop the sequence now, process tree and all, and keep it stopped across reboots and the logon task ([details](docs/troubleshooting.md#pausing-a-sequence)) |
@@ -657,6 +657,43 @@ one's teardown reports the product as broken. Unattended, that answer stops the 
 until somebody comes back. Every retry is printed, and a gate that only passed on the
 second attempt says so: it is a defect report, not a green tick.
 
+### Gates by path: `"paths"`
+
+A gate can say which files it tests, so a change that touches none of them does not pay for
+it:
+
+```json
+"gates": [
+  { "name": "tests",   "cwd": "backend",  "run": "pytest -q",   "paths": ["backend/"] },
+  { "name": "browser", "cwd": "frontend", "run": "npm run e2e", "paths": ["frontend/", "!frontend/docs/"] },
+  { "name": "lint",    "cwd": ".",        "run": "npm run lint" }
+]
+```
+
+On a task branch, before a merge and with `phasekit gates`, a gate with `paths` is skipped
+when no file the branch changed since it left the main branch (committed, staged, unstaged
+or untracked) falls under any of its globs. Its line says so:
+`SKIP  browser (nothing changed under its paths)`. A skipped gate counts as passed: the
+change could not reach it, so the next target is still told the gates are green.
+
+The globs are relative to the root of the code repository and ignore letter case. `*` and
+`?` stay inside one folder, `**` crosses folders (`**/*.md` is every Markdown file), and a
+trailing slash means the folder and everything under it. A glob that starts with `!` takes
+files back out, and the last glob that matches a file decides. A list with only `!` globs
+means everything else.
+
+Every gate runs, `paths` or not:
+
+- on the main branch, and on a detached HEAD;
+- at a checkpoint of fast verify mode (below), where the gates catch up on every target
+  since the last one, not only this one;
+- with `phasekit gates -All`, and when `PHASEKIT_FULL_GATES=1` is set;
+- whenever git cannot name the changed files.
+
+A gate without `paths` always runs. Put everything a gate depends on under its paths, its
+config files included: a narrow glob is a gate that quietly stops checking. When one never
+runs, see [docs/troubleshooting.md](docs/troubleshooting.md#a-gate-never-runs).
+
 ### How much to verify: `"verify"`
 
 `"verify": "full"` is the default: every gate runs before every merge. `"verify": "fast"`
@@ -694,7 +731,7 @@ on every target. Keep full when the slow gates are the ones that catch what matt
 or when a milestone is long.
 
 Fast mode changes nothing outside the gates: the commit, the merge preconditions and
-`phasekit gates`, which still runs the whole list, are as they were.
+`phasekit gates`, which still runs the slow gates too, are as they were.
 
 `"strictMcp": true` starts every session with `--strict-mcp-config` and nothing beside it,
 so the agent gets no MCP server: neither the project's nor the claude.ai connectors of the
@@ -709,7 +746,10 @@ Two things a new target is told before it starts, both on by default:
   skips the gate run its CHECK FIRST step would make. That run used to cost minutes and
   tokens to re-measure what the merge had just measured. Any change, committed or not,
   brings the run back, and the gates before the commit and before the merge are unchanged.
-  The measurement is recorded in `gates-green.json` in the log directory.
+  The measurement is recorded in `gates-green.json` in the log directory. The `PROMPTS.md`
+  that `phasekit init` writes asks for no gate run at the start at all: the plan lint only,
+  the tests a change touches while the agent works, and the full gates once, just before
+  the commit.
 - `"handoff"`: the prompt carries the previous target's final report: its commit, its gate
   results, what it decided and what it noticed. It is capped at 3000 characters. The session
   starts by knowing what just landed instead of exploring the code to find out.

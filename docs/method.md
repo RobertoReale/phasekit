@@ -86,15 +86,18 @@ by **not** trusting the ledger:
 
 ```
 CHECK FIRST — verify Phase 0 actually landed, do not trust the ledger:
-  1. The gates are all green.
-  2. <a greppable consequence of task 0.1>
-  3. <a greppable consequence of task 0.2>
-  4. Every Phase 0 box is ticked AND has a commit behind it in git log.
-Report each as pass or fail. If any fails, STOP and tell me.
+  1. <a greppable consequence of task 0.1>
+  2. <a greppable consequence of task 0.2>
+  3. Every Phase 0 box is ticked AND has a commit behind it in git log.
+Report each as pass or fail. If any fails, STOP and tell me. Do NOT run the full gates
+for this check: Phase 0 was merged only after phasekit ran every one of them.
 ```
 
-This costs a couple of minutes per phase and it is the highest-return thing in the whole
-method. Unattended runs end early. Sessions hit usage limits mid-task. A tick gets applied
+The gates are not part of the check. phasekit ran every one of them before it merged the
+previous phase, and the agent runs them in full once more, just before its own commit; a
+third run at the start measured the same tree again, and on a project whose gates take a
+quarter of an hour that was most of a target's time. The check costs a couple of minutes per
+phase and it is the highest-return thing in the whole method. Unattended runs end early. Sessions hit usage limits mid-task. A tick gets applied
 before the commit that earns it. Once the ledger and the repository disagree, every later
 phase is built on a claim rather than a fact, and you find out four phases later when
 something inexplicable breaks.

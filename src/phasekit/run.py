@@ -378,7 +378,10 @@ def invoke_merge(phase: str | None, opts: RunOptions, quiet: bool = False, allow
         deferred = ", ".join(ps_str(gates_module._field(g, "name")) for g in plan.deferred)
         write_host(f"  DEFER  {deferred}  (fast verify mode: they run at {plan.next})")
         gates_module.write_auto_progress(f"  DEFER {deferred} to {plan.next} (fast verify mode)")
-    failed = gates_module.run_gates(cfg, list(plan.run))
+    # A gate with "paths" is skipped when the branch changed nothing under them, except at a
+    # checkpoint of fast verify mode: there the gates catch up on every target since the last one.
+    by_path = not (cfg.verify == "fast" and plan.checkpoint)
+    failed = gates_module.run_gates(cfg, list(plan.run), by_path=by_path)
     write_host("")
 
     # Green on this exact tree: the next target starts from it, and its agent is told so.

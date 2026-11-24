@@ -20,6 +20,6 @@
   },
 
   "gates": [
-    { "name": "tests", "cwd": ".", "run": "echo replace me" }
+    { "name": "tests", "cwd": ".", "run": "echo replace me", "paths": ["**", "!docs/", "!*.md"] }
   ]
 }

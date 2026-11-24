@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from phasekit.config import Config, parse_datetime, ps_str, ps_truthy
-from phasekit.git import git
+from phasekit.git import git, main_branch
 from phasekit.models import SequenceError, auto_sequence
 from phasekit.plan import gate_fingerprint, gates_fingerprint
 
@@ -282,10 +282,140 @@ def _retries(gate: Any) -> int:
     return round(number) if number > 0 else 0
 
 
-def run_gates(config: Config, gates: list[Any] | None = None) -> int:
+# ---------------------------------------------------------------------------
+# Gates by path (PLAN.md 1.17)
+# ---------------------------------------------------------------------------
+
+def gate_paths(gate: Any) -> list[str]:
+    """Get-GatePaths: the globs a gate's "paths" lists, as strings. None: the gate always runs."""
+    value = _field(gate, "paths")
+    if not ps_truthy(value):
+        return []
+    return [ps_str(v) for v in (value if isinstance(value, list) else [value])
+            if v is not None and ps_str(v).strip()]
+
+
+def gate_path_regex(pattern: str) -> str:
+    """
+    ConvertTo-GatePathRegex: one glob of a gate's "paths" as a regular expression over a path
+    relative to the repository root, with forward slashes. `**` crosses folders (`**/` also
+    matches no folder), `*` and `?` stay inside one, a trailing slash means the folder and all
+    under it, every other character is itself. A backslash is a slash, a leading `./` or `/` is
+    dropped. '' for a glob that names nothing.
+    """
+    g = pattern.replace("\\", "/").strip()
+    g = re.sub(r"^(\./|/)+", "", g)
+    if not g:
+        return ""
+    if g.endswith("/"):
+        g += "**"
+    out = ["^"]
+    i = 0
+    while i < len(g):
+        c = g[i]
+        nxt = g[i + 1] if i + 1 < len(g) else ""
+        after = g[i + 2] if i + 2 < len(g) else ""
+        if c == "*" and nxt == "*":
+            if after == "/":
+                out.append("(?:.*/)?")
+                i += 3
+            else:
+                out.append(".*")
+                i += 2
+        elif c == "*":
+            out.append("[^/]*")
+            i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append(r"\Z")
+    return "".join(out)
+
+
+def gate_paths_changed(paths: list[str], files: list[str]) -> bool:
+    """
+    Test-GatePathsChanged: whether any of `files` falls under the globs in `paths`, letter case
+    aside. The last glob that matches a file decides, and one starting with "!" takes it back
+    out. With only "!" globs every other file counts; with no usable glob the answer is yes.
+    """
+    rules: list[tuple[bool, re.Pattern[str]]] = []
+    for p in paths:
+        text = ps_str(p).strip()
+        exclude = text.startswith("!")
+        if exclude:
+            text = text[1:]
+        source = gate_path_regex(text)
+        if source:
+            rules.append((exclude, re.compile(source, re.IGNORECASE)))
+    if not rules:
+        return True
+    default = not any(not exclude for exclude, _ in rules)
+    for f in files:
+        if not f:
+            continue
+        path = f.replace("\\", "/")
+        inside = default
+        for exclude, rx in rules:
+            if rx.search(path):
+                inside = not exclude
+        if inside:
+            return True
+    return False
+
+
+def _git_names(repo: str, *args: str) -> list[str] | None:
+    """The NUL-separated file names a `git ... -z` prints, or None when git fails."""
+    try:
+        done = subprocess.run(["git", "-C", repo, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, check=False)
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.decode("utf-8", errors="replace").split("\0")
+
+
+def gate_changes(config: Config) -> list[str] | None:
+    """
+    Get-GateChanges: the files this task branch changed since it left the main branch, relative
+    to the repository root (committed, staged, unstaged, untracked; a rename by both names).
+    None means "run every gate": PHASEKIT_FULL_GATES=1, the main branch or a detached HEAD, or
+    git unable to name them. An empty list means nothing changed.
+    """
+    if os.environ.get("PHASEKIT_FULL_GATES") == "1":
+        return None
+    repo = config.code_dir
+    try:
+        head = git(repo, "rev-parse", "--abbrev-ref", "HEAD", quiet=True)
+        branch = " ".join(head.lines).strip()
+        if head.code != 0 or not branch or _same(branch, "HEAD"):
+            return None
+        main = main_branch(config)
+        if _same(branch, main):
+            return None
+        found = git(repo, "merge-base", main, "HEAD", quiet=True)
+        base = " ".join(found.lines).strip()
+        if found.code != 0 or not base:
+            return None
+        tracked = _git_names(repo, "diff", "--name-only", "--no-renames", "-z", base)
+        if tracked is None:
+            return None
+        untracked = _git_names(repo, "ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+        if untracked is None:
+            return None
+        return [f for f in tracked + untracked if f]
+    except Exception:  # pwsh's catch of everything: when git cannot tell, every gate runs
+        return None
+
+
+def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = False) -> int:
     """
     Invoke-Gates: runs the project's gates (or `gates`, the subset fast verify mode picked) and
-    returns how many failed. The failures are left in LAST_GATE_FAILURES.
+    returns how many failed. The failures are left in LAST_GATE_FAILURES. `by_path` (-ByPath)
+    skips a gate with "paths" when the task branch changed nothing under them.
     """
     LAST_GATE_FAILURES.clear()
     chosen = gates if gates is not None else config.gates
@@ -296,8 +426,20 @@ def run_gates(config: Config, gates: list[Any] | None = None) -> int:
 
     failed = 0
     write_auto_progress(f"gates: {len(todo)} to run")
+    # Asked once, and only when a gate has paths: a project without them never calls git here.
+    changes: list[str] | None = None
+    asked = False
     for g in todo:
         name = ps_str(_field(g, "name"))
+        paths = gate_paths(g)
+        if by_path and paths:
+            if not asked:
+                changes = gate_changes(config)
+                asked = True
+            if changes is not None and not gate_paths_changed(paths, changes):
+                write_host(f"  SKIP  {name:<22} (nothing changed under its paths)")
+                write_auto_progress(f"  SKIP  {name} (nothing changed under its paths)")
+                continue
         run = _field(g, "run")
         cwd_given = _field(g, "cwd")
         cwd = join_path(config.config_dir, ps_str(cwd_given)) if ps_truthy(cwd_given) else config.working_dir

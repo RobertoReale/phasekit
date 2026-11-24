@@ -46,6 +46,10 @@ history records it (2026-08-25 to 2026-11-17). The date is set when the release 
 - A gate can declare that one refusal is not an answer; the one stop that always has the same
   answer is answered.
 - A fast `verify` mode runs the slow gates once per milestone.
+- A gate's `"paths"` skips it on a task branch whose change touches none of them, before a
+  merge and with `phasekit gates`; `phasekit gates -All` and `PHASEKIT_FULL_GATES=1` run them
+  all. The `PROMPTS.md` that `phasekit init` writes no longer runs the gates at the start of a
+  target, and asks for the full gates once, just before the commit.
 
 #### Usage limits, accounts and resilience
 

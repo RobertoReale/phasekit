@@ -303,6 +303,25 @@ Second most common: the gate assumes an optional dependency is installed. Decide
 side of the line it is on and write it down — either the dependency is required, or the
 gate must be green without it.
 
+## A gate never runs
+
+Its line says `SKIP  <name> (nothing changed under its paths)`. The gate has `"paths"` in
+`phasekit.json`, and on a task branch phasekit skips it when no file the branch changed
+(committed, staged, unstaged or untracked) falls under them. Check them:
+
+- The globs are relative to the root of the code repository, not to the gate's `cwd`:
+  `frontend/src/`, not `src/`.
+- `*` stays inside one folder: `*.ts` is the `.ts` files at the root only. Use `**/*.ts`, or
+  name the folder with a trailing slash (`frontend/`) for everything under it.
+- A glob that starts with `!` takes files back out, and the last glob that matches a file
+  decides: `["src/", "!src/"]` matches nothing.
+- Whatever the gate tests has to be under its paths, its config files included: a gate whose
+  paths are `src/` does not run when only `package.json` changed.
+
+To see it run anyway: `phasekit gates -All` on the branch, or `PHASEKIT_FULL_GATES=1` for a
+merge. Every gate runs on the main branch, at a checkpoint of fast verify mode, and whenever
+git cannot name the changed files. A gate without `paths` always runs.
+
 ## The agent says a task's premise is false
 
 It is usually right. Plans are written from a snapshot; by the time a phase executes, the

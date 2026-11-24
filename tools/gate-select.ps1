@@ -10,8 +10,14 @@
     tree (committed and not, untracked files included) with the point where the branch left
     main:
 
-    pwsh-suite     runs tools/run-tests.ps1 when anything under bin/, lib/, tools/, tests/
-                   outside tests/contract/, or phasekit.json changed. Otherwise it skips.
+    pwsh-suite     runs tools/run-tests.ps1 when a changed file falls under the "paths" of the
+                   "pwsh suite" gate in phasekit.json (bin/, lib/, tools/, tests/ outside
+                   tests/contract/, phasekit.json). Otherwise it skips. Since PLAN.md 1.17
+                   phasekit applies those paths itself and skips the gate before this runs;
+                   this mode keeps no rule of its own and applies them, with lib/PhaseKit.ps1's
+                   own functions, only for a phasekit older than that, which ignores "paths":
+                   the stable installation that drives this repository's sequence. Once it
+                   understands them, the gate can run tools/run-tests.ps1 and this mode can go.
     contract-pwsh  runs the whole contract with --impl pwsh when bin/, lib/, tools/, the
                    fakes, pyproject.toml, or anything under tests/contract/ other than a
                    test_*.py file or ported.txt changed. Otherwise it runs only the changed
@@ -46,7 +52,8 @@ function Get-ChangedFiles {
     if ($LASTEXITCODE -ne 0 -or $branch -eq 'main') { return $null }
     $base = git merge-base main HEAD 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $base) { return $null }
-    $tracked = @(git diff --name-only $base)
+    # --no-renames: a file moved out of bin/ changed bin/ as much as one moved in.
+    $tracked = @(git diff --name-only --no-renames $base)
     if ($LASTEXITCODE -ne 0) { return $null }
     $untracked = @(git ls-files --others --exclude-standard)
     if ($LASTEXITCODE -ne 0) { return $null }
@@ -68,8 +75,20 @@ $changed = Get-ChangedFiles
 $code = '^(bin|lib|tools)/'
 
 if ($Gate -eq 'pwsh-suite') {
-    if ($null -eq $changed -or @($changed | Where-Object {
-            $_ -match $code -or $_ -match '^tests/(?!contract/)' -or $_ -eq 'phasekit.json' }).Count -gt 0) {
+    $run = $null -eq $changed
+    if (-not $run) {
+        # The rule is the gate's "paths" (see the description). No such gate, one without paths,
+        # or a config that cannot be read: run the suite, as phasekit would.
+        try {
+            . (Join-Path $PSScriptRoot '..' 'lib' 'PhaseKit.ps1')
+            $suite = @((Get-PhaseKitConfig -Path (Join-Path $Root 'phasekit.json')).gates |
+                       Where-Object { $_ -and $_.name -eq 'pwsh suite' })
+            $paths = if ($suite.Count -gt 0) { @(Get-GatePaths -Gate $suite[0]) } else { @() }
+            $run = $paths.Count -eq 0 -or (Test-GatePathsChanged -Paths $paths -Files $changed)
+        }
+        catch { $run = $true }
+    }
+    if ($run) {
         if ($DryRun) { Write-Host 'would run: pwsh suite'; exit 0 }
         pwsh -NoProfile -File tools/run-tests.ps1
         exit $LASTEXITCODE

@@ -245,6 +245,8 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
         "  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report",
         "Options",
         "  -DryRun          print the prompt and the claude command, run nothing",
+        "  phasekit gates [-All]            run the project's gates locally, no agent",
+        '  -All             gates: every gate, even one whose "paths" the branch did not touch',
         "Read docs/method.md before writing your first PLAN.md. The plan is the product;",
     ):
         assert line in lines, line

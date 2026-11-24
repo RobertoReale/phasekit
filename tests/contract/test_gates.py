@@ -6,6 +6,12 @@ Mirrors the gate paths of tests/verify.tests.ps1 and tests/resilience.tests.ps1:
 on exit 0 and fails on anything else, a gate whose directory is missing fails without running,
 `retries` runs a failing gate again and says so, and a gate run by hand writes no journal. The
 `slow` flag is pinned through `merge` in test_verify.py, the only place it changes what runs.
+
+Gates by path (PLAN.md 1.17, tests/gate-paths.tests.ps1): on a task branch a gate with `paths`
+is skipped, and says so, when no file the branch changed (committed, staged, unstaged or
+untracked) falls under them; every gate runs on main, with -All, with PHASEKIT_FULL_GATES=1 and
+when git cannot name the changes; a merge skips the same way, records a skipped gate as passed,
+and runs everything at a checkpoint of fast verify mode.
 """
 
 from __future__ import annotations
@@ -139,3 +145,147 @@ def test_a_slow_gate_runs_when_the_gates_are_run_by_hand(repo, phasekit):
     r = phasekit("gates")
     assert r.code == 1, r.output
     assert (repo / "runs.txt").exists()
+
+
+# --- gates by path (PLAN.md 1.17) ------------------------------------------------------
+
+SKIPPED = "(nothing changed under its paths)"
+TASK_BRANCH = "plan/phase-A.1"
+
+
+def marker_gate(sandbox: Path, name: str, paths: list[str] | None = None) -> dict:
+    """A gate that passes and leaves its name in sandbox/ran.txt, outside the repository."""
+    gate: dict = {"name": name, "cwd": ".", "run": f"Add-Content -LiteralPath '{sandbox / 'ran.txt'}' -Value {name}"}
+    if paths is not None:
+        gate["paths"] = paths
+    return gate
+
+
+def ran(sandbox: Path) -> list[str]:
+    """The gates that ran since the last call, in order."""
+    p = sandbox / "ran.txt"
+    if not p.exists():
+        return []
+    names = p.read_text(encoding="utf-8-sig").split()
+    p.unlink()
+    return names
+
+
+def docs_project(repo: Path, sandbox: Path, branch: bool = True, **settings) -> None:
+    """A "docs" gate with paths docs/ and an "always" gate with none; docs/guide.md on main."""
+    write(repo / "docs" / "guide.md", "guide\n")
+    set_config(repo, gates=[marker_gate(sandbox, "docs", ["docs/"]), marker_gate(sandbox, "always")], **settings)
+    if branch:
+        git(repo, "checkout", "-q", "-b", TASK_BRANCH)
+
+
+def test_a_gate_with_paths_the_branch_did_not_touch_is_skipped_and_one_without_runs(repo, sandbox, phasekit):
+    docs_project(repo, sandbox)
+    write(repo / "src" / "app.txt", "app\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "outside")
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert gate_line("SKIP", "docs", SKIPPED) in r.lines, r.output
+    assert "All gates green." in r.lines
+    assert ran(sandbox) == ["always"]
+
+
+@pytest.mark.parametrize("how", ["committed", "staged", "unstaged", "untracked", "deleted", "moved out"])
+def test_a_change_under_its_paths_runs_it(repo, sandbox, phasekit, how):
+    docs_project(repo, sandbox)
+    if how == "deleted":
+        git(repo, "rm", "-q", "docs/guide.md")
+    elif how == "moved out":
+        git(repo, "mv", "docs/guide.md", "guide.md")
+    elif how == "unstaged":
+        write(repo / "docs" / "guide.md", "edited\n")
+    else:
+        write(repo / "docs" / "new.md", "new\n")
+    if how in ("committed", "staged"):
+        git(repo, "add", "-A")
+    if how in ("committed", "deleted", "moved out"):
+        git(repo, "commit", "-q", "-m", "inside")
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert not any(line.startswith("  SKIP") for line in r.lines), r.output
+    assert ran(sandbox) == ["docs", "always"]
+
+
+def test_every_gate_runs_on_the_main_branch(repo, sandbox, phasekit):
+    docs_project(repo, sandbox, branch=False)
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert ran(sandbox) == ["docs", "always"]
+
+
+def test_every_gate_runs_on_a_detached_head(repo, sandbox, phasekit):
+    docs_project(repo, sandbox)
+    git(repo, "checkout", "-q", "--detach")
+    assert phasekit("gates").code == 0
+    assert ran(sandbox) == ["docs", "always"]
+
+
+def test_all_runs_every_gate(repo, sandbox, phasekit):
+    docs_project(repo, sandbox)
+    r = phasekit("gates", "-All")
+    assert r.code == 0, r.output
+    assert not any(line.startswith("  SKIP") for line in r.lines), r.output
+    assert ran(sandbox) == ["docs", "always"]
+
+
+def test_phasekit_full_gates_runs_every_gate(repo, sandbox, phasekit):
+    docs_project(repo, sandbox)
+    assert phasekit("gates", env={"PHASEKIT_FULL_GATES": "1"}).code == 0
+    assert ran(sandbox) == ["docs", "always"]
+
+
+def test_when_git_cannot_name_the_changes_every_gate_runs(repo, sandbox, phasekit):
+    docs_project(repo, sandbox, mainBranch="no-such-branch")
+    assert phasekit("gates").code == 0
+    assert ran(sandbox) == ["docs", "always"]
+
+
+@pytest.mark.parametrize(("paths", "changed", "runs"), [
+    (["tests/", "!tests/contract/"], "tests/contract/test_x.py", False),
+    (["tests/", "!tests/contract/"], "tests/fakes/claude.py", True),
+    (["*.md"], "docs/a.md", False),
+    (["**/*.md"], "docs/a/b.md", True),
+    (["src/**/x.py"], "src/x.py", True),
+    (["a?.txt"], "ab.txt", True),
+    (["Docs\\"], "docs/A.md", True),
+    (["!docs/"], "src/a.py", True),
+    (["!docs/"], "docs/a.md", False),
+])
+def test_the_globs(repo, sandbox, phasekit, paths, changed, runs):
+    set_config(repo, gates=[marker_gate(sandbox, "g", paths)])
+    git(repo, "checkout", "-q", "-b", TASK_BRANCH)
+    write(repo / changed, "x\n")
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert ran(sandbox) == (["g"] if runs else []), r.output
+    assert (gate_line("SKIP", "g", SKIPPED) in r.lines) is not runs, r.output
+
+
+def test_a_merge_skips_a_gate_the_agent_did_not_reach_and_runs_one_it_did(repo, sandbox, phasekit, state):
+    # The fake agent writes work.txt and commits: the "work" gate's paths, not the "docs" one's.
+    set_config(repo, gates=[marker_gate(sandbox, "docs", ["docs/"]), marker_gate(sandbox, "work", ["work.txt"])])
+    assert phasekit("run", "A.1").code == 0
+    r = phasekit("merge", "A.1", "-Force")
+    assert r.code == 0, r.output
+    assert gate_line("SKIP", "docs", SKIPPED) in r.lines, r.output
+    assert ran(sandbox) == ["work"]
+    assert "Merged into main." in r.lines
+    # Skipped because the change could not reach it: it counts as passed on this tree.
+    assert len(state.gates_green()["each"]) == 2
+
+
+def test_a_checkpoint_of_fast_verify_mode_runs_every_gate(repo, sandbox, phasekit):
+    # A.1 is the last target of the sequence, so a checkpoint.
+    set_config(repo, verify="fast", autoSequence=["A.1"],
+               gates=[marker_gate(sandbox, "docs", ["docs/"]), marker_gate(sandbox, "work", ["work.txt"])])
+    assert phasekit("run", "A.1").code == 0
+    r = phasekit("merge", "A.1", "-Force")
+    assert r.code == 0, r.output
+    assert not any(line.startswith("  SKIP") for line in r.lines), r.output
+    assert ran(sandbox) == ["docs", "work"]
