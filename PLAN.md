@@ -1518,6 +1518,14 @@ Follows D3 (§3).
 **Done when.** Locally, the wheel builds, installs in a clean venv and runs `phasekit version`,
 and `phasekit init` then `phasekit lint`. The publish workflow is ready but has never run.
 
+Deviation: the blast radius grows by one script and one guide. The clean-venv check is
+`tools/wheel-smoke.py`, so that the CI job (`package` in `tests.yml`), the publish workflow and
+a local run do the same thing; `phasekit lint` on a fresh `init` must give the verdict
+`tests/contract/test_smoke.py` pins (exit 1, the template's placeholder gate). The owner's
+release steps are in `docs/releasing.md`. The wheel also carries `docs/method.md` and
+`docs/writing-a-plan.md`, which `phasekit draft` sends its agent to, and the sdist lists what
+it holds. Decisions in `docs/port-notes.md` (4.3).
+
 ### 4.4 pwsh becomes the legacy version
 
 Follows D4 (§3).
@@ -1661,7 +1669,7 @@ Ticked only when the commit exists.
 - [x] 3.15 Pause, resume, watchdog, detach, resume-at-logon
 - [x] 3.16 draft, init
 - [x] 4.1 State hand-over between implementations
-- [ ] 4.3 Packaging and release automation
+- [x] 4.3 Packaging and release automation
 - [ ] 4.4 pwsh becomes the legacy version
 - [x] 1.7 Run the test files in parallel
 - [x] 1.8 Read-only Antigravity runs that a refused command cannot break
