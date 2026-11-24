@@ -101,6 +101,18 @@ $root = Split-Path -Parent $PSScriptRoot
 
 $script:SessionId = $Session
 
+# Since 2.0.0 this is the legacy version (PLAN.md D4): it keeps working, gets fixes for real
+# bugs only, and says once per call where the Python one is. The note goes to stderr, so
+# nothing that reads stdout (`version`, `forecast -Json`, a gate) sees it.
+# PHASEKIT_NO_LEGACY_NOTE hides it. A phasekit this call relaunches (a detached run, a resumed
+# sequence) runs with PHASEKIT_DETACHED, which Start-Detached and Invoke-Resume set around
+# Start-Process only, so it does not repeat the note. Nothing here writes to $env: the profile
+# function runs this script with `&`, in the caller's own shell, where a write would outlive
+# the call and hide the note from every later one.
+if (-not $env:PHASEKIT_NO_LEGACY_NOTE -and -not $env:PHASEKIT_DETACHED) {
+    [Console]::Error.WriteLine($script:LegacyNote)
+}
+
 # How often `phasekit dashboard -Watch` redraws. Slower than it looks: a frame costs
 # three git processes and a directory listing, and nothing on it moves faster than a
 # target, which is measured in tens of minutes.

@@ -5,11 +5,16 @@ $ErrorActionPreference = 'Stop'
 
 # Which phasekit this is. CHANGELOG.md has an entry for every value it has taken; the owner
 # tags the release, never a run.
-$script:PhaseKitVersion = '1.0.0'
+$script:PhaseKitVersion = '2.0.0'
+
+# What bin/phasekit.ps1 prints to stderr on every call unless PHASEKIT_NO_LEGACY_NOTE is set:
+# since 2.0.0 the Python implementation is the one to install (PLAN.md D4, docs/legacy-pwsh.md).
+$script:LegacyNote = 'phasekit: this is the legacy PowerShell version, fixed for real bugs only. ' +
+    'Install the Python one: pipx install phasekit (docs/legacy-pwsh.md; PHASEKIT_NO_LEGACY_NOTE=1 hides this note)'
 
 function Get-PhaseKitVersionLine {
     <#
-        "phasekit 1.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)": what `phasekit version`
+        "phasekit 2.0.0 (pwsh 7.5.4, Microsoft Windows 10.0.26100)": what `phasekit version`
         prints and the first line of every agent log, so a bug report, or a log attached to
         one, says which phasekit it ran on and where.
     #>

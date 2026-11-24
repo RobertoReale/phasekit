@@ -28,6 +28,9 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $inCI = [bool]$env:GITHUB_ACTIONS
+# The one-line legacy note bin/phasekit.ps1 prints to stderr since 2.0.0 is no part of what the
+# files check, so it is hidden for all of them; tests/version.tests.ps1 clears this to check it.
+$env:PHASEKIT_NO_LEGACY_NOTE = '1'
 $timesFile = Join-Path $root '.phasekit' 'test-times.json'
 
 $PSVersionTable.PSVersion | Out-String | Write-Host

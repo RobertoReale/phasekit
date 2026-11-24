@@ -5,6 +5,54 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
+## [2.0.0] - Unreleased
+
+phasekit is now a Python package, and the PowerShell version is the legacy one. 1.0.0 was never
+tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0. The date is
+set when the release is tagged.
+
+### Changed
+
+- **The Python implementation is the one to install** (`pipx install phasekit`,
+  `uvx phasekit`, `pip install --user phasekit`). It has the same commands and parameters and
+  reads and writes the same files, so a project, its plan and a sequence already under way
+  carry on with either.
+- **The PowerShell version (`bin/phasekit.ps1`) is legacy.** It keeps working and reports
+  2.0.0 as well, but gets fixes for real bugs only, for six months, and is then archived in
+  `legacy/pwsh`. Every call prints a one-line note on stderr that points to the Python
+  install; `PHASEKIT_NO_LEGACY_NOTE=1` hides it, and a run phasekit relaunches itself
+  (`-Detach`, `resume`) does not repeat it. How to install and run it is in
+  [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
+- The README installs the Python version first; the PowerShell install moved to
+  `docs/legacy-pwsh.md`.
+
+### Added
+
+- The Python implementation (`src/phasekit`, Python 3.10 or later, standard library only),
+  ported area by area and held to the same behaviour as the PowerShell version by a
+  language-neutral contract (`tests/contract`) that runs against both.
+- A sequence paused or interrupted by one implementation is carried on by the other.
+- On PyPI as `phasekit`, published from GitHub Actions only when a `v*` tag is pushed
+  ([docs/releasing.md](docs/releasing.md)); every push checks that the wheel installs and runs.
+- On Python, `resume-at-logon` also registers a launchd agent on macOS and a systemd user unit
+  on Linux.
+- `phasekit doctor` checks the CLIs, the logins and the models before a sequence starts;
+  `-Live` adds one tiny read-only Antigravity run.
+- `phasekit lint` rejects duplicate task headings and warns on missing references.
+
+### Fixed
+
+- Both allowance windows are read from every `rate_limit_event`.
+- A long review prompt goes through a file, and one reviewer's failure no longer erases
+  another's verdict.
+- A read-only Antigravity run whose command was refused is resumed once.
+- A stall stops only the agent, never the runner's console.
+- A fallback CLI whose login is gone never stalls the run.
+- The loop guard sees a file the agent keeps editing, and its stop is handled after
+  `maxRetries` is used up.
+- An error mid-run is resumed in the same conversation, and appending to the log no longer
+  throws one.
+
 ## [1.0.0] - Unreleased
 
 The first numbered version. It gathers everything built since the first commit, as the git
@@ -111,4 +159,5 @@ history records it (2026-08-25 to 2026-11-17). The date is set when the release 
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
+[2.0.0]: https://github.com/RobertoReale/phasekit/commits/main
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main

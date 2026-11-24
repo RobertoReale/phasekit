@@ -26,7 +26,66 @@ $savedPath = $env:PATH
 
 try {
     Write-Host 'the version'
-    Test-Case 'the library says 1.0.0' $script:PhaseKitVersion '1.0.0'
+    Test-Case 'the library says 2.0.0' $script:PhaseKitVersion '2.0.0'
+    $pyproject = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' 'pyproject.toml') -Raw
+    Test-Case 'so does pyproject.toml' ([regex]::Match($pyproject, '(?m)^version = "([^"]+)"').Groups[1].Value) $script:PhaseKitVersion
+    $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' 'src' 'phasekit' 'config.py') -Raw
+    Test-Case 'and the Python implementation' ([regex]::Match($config, '(?m)^VERSION = "([^"]+)"').Groups[1].Value) $script:PhaseKitVersion
+    $changelog = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' 'CHANGELOG.md') -Raw
+    Test-Case 'and the changelog has an entry for it' ($changelog.Contains("## [$script:PhaseKitVersion]")) 'True'
+
+    Write-Host 'the legacy note'
+    # Since 2.0.0 every call says, on stderr, where the Python version is (PLAN.md D4). The
+    # suite runner hides it for the other files; this one checks it is there by default.
+    # PHASEKIT_DETACHED is cleared as well: the gate may run inside a detached sequence.
+    $savedNote = $env:PHASEKIT_NO_LEGACY_NOTE
+    $savedDetached = $env:PHASEKIT_DETACHED
+    $errFile = Join-Path $root 'stderr.txt'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    try {
+        Remove-Item Env:PHASEKIT_NO_LEGACY_NOTE -ErrorAction SilentlyContinue
+        Remove-Item Env:PHASEKIT_DETACHED -ErrorAction SilentlyContinue
+        $out = @(& pwsh -NoProfile -File $phasekit version 2>$errFile)
+        $err = @(Get-Content -LiteralPath $errFile)
+        Test-Case 'by default: exits 0' $LASTEXITCODE 0
+        Test-Case 'stdout is still the version line alone' ($out.Count -eq 1 -and [regex]::IsMatch([string] $out[0], $shape)) 'True'
+        Test-Case 'stderr is one line' $err.Count 1
+        Test-Case 'the note' $err[0] $script:LegacyNote
+        Test-Case 'which names the Python install' ($script:LegacyNote.Contains('pipx install phasekit')) 'True'
+        Test-Case 'and the page about this version' ($script:LegacyNote.Contains('docs/legacy-pwsh.md')) 'True'
+        Test-Case 'and the page is there' (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..' 'docs' 'legacy-pwsh.md')) 'True'
+
+        $out = @(& pwsh -NoProfile -File $phasekit lint 2>$errFile)
+        Test-Case 'any other command prints it too' @(Get-Content -LiteralPath $errFile | Where-Object { $_ -eq $script:LegacyNote }).Count 1
+
+        # The profile function in docs/legacy-pwsh.md runs the script with `&`, in the caller's
+        # own shell: every call there prints the note, and none leaves anything in its $env.
+        $inShell = Join-Path $root 'in-shell.ps1'
+        @'
+param($phasekit)
+foreach ($i in 1..3) { & $phasekit version | Out-Null }
+[Console]::Out.WriteLine("left behind: [$env:PHASEKIT_NO_LEGACY_NOTE][$env:PHASEKIT_DETACHED]")
+'@ | Set-Content -LiteralPath $inShell
+        $out = @(& pwsh -NoProfile -File $inShell $phasekit 2>$errFile)
+        Test-Case 'three calls in one shell print it three times' @(Get-Content -LiteralPath $errFile | Where-Object { $_ -eq $script:LegacyNote }).Count 3
+        Test-Case 'and leave the shell''s environment as it was' ([string] $out[-1]) 'left behind: [][]'
+
+        $env:PHASEKIT_DETACHED = '1'
+        $out = @(& pwsh -NoProfile -File $phasekit version 2>$errFile)
+        Test-Case 'a relaunched child (PHASEKIT_DETACHED) does not repeat it' @(Get-Content -LiteralPath $errFile).Count 0
+        Remove-Item Env:PHASEKIT_DETACHED
+
+        $env:PHASEKIT_NO_LEGACY_NOTE = '1'
+        $out = @(& pwsh -NoProfile -File $phasekit version 2>$errFile)
+        Test-Case 'PHASEKIT_NO_LEGACY_NOTE=1 hides it' @(Get-Content -LiteralPath $errFile).Count 0
+        Test-Case 'and the version line is the same' ($out.Count -eq 1 -and [regex]::IsMatch([string] $out[0], $shape)) 'True'
+    }
+    finally {
+        if ($null -eq $savedNote) { Remove-Item Env:PHASEKIT_NO_LEGACY_NOTE -ErrorAction SilentlyContinue }
+        else { $env:PHASEKIT_NO_LEGACY_NOTE = $savedNote }
+        if ($null -eq $savedDetached) { Remove-Item Env:PHASEKIT_DETACHED -ErrorAction SilentlyContinue }
+        else { $env:PHASEKIT_DETACHED = $savedDetached }
+    }
 
     Write-Host 'phasekit version'
     $out = @(& pwsh -NoProfile -File $phasekit version)

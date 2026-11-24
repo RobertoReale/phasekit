@@ -227,6 +227,28 @@ def test_version_is_one_line_on_stdout(repo, phasekit):
 
 
 @pytest.mark.area("config")
+def test_version_is_the_packages_and_the_note_stays_off_stdout(repo, phasekit):
+    """
+    Both implementations report the version pyproject.toml builds (2.0.0 since PLAN.md 4.4).
+    With the legacy note on (the default outside the tests), pwsh adds that one line on stderr
+    and stdout is unchanged; the Python implementation has no note.
+    """
+    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r'(?m)^version = "([^"]+)"', pyproject)
+    assert m, "pyproject.toml has no version"
+    version = m.group(1)
+    r = phasekit("version", env={"PHASEKIT_NO_LEGACY_NOTE": None})
+    assert r.code == 0, r.output
+    assert r.stdout.startswith(f"phasekit {version} ("), r.output
+    assert r.stdout.count("\n") == 1, r.output
+    if phasekit.impl == "pwsh":
+        note = r.stderr.strip()
+        assert "\n" not in note and "legacy PowerShell version" in note and "pipx install phasekit" in note, r.output
+    else:
+        assert r.stderr == "", r.output
+
+
+@pytest.mark.area("config")
 def test_version_needs_no_project(sandbox, phasekit):
     r = phasekit("version", cwd=sandbox)
     assert r.code == 0, r.output

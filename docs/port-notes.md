@@ -2336,3 +2336,61 @@ Packaging only: no module of `src/phasekit` changed, so no contract test changed
   draft prompt is that template's text (`tests/contract/test_lessons.py`), so changing its
   wording is left to the task that makes Python the default (4.4).
   The README's relative links and images do not resolve on PyPI's project page.
+
+## 4.4 pwsh becomes the legacy version
+
+D4 applied. No module of `src/phasekit` changed behaviour; the pwsh version gains one line on
+stderr.
+
+- **Both implementations are 2.0.0** (`$script:PhaseKitVersion`, `config.VERSION`,
+  `pyproject.toml`, `uv.lock`), and `CHANGELOG.md` has a 2.0.0 entry. D4 says the pwsh version
+  "is frozen at 1.x after 2.0", while the task says to bump both to 2.0.0. Read together: the
+  version number stays shared (a log, a bug report and the hand-over all quote one), and what is
+  frozen is the pwsh feature set, which takes fixes for real bugs only. 1.0.0 was never tagged,
+  so the 2.0.0 entry says it is the first release and includes the 1.0.0 list, and adds what
+  came after it (the Python implementation, PyPI, `doctor`, the lint checks, the fixes of
+  1.8-1.16).
+- **The legacy note.** `bin/phasekit.ps1` prints `$script:LegacyNote` (lib/PhaseKit.ps1) as one
+  line on **stderr**, on every call, right after loading the library. stderr, so that nothing
+  reading stdout changes: `version` is still one line, `forecast -Json` still parses, a gate
+  still reads what it read. `PHASEKIT_NO_LEGACY_NOTE` (any non-empty value) hides it, and so
+  does `PHASEKIT_DETACHED`, which `Start-Detached` and `Invoke-Resume` already set around their
+  `Start-Process` only: a relaunched child (a detached run, a resumed sequence) does not repeat
+  the note, and neither does a gate inside a detached sequence. The script never writes to
+  `$env:`. The first version set `PHASEKIT_NO_LEGACY_NOTE` itself after printing; the profile
+  function runs the script with `&`, in the caller's own shell, so that write outlived the call
+  and the note showed once per terminal (review round 1). A foreground (not detached) run's
+  gates that call `bin/phasekit.ps1` now print the note on their stderr; it is one line, and a
+  gate is judged by its exit code.
+- **The tests hide it.** `tools/run-tests.ps1` and the contract's `PhaseKit.environment()` set
+  `PHASEKIT_NO_LEGACY_NOTE=1`: the note is pwsh's alone, not shared behaviour, and no other
+  test is about it. Covered by:
+  - `tests/version.tests.ps1`, "the version": the library says 2.0.0, and so do
+    `pyproject.toml` and `src/phasekit/config.py`; `CHANGELOG.md` has a `## [2.0.0]` entry.
+  - `tests/version.tests.ps1`, "the legacy note" (the variable cleared): `version` exits 0 with
+    stdout still the version line alone and stderr exactly the note, which names `pipx install
+    phasekit` and `docs/legacy-pwsh.md`, and that file exists; `lint` prints it too;
+    three `& bin/phasekit.ps1 version` in one pwsh process print it three times and leave
+    neither variable set in that process; `PHASEKIT_DETACHED=1` leaves stderr empty;
+    `PHASEKIT_NO_LEGACY_NOTE=1` leaves stderr empty and the version line the same. The three
+    middle checks fail against the first version (1 note, `[1]` left behind, 1 note).
+  - `tests/contract/test_inspect.py::test_version_is_the_packages_and_the_note_stays_off_stdout`,
+    both implementations, the note on: stdout is `phasekit <pyproject's version> (` and one
+    line; pwsh's stderr is one line with the note, Python's is empty.
+  Not in a test: that `Start-Detached` and `Invoke-Resume` set `PHASEKIT_DETACHED` for the
+  child (read in bin/phasekit.ps1; the test sets the variable itself).
+- **Docs.** The README's Requirements and Install now name Python only (PyPI first, then an
+  editable install of a clone, with the installation guard that applies to it); the pwsh
+  install, profile function, separate-clone example and the two `tools/*.ps1` schedulers moved
+  to `docs/legacy-pwsh.md`, with the support policy and how to move over. The README's reboot
+  and watchdog examples are the `python -m phasekit.resilience` ones. `docs/releasing.md` and
+  `publish.yml` give their examples as 2.0.0.
+- **Still open, not changed here** (outside this task's blast radius, and a change to both
+  implementations' output): `templates/DRAFT.md` tells `phasekit draft`'s agent to run
+  `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`), which a
+  PyPI install does not have (see 4.3). Fixing it needs a placeholder each implementation fills
+  with its own command, and `expected_draft` in `tests/contract/test_lessons.py` to know it.
+  Likewise the Python refusal on the installation (`run.refuse_installation`) still suggests
+  `pwsh -NoProfile -File ".../bin/phasekit.ps1"`, word for word as pwsh does; and
+  `python -m phasekit.resilience` has to be run with the Python phasekit is installed in,
+  which for `pipx` and `uvx` is not the `python` on PATH.
