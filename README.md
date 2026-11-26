@@ -1199,6 +1199,7 @@ Others solve the same problem differently, and two of phasekit's options come fr
 - [docs/writing-a-plan.md](docs/writing-a-plan.md) — how to write tasks an agent can execute
 - [docs/troubleshooting.md](docs/troubleshooting.md) — the failure modes, and what they look like
 - [docs/legacy-pwsh.md](docs/legacy-pwsh.md) — the PowerShell version, legacy since 2.0.0
+- [docs/self-port/](docs/self-port/README.md) — the plan phasekit ran unattended to rewrite itself in Python
 - [CHANGELOG.md](CHANGELOG.md) — what each version added
 
 ## Licence
