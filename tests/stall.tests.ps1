@@ -58,9 +58,15 @@ function Get-RunnerHosts {
     $markFile = Join-Path $repo 'logs' 'auto-running.json'
     $runner = 0
     try { $runner = [int] (Get-Content -LiteralPath $markFile -Raw | ConvertFrom-Json).pid } catch { }
-    $proc = if ($runner -gt 0) { Get-CimInstance Win32_Process -Filter "ProcessId=$runner" -ErrorAction SilentlyContinue }
-    if (-not $proc -or -not $proc.CommandLine -or
-        $proc.CommandLine.IndexOf($repo, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    # Win32_Process is Windows' alone: elsewhere ps gives the command line, unshortened.
+    $proc = $null
+    $line = ''
+    if ($runner -gt 0 -and $IsWindows) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$runner" -ErrorAction SilentlyContinue
+        if ($proc) { $line = [string] $proc.CommandLine }
+    }
+    elseif ($runner -gt 0) { $line = (@(ps -ww -o args= -p $runner 2>$null) -join ' ') }
+    if (-not $line -or $line.IndexOf($repo, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
         Add-Content -LiteralPath $hostsFile -Value "refused runner $runner"
         return @()
     }

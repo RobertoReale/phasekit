@@ -363,7 +363,7 @@ function Start-Detached {
 
     $env:PHASEKIT_DETACHED = '1'
     $proc = if ($IsWindows) { Start-Process -FilePath $pwsh -ArgumentList $argList -WindowStyle Hidden -PassThru }
-            else { Start-Process -FilePath $pwsh -ArgumentList $argList -PassThru }
+            else { Start-Unattached -FilePath $pwsh -ArgumentLine ($argList -join ' ') }
     $env:PHASEKIT_DETACHED = $null
 
     # A child that dies instantly is the normal failure here, and it dies silently
@@ -2777,7 +2777,7 @@ function Invoke-Resume {
         $env:PHASEKIT_DETACHED = '1'
         try {
             if ($IsWindows) { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argLine -WindowStyle Hidden | Out-Null }
-            else { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argLine | Out-Null }
+            else { Start-Unattached -FilePath (Get-Process -Id $PID).Path -ArgumentLine $argLine | Out-Null }
         }
         finally { $env:PHASEKIT_DETACHED = $null }
         $how = 'the command the paused runner was started with'

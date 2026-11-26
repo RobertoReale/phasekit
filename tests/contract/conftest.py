@@ -218,6 +218,22 @@ class Result:
         return self.output.splitlines()
 
 
+ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+ERROR_GUTTER = re.compile(r"\n {5}\| ")
+
+
+def unwrap_pwsh_errors(stderr: str) -> str:
+    """
+    An error pwsh does not catch is written in its ConciseView: coloured, and wrapped at the
+    console's width, each piece after a "     | " gutter. Without a terminal - Linux and macOS
+    under this harness - that width is 80 whatever COLUMNS says (measured, pwsh 7.5), and a
+    message longer than that is cut into pieces a test cannot find; a Windows console is wider.
+    The colours go and the pieces are joined again with the space the wrap took: the words
+    are pwsh's, unchanged.
+    """
+    return ERROR_GUTTER.sub(" ", ESCAPES.sub("", stderr))
+
+
 def impl_command(impl: str) -> list[str]:
     if impl == "pwsh":
         pwsh = shutil.which("pwsh") or "pwsh"
@@ -350,7 +366,10 @@ class PhaseKit:
         argv = self.command + [str(a) for a in args]
         code, out, err = run_bounded(argv, cwd=cwd or self.cwd, env=full_env, timeout=timeout)
         decode = lambda b: b.decode("utf-8", errors="replace").replace("\r\n", "\n")  # noqa: E731
-        return Result(argv, code, decode(out), decode(err))
+        stderr = decode(err)
+        if self.impl == "pwsh":
+            stderr = unwrap_pwsh_errors(stderr)
+        return Result(argv, code, decode(out), stderr)
 
     def fake_file(self, name: str) -> str:
         """A file the fakes record into (calls.txt, prompts.txt, ...), '' when absent."""

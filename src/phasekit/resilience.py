@@ -351,7 +351,10 @@ def start_hidden(exe: str, arguments: str, env: dict[str, str]) -> subprocess.Po
     `Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru`: the
     arguments are one string, passed as they are. On Windows the process gets a console of its
     own, hidden, as Start-Process gives it; elsewhere there is no window to hide, and .NET
-    splits the string by the Windows rules before it starts the process.
+    splits the string by the Windows rules before it starts the process. Elsewhere, too, the
+    process gets /dev/null for its streams and a session of its own (Start-Unattached): it
+    neither writes into the terminal it left, nor holds open the caller's pipe, nor ends
+    with that terminal.
     """
     if sys.platform == "win32":
         info = subprocess.STARTUPINFO()  # type: ignore[attr-defined,unused-ignore]
@@ -360,7 +363,8 @@ def start_hidden(exe: str, arguments: str, env: dict[str, str]) -> subprocess.Po
         line = subprocess.list2cmdline([exe]) + (" " + arguments if arguments else "")
         return subprocess.Popen(line, env=env, close_fds=True, startupinfo=info,
                                 creationflags=subprocess.CREATE_NEW_CONSOLE)  # type: ignore[attr-defined,unused-ignore]
-    return subprocess.Popen([exe, *parse_arguments(arguments)], env=env, close_fds=True)
+    return subprocess.Popen([exe, *parse_arguments(arguments)], env=env, close_fds=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 # ---------------------------------------------------------------------------

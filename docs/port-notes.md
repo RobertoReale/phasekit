@@ -1388,7 +1388,8 @@ newest comes last.
     - `spend`'s weighted figures (`{0:N1}M`) are `0.2M`. pwsh writes `0,2M` on an it-IT machine.
       The contract test accepts both.
     - The forecast's `{0:p0}` is `31%`, as en-US and it-IT write it. The invariant culture would
-      write `31 %`.
+      write `31 %`, and pwsh on Linux without a `LANG` runs in it: since the first CI run on Linux
+      (2.0.0, before its release) pwsh writes `31%` in every culture too.
     - The `dd/MM HH:mm` of the dashboard and the ISO times of `-Json` use `/` and `:`, as en-US
       and it-IT do.
   - **The order of the account lines.** `Get-AccountReadings` returns a plain hashtable, so pwsh

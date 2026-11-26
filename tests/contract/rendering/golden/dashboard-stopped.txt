@@ -23,5 +23,5 @@
             what each phase and target is:  phasekit steps
 
   STOPPED   10/06 10:00  Why: the gates stayed red after 2 fix rounds.
-            full reason: <repo>\.phasekit\logs\auto-stopped.txt
+            full reason: <repo>/.phasekit/logs/auto-stopped.txt
 

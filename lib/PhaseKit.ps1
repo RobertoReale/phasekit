@@ -1575,9 +1575,11 @@ public static extern uint SetThreadExecutionState(uint esFlags);
     }
 
     try {
-        # No -WindowStyle: this branch only ever runs off Windows, where Start-Process
-        # rejects that parameter outright rather than ignoring it.
-        $p = Start-Process -FilePath $holder.exe -ArgumentList $holder.args -PassThru -ErrorAction Stop
+        # This branch only ever runs off Windows. The holder prints nothing worth reading
+        # (systemd-inhibit without the right to inhibit says so on stderr, then holds nothing),
+        # and must not hold the caller's stdout open: Start-Unattached.
+        $holderArgs = @($holder.args | ForEach-Object { if ("$_" -match '\s') { '"' + $_ + '"' } else { "$_" } }) -join ' '
+        $p = Start-Unattached -FilePath $holder.exe -ArgumentLine $holderArgs
         $script:AwakeProcess = $p.Id
     } catch {
         Write-Host "  $($holder.exe) would not start - a long wait may be cut short by sleep." -ForegroundColor DarkYellow
@@ -2759,7 +2761,8 @@ function Invoke-Agent {
     # does not hand back the PID of the native command it starts, so the guard is given the
     # moment instead, and finds the agent among the runner's children by it.
     $launchedAt = Get-Date
-    $guard = Start-StallGuard -LogPath $LogPath -Minutes $script:StallMinutes -Since $launchedAt
+    $launchedBoot = Get-BootSeconds
+    $guard = Start-StallGuard -LogPath $LogPath -Minutes $script:StallMinutes -Since $launchedAt -SinceBoot $launchedBoot
     # The loop guard counts only the time an agent runs, never a wait between two attempts.
     $loop = $script:LoopGuard
     if ($loop) { $loop.action = ''; $loop.segmentStart = $launchedAt; $loop.lastCheck = $null }
@@ -2786,7 +2789,7 @@ function Invoke-Agent {
                 if (-not $step) { $step = Step-LoopGuardWatch -Guard $loop }
                 if ($step) {
                     $loop.action = $step
-                    foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt)) { Stop-ProcessTree -Id $id }
+                    foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt -SinceBoot $launchedBoot)) { Stop-ProcessTree -Id $id }
                 }
             }
         }
@@ -2818,7 +2821,7 @@ function Invoke-Agent {
         # the runner stopped or resumed its conversation (2.6, 3.11, 1.15). It is stopped
         # here, the whole error goes into the log, and the error goes on up as it came.
         $err = $_
-        foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt)) { Stop-ProcessTree -Id $id }
+        foreach ($id in @(Select-AgentProcess -RunnerPid $PID -Since $launchedAt -SinceBoot $launchedBoot)) { Stop-ProcessTree -Id $id }
         Write-RunErrorLog -LogPath $LogPath -ErrorRecord $err
         $script:RunErrorLogged = $err.Exception
         throw
@@ -2866,13 +2869,15 @@ function Start-StallGuard {
         [Parameter(Mandatory)] [string] $LogPath,
         [double] $Minutes,
         [datetime] $Since = (Get-Date),
+        # The same moment on Linux's boot clock (Get-BootSeconds), as Select-AgentProcess takes it.
+        [object] $SinceBoot = (Get-BootSeconds),
         [int] $RunnerPid = $PID
     )
     if (-not ($Minutes -gt 0)) { return $null }
 
     $state = [hashtable]::Synchronized(@{ stop = $false; stalled = $false; stopped = @() })
-    $job = Start-ThreadJob -ArgumentList $RunnerPid, $LogPath, $Minutes, $state, ${function:Stop-ProcessTree}.ToString(), $script:AgyIdlePattern, $Since, ${function:Select-AgentProcess}.ToString() -ScriptBlock {
-        param($runnerPid, $log, $minutes, $state, $killDef, $idlePattern, $since, $selectDef)
+    $job = Start-ThreadJob -ArgumentList $RunnerPid, $LogPath, $Minutes, $state, ${function:Stop-ProcessTree}.ToString(), $script:AgyIdlePattern, $Since, ${function:Select-AgentProcess}.ToString(), $SinceBoot -ScriptBlock {
+        param($runnerPid, $log, $minutes, $state, $killDef, $idlePattern, $since, $selectDef, $sinceBoot)
         ${function:Stop-ProcessTree} = $killDef
         ${function:Select-AgentProcess} = $selectDef
         $started = Get-Date
@@ -2892,7 +2897,7 @@ function Start-StallGuard {
             $state.stalled = $true
             # Chosen before the first stop: what stopping starts (taskkill.exe is a child
             # of the runner too) is not the agent.
-            $agent = @(Select-AgentProcess -RunnerPid $runnerPid -Since $since)
+            $agent = @(Select-AgentProcess -RunnerPid $runnerPid -Since $since -SinceBoot $sinceBoot)
             $state.stopped = $agent
             foreach ($id in $agent) { Stop-ProcessTree -Id $id }
             break
@@ -2910,17 +2915,35 @@ function Select-AgentProcess {
         console host, the process keeping the machine awake - are not the agent either.
 
         -Processes takes rows of Id, ParentId, Name and StartTime directly, for tests.
+
+        On Linux, with -SinceBoot (Get-BootSeconds at the same moment), the start of each child
+        is read from /proc/<pid>/stat and compared on the boot clock. .NET's StartTime there
+        is cut to the clock tick, which puts an agent started a few milliseconds after -Since
+        before it, and counts from a boot time it works out once, so a wall clock stepped
+        since (a fresh CI machine, WSL) moves every start against Get-Date - by more than the
+        300 ms that made a child from before the launch look like the agent (2026-11-26).
     #>
     param(
         [Parameter(Mandatory)] [int] $RunnerPid,
         [Parameter(Mandatory)] [datetime] $Since,
+        [object] $SinceBoot,
         [object[]] $Processes
     )
     if (-not $PSBoundParameters.ContainsKey('Processes')) {
         $Processes = foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Parent -and $_.Parent.Id -eq $RunnerPid })) {
             $start = $null
             try { $start = $p.StartTime } catch { }
-            [pscustomobject]@{ Id = $p.Id; ParentId = $RunnerPid; Name = $p.ProcessName; StartTime = $start }
+            $bootStart = $null
+            if ($null -ne $SinceBoot) {
+                try {
+                    # Field 22, starttime, in ticks of 1/100 s since boot: the end of that tick.
+                    $stat = [IO.File]::ReadAllText("/proc/$($p.Id)/stat")
+                    $fields = $stat.Substring($stat.LastIndexOf(')') + 2).Split(' ')
+                    $bootStart = ([double]::Parse($fields[19], [Globalization.CultureInfo]::InvariantCulture) + 1) / 100
+                }
+                catch { }
+            }
+            [pscustomobject]@{ Id = $p.Id; ParentId = $RunnerPid; Name = $p.ProcessName; StartTime = $start; BootStart = $bootStart }
         }
     }
     $hosts = @('conhost', 'openconsole')
@@ -2930,10 +2953,23 @@ function Select-AgentProcess {
         $name = ([string] $p.Name).ToLowerInvariant()
         if ($name.EndsWith('.exe')) { $name = $name.Substring(0, $name.Length - 4) }
         if ($hosts -contains $name) { continue }
-        if ($null -eq $p.StartTime -or [datetime] $p.StartTime -lt $Since) { continue }
+        if ($null -ne $SinceBoot -and $null -ne $p.BootStart) {
+            if ([double] $p.BootStart -lt [double] $SinceBoot) { continue }
+        }
+        elseif ($null -eq $p.StartTime -or [datetime] $p.StartTime -lt $Since) { continue }
         [int] $p.Id
     }
     return @($found)
+}
+
+function Get-BootSeconds {
+    <#
+        On Linux, the boot clock now, in seconds to the hundredth (/proc/uptime): the clock a
+        process's start in /proc/<pid>/stat counts in (Select-AgentProcess). $null elsewhere.
+    #>
+    if (-not $IsLinux) { return $null }
+    try { return [double]::Parse([IO.File]::ReadAllText('/proc/uptime').Split(' ')[0], [Globalization.CultureInfo]::InvariantCulture) }
+    catch { return $null }
 }
 
 function Test-NativeCommand {
@@ -5181,6 +5217,25 @@ function Get-ResumeArguments {
     return [pscustomobject]@{ arguments = ($own -join ' '); other = $true }
 }
 
+function Start-Unattached {
+    <#
+        Off Windows, Start-Process gives the new process this one's stdin, stdout and stderr:
+        a detached runner would write into the terminal it left and hold open the pipe of
+        whoever started it, until it ends. Start-Process cannot point them all at /dev/null,
+        so /bin/sh does, ignores the terminal's hang-up, and execs the program in its own
+        process: the pid returned is the program's. -ArgumentLine is one string, split as
+        Start-Process splits it. Windows has Start-Process -WindowStyle Hidden instead.
+    #>
+    param(
+        [Parameter(Mandatory)] [string] $FilePath,
+        [AllowEmptyString()] [string] $ArgumentLine = ''
+    )
+    $exe = if ($FilePath -match '\s') { '"' + $FilePath + '"' } else { $FilePath }
+    $line = '-c "trap '''' HUP; exec \"$@\" </dev/null >/dev/null 2>&1" phasekit ' + $exe
+    if ($ArgumentLine) { $line += ' ' + $ArgumentLine }
+    return Start-Process -FilePath '/bin/sh' -ArgumentList $line -PassThru -ErrorAction Stop
+}
+
 function Stop-ProcessTree {
     <#
         Stops a process and everything under it: the runner, the claude it started, the
@@ -6769,6 +6824,11 @@ function Format-ForecastLines {
         colour = 'Green'
     }
     $parts = @()
+    # "31%", as en-US and it-IT write it, in every culture: the invariant one (pwsh on Linux
+    # without a LANG) writes "31 %" (docs/port-notes.md, 3.11).
+    $percent = $inv.NumberFormat.Clone()
+    $percent.PercentPositivePattern = 1
+    $percent.PercentNegativePattern = 1
     foreach ($pair in @(@('five_hour', '5h'), @('seven_day', 'week'))) {
         $a = $Forecast.allowance.($pair[0])
         # A window whose size is not known yet still has Claude's own share, when it gave one.
@@ -6778,7 +6838,7 @@ function Format-ForecastLines {
             $fmt = if ($pair[0] -eq 'five_hour') { 'HH:mm' } else { 'ddd dd/MM HH:mm' }
             ', resets ' + $r.ToLocalTime().ToString($fmt, $inv)
         } else { '' }
-        $parts += ('{0} {1:p0} used{2}' -f $pair[1], [double] $a.used, $reset)
+        $parts += ('{0} {1} used{2}' -f $pair[1], ([double] $a.used).ToString('P0', $percent), $reset)
     }
     $after = switch ("$($Forecast.elsewhere)") {
         'fallback' { '; when spent, limitFallback takes over, so the forecast waits for no reset' }

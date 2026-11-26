@@ -21,7 +21,8 @@ Nothing here depends on the day or the time zone the tests run in:
   the same wall-clock time here: the test rewrites it with this machine's offset, so the
   times on screen are the fixture's own, in any zone.
 - Log times are set from local wall-clock times.
-- The sandbox's path is replaced with <repo> in the dashboard's one line that names a file.
+- The sandbox's path is replaced with <repo> in the dashboard's one line that names a file,
+  and that file's path is written with / on every system.
 
 Nor on the code page. pwsh writes a redirected stdout in the console's code page (850, 437...),
 or in UTF-8 while another phasekit sharing the console runs an agent or a gate. So its bytes are
@@ -223,7 +224,8 @@ def in_progress(text: str) -> str:
 def check_dashboard(name: str, phasekit, repo: Path) -> None:
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
-    check_golden(name, out.replace(str(repo), "<repo>"))
+    out = re.sub(r"<repo>\S*", lambda m: m.group(0).replace("\\", "/"), out.replace(str(repo), "<repo>"))
+    check_golden(name, out)
 
 
 @pytest.mark.area("forecast", "runs")

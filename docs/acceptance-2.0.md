@@ -442,7 +442,7 @@ writes one.
 | # | Invariant | Held by | Observed |
 |---|---|---|---|
 | 1 | Other projects keep running on a stable phasekit | The guard: `phasekit auto`, the runs and `merge` refuse to run on the installation they were loaded from (pwsh `Assert-NotInstallation`, Python `run.refuse_installation`). pwsh: `tests/installation.tests.ps1`. Python: no contract test reaches it (`docs/port-notes.md` 3.13), so it was checked by hand | `installation.tests.ps1` green in row 1. By hand, at 12:27, in a fresh clone of main with its own `.venv`: `python -m phasekit auto` and `python -m phasekit merge 4.7` both exit 1, `phasekit auto refused: ...\pk47\guard is the phasekit installation this command was loaded from.`; HEAD unchanged, still on `main`, no `.phasekit` folder, no fake call |
-| 2 | The behaviour contract is the definition of "same behaviour" | `tests/contract` against both implementations, every area ported | Row 1: 395 passed / 8 skipped (pwsh), 402 passed / 1 skipped (python). The three operating systems are CI's (`.github/workflows/tests.yml`, matrix ubuntu, windows, macos), checked when main is pushed (D7) |
+| 2 | The behaviour contract is the definition of "same behaviour" | `tests/contract` against both implementations, every area ported | Row 1: 395 passed / 8 skipped (pwsh), 402 passed / 1 skipped (python). The three operating systems are CI's (`.github/workflows/tests.yml`, matrix ubuntu, windows, macos), checked when main is pushed (D7): the first push was red on Linux and macOS, and what that found and changed is in "After the push" at the end |
 | 3 | Zero runtime dependencies | `pyproject.toml` `dependencies = []` | Row 2: the wheel's every `Requires-Dist` is `extra == 'dev'`, and the fresh venv holds `phasekit` and `pip` only. By hand: every module `src/phasekit/*.py` imports is in `sys.stdlib_module_names` or is `phasekit` (an `ast` walk of the 23 modules: none outside) |
 | 4 | The on-disk formats do not change | `tests/contract/test_handover.py`: 4 tests (a target cut off mid-run, a limit wait, a pause, a question), each started by one implementation and finished by the other, in both directions (`--impl pwsh` and `--impl python`) | Green in both contract runs of row 1 |
 | 5 | Tests never spend real quota | `tests/contract/conftest.py` `guard_fakes`: before every call, fails the test unless `claude` and `agy` resolve (PATH lookup and `shutil.which`) to `tests/fakes`; the pwsh suite puts its fakes first on PATH (`tests/use-fakes.ps1`) | Every contract call of row 1 passed the guard. The scripts of rows 2 and 3 checked the same before they ran |
@@ -549,3 +549,41 @@ against `origin/main` as last fetched; `git fetch --dry-run` reported nothing ne
   and `git pull` in `../phasekit`. No tag and no PyPI upload without a separate request:
   `publish.yml` runs only on a pushed `v*` tag (`on: push: tags: - "v*"`), so pushing `main`
   uploads nothing.
+
+## After the push: the first CI run on Linux and macOS
+
+`main` was pushed at `ae29836` on 2026-11-26 (the plan's files moved to `docs/self-port/`, its
+`phasekit.json` pointing back at the root). CI run
+[45759836194](https://github.com/RobertoReale/phasekit/actions/runs/45759836194): every job on
+Windows and every `package` job green; on Linux and macOS 8 jobs red, the first time either system
+ran the contract (invariant 2). What they found, and what changed. Each fix was checked on Linux
+before the next push (Ubuntu 24.04 under WSL, pwsh 7.5.4, Python 3.13.11: the whole contract
+against both implementations, the pwsh suite), and the gates on Windows:
+
+- **Product, both implementations: a detached runner held its caller's streams.** Off Windows,
+  `-Detach` and `resume` started the runner with the launcher's stdin, stdout and stderr: it
+  wrote into the terminal it had left, and a caller reading that output waited for the whole
+  sequence (`test_handover.py` pause, 600 s). It now gets `/dev/null` and is out of the
+  terminal's reach: Python `start_new_session`, pwsh `Start-Unattached` (`/bin/sh`, `exec`, same
+  pid). The pwsh keep-awake holder starts the same way, so `systemd-inhibit`'s "Failed to
+  inhibit" no longer lands in phasekit's stderr.
+- **Product, both implementations: the guards missed the agent on Linux.** Both find the agent
+  among the runner's children by their start, against the moment of the launch. `ps`'s `lstart`
+  (Python) counts from a boot time kept in whole seconds, and .NET's `StartTime` (pwsh) is cut to
+  the clock tick and counts from a boot time worked out once: an agent started a few
+  milliseconds after the launch read as started before it, so the stall guard and the loop
+  guard stopped nothing (`test_resilience.py` idle agent, `test_loopguard.py` watchdog), and a
+  wall clock stepped in between made a child from 300 ms before the launch look like the agent
+  (`stall.tests.ps1`). On Linux both now read the start from `/proc/<pid>/stat` and compare it
+  on the boot clock as it stood at the launch.
+- **Product, pwsh: the forecast's percentage followed the culture.** pwsh on Linux without a
+  `LANG` runs in the invariant culture and wrote `3 %`; it now writes `3%` in every culture, as
+  the Python port does (`docs/port-notes.md`, 3.11).
+- **Tests.** A `pre-commit` hook written without the executable bit, which git skips off Windows
+  (`test_auto.py`); a golden file holding a Windows path (`dashboard-stopped.txt`, now `/` on
+  every system); a test that built an agy command before putting the fake agy on PATH, and so
+  needed a real one (`antigravity-readonly.tests.ps1`, red on Windows too, where the runner has
+  no agy); the stall test's fake reading the runner's command line through `Win32_Process`; and
+  pwsh's error view, which wraps a message at 80 columns without a terminal: the harness joins
+  the pieces again before the tests read pwsh's stderr (`conftest.unwrap_pwsh_errors`). No
+  assertion was loosened and no test skipped.

@@ -10,6 +10,10 @@
 #>
 . (Join-Path $PSScriptRoot 'arbiter.setup.ps1')
 $fakeBin = $fakeAgy + [IO.Path]::PathSeparator + $fakeClaude
+# The rule is read from the command phasekit builds in this process, and building it looks agy
+# up: the fake, so the test needs no real agy (a CI runner has none) and never reaches one.
+$savedPath = $env:PATH
+$env:PATH = $fakeBin + [IO.Path]::PathSeparator + $env:PATH
 
 try {
     Write-Host 'the allow rule'
@@ -103,6 +107,7 @@ try {
     Test-Case 'the journal says so' (($r.journal -match 'the arbiter was refused a command - resumed once') -and ($r.journal -match 'the arbiter answered')) 'True'
 }
 finally {
+    $env:PATH = $savedPath
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 

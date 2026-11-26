@@ -230,6 +230,7 @@ def test_a_target_that_ended_without_committing_is_answered_once(empty_repo, pha
     hook = empty_repo / ".git" / "hooks" / "pre-commit"
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_bytes(b"#!/bin/sh\nrm -f .git/hooks/pre-commit\nexit 1\n")
+    hook.chmod(0o755)  # git skips a hook that is not executable: on Linux and macOS, this one
     r = auto(phasekit)
     assert r.code == 0, r.output
     assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
@@ -248,6 +249,7 @@ def test_a_target_that_ends_without_committing_twice_stops(empty_repo, phasekit,
     hook = empty_repo / ".git" / "hooks" / "pre-commit"
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
     r = auto(phasekit)
     assert r.code == 1, r.output
     assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]

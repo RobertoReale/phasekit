@@ -85,6 +85,26 @@ class ProcessRow:
     start: float | None = None
 
 
+# On Linux: the wall clock minus the boot clock, as at the last launch_moment.
+_BOOT_OFFSET: float | None = None
+
+
+def launch_moment() -> float:
+    """
+    time.time(), for the moment an agent is launched: the -Since of the guards that look for
+    it. On Linux it also keeps how far the wall clock stood from the boot clock a process's
+    start is counted in, and _proc_start converts with that offset, not the one of the moment
+    it looks: a wall clock stepped in between (NTP, a virtual machine's time sync - WSL moved
+    it by seconds within a minute, 2026-11-26) would otherwise put an agent started just after
+    this moment before it.
+    """
+    global _BOOT_OFFSET
+    now = time.time()
+    if sys.platform == "linux":
+        _BOOT_OFFSET = now - time.clock_gettime(time.CLOCK_BOOTTIME)
+    return now
+
+
 if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
@@ -194,6 +214,25 @@ if sys.platform == "win32":
 else:
     import signal
 
+    def _proc_start(pid: int) -> float | None:
+        """
+        On Linux, when a process started, to the clock tick, from /proc/<pid>/stat: ps's
+        lstart counts from a boot time kept in whole seconds, and so can put a child up to a
+        second before the moment it started - before -Since, for an agent started just after
+        it (measured on Ubuntu, 2026-11-26). The end of that tick, as lstart's end of second,
+        on the wall clock as it stood at the last launch_moment. None off Linux, or when the
+        process is gone.
+        """
+        if sys.platform != "linux":
+            return None
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                ticks = int(f.read().rsplit(b")", 1)[1].split()[19])  # field 22, starttime
+            offset = _BOOT_OFFSET if _BOOT_OFFSET is not None else time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+            return offset + (ticks + 1) / os.sysconf("SC_CLK_TCK")
+        except (OSError, IndexError, ValueError):
+            return None
+
     def _processes() -> list[ProcessRow]:
         """Get-Process: every process with its parent and start, from `ps`."""
         env = dict(os.environ, LC_ALL="C")
@@ -221,6 +260,9 @@ else:
                 start: float | None = time.mktime(time.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y")) + 0.999
             except (ValueError, OverflowError):
                 start = None
+            precise = _proc_start(int(parts[0]))
+            if precise is not None:
+                start = precise
             rows.append(ProcessRow(int(parts[0]), int(parts[1]), os.path.basename(parts[7]), start))
         return rows
 
@@ -326,7 +368,7 @@ def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
     """
     if not minutes > 0:  # NaN included, as -not ($Minutes -gt 0)
         return None
-    since_at = time.time() if since is None else since
+    since_at = launch_moment() if since is None else since
     runner = os.getpid() if runner_pid is None else runner_pid
     guard = StallGuard(stop=threading.Event())
 
@@ -499,7 +541,7 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     AGENT.launched = True
     # The agent is whatever the runner starts from this moment on: the guard finds it among
     # the runner's children by the moment, as pwsh's has to.
-    launched_at = time.time()
+    launched_at = launch_moment()
     guard = start_stall_guard(log_path, stall_minutes, since=launched_at)
     # The loop guard counts only the time an agent runs, never a wait between two attempts.
     loop = loopguard.GUARD

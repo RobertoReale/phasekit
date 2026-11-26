@@ -52,6 +52,10 @@ set when the release is tagged.
   `maxRetries` is used up.
 - An error mid-run is resumed in the same conversation, and appending to the log no longer
   throws one.
+- On Linux and macOS, a runner started with `-Detach` or `resume` no longer writes into the
+  terminal it left or holds its caller's output open; on Linux the stall guard and the loop
+  guard find the agent they were started for, where they could miss it by a few milliseconds.
+- The PowerShell version writes the forecast's percentages as `31%` in every culture.
 
 ## [1.0.0] - Unreleased
 
