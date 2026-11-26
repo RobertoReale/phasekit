@@ -1204,5 +1204,4 @@ Others solve the same problem differently, and two of phasekit's options come fr
 
 ## Licence
 
-[Apache License 2.0](LICENSE). Versions published before 15 November 2026 were released
-under the MIT licence and remain available under it.
+[Apache License 2.0](LICENSE).
