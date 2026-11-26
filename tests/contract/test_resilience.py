@@ -540,6 +540,9 @@ def test_a_silent_agent_is_stopped_and_its_conversation_resumed(empty_repo, phas
     r = auto(phasekit, PK_STALL="hang")
     assert r.code == 0, r.output
     assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
+    # Stopped, not waited out: the resume starts long before the 300 s hang would have ended.
+    times = [float(line.split()[1]) for line in phasekit.fake_file("times.txt").splitlines()]
+    assert times[1] - times[0] < 120, times
     logs = "".join((state.log_dir / name).read_text(encoding="utf-8", errors="replace")
                    for name in state.logs("phase", "A.1"))
     assert "Resuming the same conversation after the stall" in r.output + logs, r.output
@@ -684,9 +687,15 @@ def test_a_network_error_the_run_gave_up_on_is_resumed_by_the_sequence(empty_rep
 # -Detach with a follower, and reading a log back (resilience.tests.ps1)
 # ===========================================================================
 
+# -Detach checks the runner 3 s after it starts and calls one that has already exited a failed
+# start. A fake sequence can end inside those 3 s on an idle machine, so the first run talks for
+# 6 s (a status line a second: no stall) and the runner is alive when the check comes.
+ALIVE_PAST_THE_START_CHECK = {"PK_STALL": "talk", "PK_STALL_SECONDS": 6}
+
+
 def test_detach_follows_the_run_and_ends_with_the_sequence(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    r = auto(phasekit, "-Detach")
+    r = auto(phasekit, "-Detach", **ALIVE_PAST_THE_START_CHECK)
     assert r.code == 0, r.output
     assert contains_in_order(r.lines, [
         "Detached: pid",
@@ -699,7 +708,7 @@ def test_detach_follows_the_run_and_ends_with_the_sequence(empty_repo, phasekit,
 
 def test_detach_follows_a_stop_to_its_note_and_exits_1(empty_repo, phasekit, state):
     add_plan(empty_repo)
-    r = auto(phasekit, "-Detach")
+    r = auto(phasekit, "-Detach", **ALIVE_PAST_THE_START_CHECK)
     assert r.code == 1, r.output
     assert "Following the run. Ctrl+C stops the following, not the run." in r.output
     assert "1 gate(s) failing on the branch: good (exit 1)" in r.output, r.output
