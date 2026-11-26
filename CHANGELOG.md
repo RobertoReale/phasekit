@@ -55,6 +55,8 @@ set when the release is tagged.
 - On Linux and macOS, a runner started with `-Detach` or `resume` no longer writes into the
   terminal it left or holds its caller's output open; on Linux the stall guard and the loop
   guard find the agent they were started for, where they could miss it by a few milliseconds.
+- On macOS, `pause` records the command the runner was started with, so `resume` can start it
+  again.
 - The PowerShell version writes the forecast's percentages as `31%` in every culture.
 
 ## [1.0.0] - Unreleased

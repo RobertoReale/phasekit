@@ -576,6 +576,11 @@ against both implementations, the pwsh suite), and the gates on Windows:
   wall clock stepped in between made a child from 300 ms before the launch look like the agent
   (`stall.tests.ps1`). On Linux both now read the start from `/proc/<pid>/stat` and compare it
   on the boot clock as it stood at the launch.
+- **Product, both implementations: on macOS a pause recorded no command.** The runner's command
+  line was read from `/proc`, which macOS does not have, so `pause` wrote an empty `command` and
+  `resume` had nothing to start again (`test_handover.py` pause, found by the second run,
+  [45783123464](https://github.com/RobertoReale/phasekit/actions/runs/45783123464), where every
+  Linux and Windows job was green). On macOS both now read it with `ps -ww -o args=`.
 - **Product, pwsh: the forecast's percentage followed the culture.** pwsh on Linux without a
   `LANG` runs in the invariant culture and wrote `3 %`; it now writes `3%` in every culture, as
   the Python port does (`docs/port-notes.md`, 3.11).

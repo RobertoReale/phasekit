@@ -105,13 +105,23 @@ def set_pause_state(config: Config, target: str, command: str) -> None:
 def process_command_line(pid: int) -> str:
     """
     Get-ProcessCommandLine: Win32_Process.CommandLine on Windows ('' for a process this user
-    cannot read), /proc/<pid>/cmdline with its NULs as spaces elsewhere, '' without one.
+    cannot read), /proc/<pid>/cmdline with its NULs as spaces on Linux, `ps -ww -o args=` on
+    macOS, '' without one.
     """
     if sys.platform == "win32":
         return auto_module._command_line(pid) or ""
     path = f"/proc/{pid}/cmdline"
     if not os.path.exists(path):
-        return ""
+        if sys.platform != "darwin":
+            return ""
+        # macOS has no /proc: ps gives the same words, joined by spaces, unshortened (-ww).
+        # Without it a pause recorded no command, and resume could not start the runner again.
+        try:
+            done = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.decode("utf-8", errors="replace").strip() if done.returncode == 0 else ""
     try:
         with open(path, "rb") as f:
             raw = f.read()

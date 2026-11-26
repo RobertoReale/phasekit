@@ -5166,6 +5166,12 @@ function Get-ProcessCommandLine {
     }
     $f = "/proc/$Id/cmdline"
     if (Test-Path $f) { return ((Get-Content -LiteralPath $f -Raw) -replace "`0", ' ').Trim() }
+    # macOS has no /proc: ps gives the same words, joined by spaces, unshortened (-ww). Without
+    # it a pause recorded no command, and resume could not start the runner again.
+    if ($IsMacOS) {
+        $out = @(& ps -ww -o args= -p $Id 2>$null)
+        if ($LASTEXITCODE -eq 0) { return ($out -join ' ').Trim() }
+    }
     return ''
 }
 
