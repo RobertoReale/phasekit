@@ -882,10 +882,25 @@ class _Sequence:
         if self.opts.push:
             write_host("  Pushing after each merge.")
         write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
+        self._keep_going_after_reboot()
 
         if self._lint_stops() or self._preflight_stops(to_run):
             return 1
         return sequence
+
+    def _keep_going_after_reboot(self) -> None:
+        """
+        The -Targets of this walk, for whatever relaunches it (the logon task); and, with
+        "resumeAtLogon": true, the logon task itself, so a reboot carries the sequence on
+        without the person having to set it up.
+        """
+        from phasekit import resilience
+
+        cfg, opts = self.cfg, self.opts
+        if not opts.dry_run:
+            resilience.remember_targets(cfg.log_dir, ps_str(opts.targets) if ps_truthy(opts.targets) else "")
+        if ps_truthy(cfg.resume_at_logon):
+            resilience.register_resume_at_logon(cfg, bool(opts.push), bool(opts.dry_run))
 
     def _another_runner(self) -> bool:
         """Two runners on one repository is not a race worth having: True when this one must not start."""

@@ -1043,25 +1043,89 @@ def _uninstall_task(task: str, dry_run: bool) -> int:
 RESUME_DESCRIPTION = "Resumes an unfinished phasekit sequence after a reboot. Does nothing once it has finished."
 
 
-def logon_run(done: str, config: str, push: bool, delay_minutes: int) -> int:
+def targets_file(log_dir: str) -> str:
+    """Where `phasekit auto -Targets` writes its list, so a relaunch walks the same targets."""
+    return join_path(log_dir, "auto-targets.txt")
+
+
+def remember_targets(log_dir: str, targets: str) -> None:
+    """Written by every `phasekit auto`: the -Targets list, or no file when the whole sequence runs."""
+    file = targets_file(log_dir)
+    if targets.strip():
+        os.makedirs(log_dir, exist_ok=True)
+        with open(file, "w", encoding="utf-8", newline="") as f:
+            f.write(targets.strip() + "\n")
+    else:
+        with contextlib.suppress(OSError):
+            os.remove(file)
+
+
+def last_targets(log_dir: str) -> str:
+    """The -Targets of the last `phasekit auto` here, "" when it walked the whole sequence."""
+    try:
+        with open(targets_file(log_dir), encoding="utf-8-sig") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def logon_arguments(config: str, push: bool) -> list[str]:
+    """
+    The `phasekit auto` the logon task starts. A sequence started with -Targets is carried on
+    with the same list: without it, a reboot would turn a run of three targets into a walk of
+    the whole autoSequence.
+    """
+    argv = ["auto"]
+    if push:
+        argv.append("-Push")
+    targets = last_targets(_resolve_config(config).log_dir) if os.path.exists(config) else ""
+    if targets:
+        argv += ["-Targets", targets]
+    return [*argv, "-Detach", "-NoFollow", "-Config", config]
+
+
+def logon_run(done: str, config: str, push: bool, delay_minutes: int, dry_run: bool = False) -> int:
     """
     What the logon task runs: nothing once the sequence has finished (auto-finished.txt is the
     guard, so it does not spawn a run at every logon for the rest of the machine's life), else
-    `phasekit auto -Detach -NoFollow`. A pause holds too: `auto` refuses to start over it.
-    launchd and systemd have no delay of their own, so their units ask for it here; the Windows
-    task's trigger has one, so it asks for none and this starts at once.
+    `phasekit auto -Detach -NoFollow`, with the -Targets the sequence was started with. A pause
+    holds too: `auto` refuses to start over it. launchd and systemd have no delay of their own,
+    so their units ask for it here; the Windows task's trigger has one, so it asks for none and
+    this starts at once. -DryRun prints the command instead of starting it.
     """
     if delay_minutes > 0:
         time.sleep(delay_minutes * 60)
     if os.path.exists(done):
         return 0
-    argv = ["auto"]
-    if push:
-        argv.append("-Push")
-    argv += ["-Detach", "-NoFollow", "-Config", config]
+    argv = logon_arguments(config, push)
+    if dry_run:
+        write_host("")
+        write_host("  Dry run: nothing starts. The logon task would run:")
+        write_host(f"    phasekit {subprocess.list2cmdline(argv)}")
+        write_host("")
+        return 0
     from phasekit import cli
 
     return cli.main(argv)
+
+
+def register_resume_at_logon(cfg: Config, push: bool, dry_run: bool) -> None:
+    """
+    "resumeAtLogon": true. `phasekit auto` registers the logon task itself, for this
+    sequence, every time it starts (registering again replaces it), so the person never has to
+    remember to. A registration that fails is a warning: the sequence runs all the same.
+    """
+    reg = resume_registration(cfg, _platform_name(), RESUME_TASK, push, 2)
+    if dry_run:
+        _print_registration(reg, f"resumeAtLogon: registering {RESUME_TASK}")
+        return
+    try:
+        _apply_registration(reg)
+    except (RuntimeError, OSError) as exc:
+        write_host(f"  resumeAtLogon: the logon task could not be registered ({exc}).")
+        write_host("  The sequence runs, but a reboot will stop it until you start it again.")
+        return
+    write_host(f"  resumeAtLogon: {RESUME_TASK} registered, so a reboot carries this sequence on.")
 
 
 def resume_registration(cfg: Config, platform: str, task_name: str, push: bool, delay_minutes: int) -> Registration:
@@ -1209,7 +1273,7 @@ def resume_at_logon_main(argv: Sequence[str]) -> int:
         # The wait is only the one the unit asks for. The 2-minute default is -Install's, and on
         # Windows the trigger already waits it.
         delay = opts["DelayMinutes"] if "DelayMinutes" in opts["_given"] else 0
-        return logon_run(opts["Done"], opts["Config"], opts["Push"], delay)
+        return logon_run(opts["Done"], opts["Config"], opts["Push"], delay, opts["DryRun"])
 
     platform = _check_platform(opts)
     task = opts["TaskName"]

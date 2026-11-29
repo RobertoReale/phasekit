@@ -39,6 +39,14 @@ set when the release is tagged.
 - `phasekit doctor` checks the CLIs, the logins and the models before a sequence starts;
   `-Live` adds one tiny read-only Antigravity run.
 - `phasekit lint` rejects duplicate task headings and warns on missing references.
+- `"resumeAtLogon": true` has `phasekit auto` register the logon task itself, so a reboot
+  carries the sequence on without anyone setting it up (Python version).
+- `phasekit draft` asks how the sequence runs on this machine: switching accounts, the quota,
+  reboots and sleep, notifications, pushing and publishing, and the inputs every decision
+  gate will wait for, so none of them is discovered mid-run.
+- The README describes driving phasekit from a conversation with a coding assistant in the
+  editor.
+- `resume-at-logon -Run -DryRun` prints the command the logon task would start.
 
 ### Fixed
 
@@ -58,6 +66,8 @@ set when the release is tagged.
 - On macOS, `pause` records the command the runner was started with, so `resume` can start it
   again.
 - The PowerShell version writes the forecast's percentages as `31%` in every culture.
+- The logon task resumes a sequence started with `-Targets` with the same list, where it
+  walked the whole `autoSequence` (Python version).
 
 ## [1.0.0] - Unreleased
 

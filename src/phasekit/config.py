@@ -85,6 +85,8 @@ class Config:
     auto_tier: bool = False
     limit_fallback: list[str] = field(default_factory=list)
     switch_accounts: bool = False
+    # `phasekit auto` registers the logon task itself, so a reboot carries the sequence on.
+    resume_at_logon: bool = False
     arbiter: bool = False
     arbiter_model: str = "opus"
     arbiter_effort: str = "high"
@@ -355,7 +357,7 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
         # With or without its colon; "" or null turns the check off.
         cfg.plan_reference_label = ps_str(raw["planReferenceLabel"]).strip().rstrip(":").strip()
     for key in ("skipVerifiedGates", "handoff", "lessons", "review", "lintBeforeAuto", "preflight",
-                "agyCredits", "autoTier", "switchAccounts", "arbiter"):
+                "agyCredits", "autoTier", "switchAccounts", "resumeAtLogon", "arbiter"):
         if key in raw:
             setattr(cfg, _snake(key), ps_bool(raw[key]))
     usage = raw.get("usageLimit")

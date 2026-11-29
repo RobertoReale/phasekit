@@ -290,9 +290,21 @@ It tells you when it ends, either way — sound and a desktop notice on both the
 and the stop. The stop is the one that pays for it: a sequence waiting for an answer costs
 nothing to fix and everything to not notice. Set `"notify": false` to turn it off.
 
-Everything above survives inside the running process. Nothing inside a process survives
-that process dying, so a reboot is the one interruption the runner cannot handle on its
-own:
+Everything above survives inside the running process. Sleep and hibernation need nothing
+either: the process is frozen with the machine and carries on when it wakes, and a
+connection that dropped meanwhile is resumed like any other (it makes no progress while
+the machine sleeps, though). Nothing inside a process survives that process dying, so a
+reboot is the one interruption the runner cannot handle on its own. Say so once, in
+`phasekit.json`, and every `phasekit auto` takes care of it:
+
+```json
+"resumeAtLogon": true
+```
+
+With it, `phasekit auto` registers the logon task itself each time it starts, for that
+sequence, and prints one line saying so; a registration that fails is a warning, and the
+sequence runs all the same. `phasekit draft` asks about it. The same task by hand, for a
+sequence already running:
 
 ```sh
 python -m phasekit.resilience resume-at-logon -Install -Push -Config path/to/phasekit.json
@@ -300,7 +312,10 @@ python -m phasekit.resilience resume-at-logon -Install -Push -Config path/to/pha
 
 Run it, and the watchdog below, with the Python phasekit is installed in. That registers a logon task which resumes the sequence, and does nothing once it has
 finished. Resuming is safe to repeat: merged targets are skipped, and a target with a
-pinned session is continued rather than restarted.
+pinned session is continued rather than restarted. A sequence started with `-Targets` is
+resumed with the same list (`phasekit auto` keeps it in `auto-targets.txt`), so a reboot in
+the middle of three targets does not turn into a walk of the whole `autoSequence`.
+`resume-at-logon -Run ... -DryRun` prints the command the task would start.
 
 A reboot is not the only way a process dies, though, and a logon task only helps if
 somebody logs on. Nobody does that over a weekend, so a run left alone wants the other
@@ -1115,6 +1130,36 @@ retired by the one it misled. A lesson is a hint; the gates are the verdict.
 done the most valuable thing it can do. The runner shows the log tail when a run ends
 non-zero, because a stop-to-ask and a crash look identical from the outside, and answering
 costs one turn while restarting the phase costs the whole baseline.
+
+## Driving phasekit from a conversation
+
+phasekit is a command-line tool, but you do not have to be the one typing the commands. A
+way of working that suits people who are not full-time developers, and saves time for
+those who are:
+
+1. **Open the project in your editor** (VS Code, for example) with a coding assistant in a
+   side panel, such as Claude Code, an interactive session, separate from the headless ones
+   phasekit runs.
+2. **Talk to the assistant in your own words, in your own language**, and let it operate
+   phasekit for you: "is everything going well?", "how much quota is left?", "add this
+   feature to the plan", "the run stopped, why?". It runs `phasekit dashboard`,
+   `forecast`, `status`, `lint` and `logs`, reads the stop note and the logs, and answers
+   in plain language.
+3. **Let it prepare changes, and decide them yourself.** A plan amendment is drafted on a
+   side branch or in a git worktree, never in the working tree a run is using, checked with
+   `phasekit lint`, and merged only between runs. A lesson that proved wrong is retired
+   with `phasekit lessons drop`. Switching accounts, re-targeting a run to the quota that
+   is left, scheduling what must happen after a sequence ends: you say what you want, it
+   does the typing and checks the result.
+4. **Leave the long part to phasekit.** The sequence runs headless, overnight if need be;
+   the conversation is where you come back to see what happened and decide what is next.
+
+Two rules keep the two from stepping on each other: the assistant never touches the working
+tree while a run is going (an untracked file changes `git status`, and a review that sees
+the repository change stops the sequence), and it never commits, pushes or publishes
+without being asked. Everything the run needs from you (accounts, quota, reboots, the
+inputs of decision gates, what gets published at the end) is best settled at the start,
+which is what `phasekit draft` asks about.
 
 ## Sources: why it is built this way
 

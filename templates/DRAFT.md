@@ -57,6 +57,29 @@ already answers; state what you found instead. Cover, in roughly this order:
   per tier in "tiers" (mechanical, standard, hard), and "limitFallback" to continue on the
   other quota instead of waiting. Mark each task's tier in autoSequence where you know it.
   Explain each in one plain sentence; the README of phasekit describes them.
+- how it runs on this machine. Every setting the person would otherwise discover only when a
+  run is already going, so ask each one even when the answer seems obvious:
+  - accounts: run `phasekit account`. With more than one Claude account listed, propose
+    "switchAccounts": true (recommended: a spent allowance carries on under the next account,
+    in the same conversation, before any limitFallback). With one, say that a second login in
+    `~/.claude-<name>` would let a long sequence carry on, and how to add it.
+  - the quota: run `phasekit forecast`. If the weekly allowance will not cover the plan,
+    agree which targets run now (`phasekit auto -Targets ...`) and which after the reset.
+  - reboots and sleep: "resumeAtLogon": true has `phasekit auto` register a logon task, so a
+    reboot carries the sequence on by itself, with the same -Targets (recommended for any
+    sequence longer than an evening). Say plainly that sleep and hibernation need nothing (the
+    run continues on wake) but make no progress either, so the machine should stay awake.
+  - notifications: "notify" (on by default) shows a desktop notice and a sound when the
+    sequence stops or finishes.
+  - pushing and publishing: is there a remote? `-Push` pushes after every merge. Publishing
+    (a public repository, a release, a package) is irreversible: keep it out of the sequence,
+    and agree what is published, where, when, and what must never be (private fixtures,
+    credentials, personal data), so the person can do it, or have it done, at the end.
+  - the decision gates' inputs: for every decision gate, the exact file or data the person
+    must provide, its exact path (in a git-ignored folder), and step-by-step how to produce it.
+    Invite them to provide it before the run starts, so the sequence never stops there. Tell
+    them never to drop files into the working tree while a run is going: an untracked file
+    changes `git status`, and a review that sees the repository change stops the sequence.
 
 ## What you write
 
@@ -87,4 +110,7 @@ When the person agrees with the outline, write:
 3. Run `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" gates`. Gates that fail
    because the first task has not created what they check are expected; say which.
 4. Do not commit unless the person asks, and do not start the run. Tell them how:
-   `phasekit auto -Detach`, and `phasekit dashboard -Watch` to follow it.
+   `phasekit auto -Detach` (with the -Targets you agreed, if any), and
+   `phasekit dashboard -Watch` to follow it. Then list, in one short block, every setting
+   they chose for how it runs on this machine and every input a decision gate will wait for,
+   with its path, so nothing is left for them to discover mid-run.

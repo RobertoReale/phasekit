@@ -531,6 +531,59 @@ def test_the_logon_run_does_nothing_once_the_sequence_has_finished(repo, phaseki
     assert calls(phasekit) == [] and state.runner() is None
 
 
+def logon_dry_run(phasekit, repo: Path, state) -> str:
+    code, out = resilience_tool(phasekit, "resume-at-logon", "-Run", "-Done", str(state.log_dir / "auto-finished.txt"),
+                                "-Config", str(repo / "phasekit.json"), "-DryRun", timeout=90)
+    assert code == 0, out
+    assert "Detached:" not in out
+    assert calls(phasekit) == [] and state.runner() is None
+    return out
+
+
+def test_the_logon_run_carries_on_the_targets_the_sequence_was_started_with(repo, phasekit, state):
+    python_only(phasekit)
+    write(state.log_dir / "auto-targets.txt", "A.1,A.2\n")
+    out = logon_dry_run(phasekit, repo, state)
+    assert "  Dry run: nothing starts. The logon task would run:" in out, out
+    assert "    phasekit auto -Targets A.1,A.2 -Detach -NoFollow -Config " in out, out
+
+
+def test_the_logon_run_walks_the_whole_sequence_when_no_list_was_given(repo, phasekit, state):
+    python_only(phasekit)
+    out = logon_dry_run(phasekit, repo, state)
+    assert "    phasekit auto -Detach -NoFollow -Config " in out, out
+
+
+def test_auto_remembers_its_targets_for_a_relaunch(empty_repo, phasekit, state):
+    python_only(phasekit)
+    add_plan(empty_repo, good=True)
+    r = auto(phasekit, "-Targets", "A.1")
+    assert r.code == 0, r.output
+    assert (state.log_dir / "auto-targets.txt").read_text(encoding="utf-8") == "A.1\n"
+    # The whole sequence next time: the list is gone, so a relaunch walks it all.
+    r = auto(phasekit)
+    assert r.code == 0, r.output
+    assert not (state.log_dir / "auto-targets.txt").exists()
+
+
+def test_resume_at_logon_has_auto_register_the_logon_task(empty_repo, phasekit, state):
+    python_only(phasekit)
+    add_plan(empty_repo, {"resumeAtLogon": True}, good=True)
+    r = auto(phasekit, "-DryRun")
+    assert "  Dry run: nothing is registered. resumeAtLogon: registering phasekit-resume" in r.output, r.output
+    assert "resume-at-logon -Run -Done " in r.output, r.output
+    assert "resumeAtLogon: phasekit-resume registered" not in r.output, r.output
+    # A dry run leaves the relaunch list alone.
+    assert not (state.log_dir / "auto-targets.txt").exists()
+
+
+def test_without_resume_at_logon_auto_registers_nothing(empty_repo, phasekit):
+    python_only(phasekit)
+    add_plan(empty_repo, good=True)
+    r = auto(phasekit, "-DryRun")
+    assert "resumeAtLogon" not in r.output, r.output
+
+
 # ===========================================================================
 # The stall guard (stall.tests.ps1)
 # ===========================================================================
