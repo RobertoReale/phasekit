@@ -571,7 +571,11 @@ def test_resume_at_logon_has_auto_register_the_logon_task(empty_repo, phasekit, 
     add_plan(empty_repo, {"resumeAtLogon": True}, good=True)
     r = auto(phasekit, "-DryRun")
     assert "  Dry run: nothing is registered. resumeAtLogon: registering phasekit-resume" in r.output, r.output
-    assert "resume-at-logon -Run -Done " in r.output, r.output
+    # The registration of this platform: one argument string on Windows and Linux, one
+    # <string> per argument in macOS's plist, so the arguments are looked for one by one.
+    registration = r.output.split("resumeAtLogon: registering phasekit-resume", 1)[1]
+    for arg in ("resume-at-logon", "-Run", "-Done", "-Config"):
+        assert arg in registration, r.output
     assert "resumeAtLogon: phasekit-resume registered" not in r.output, r.output
     # A dry run leaves the relaunch list alone.
     assert not (state.log_dir / "auto-targets.txt").exists()
