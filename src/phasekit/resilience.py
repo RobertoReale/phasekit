@@ -905,9 +905,11 @@ def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: in
                 f.write(os.linesep.join(body) + os.linesep)
             from phasekit import limits
 
-            limits.send_notice("phasekit: the watchdog gave up",
-                               f"The runner keeps being killed on {verdict.target}. See watchdog-gave-up.txt.",
-                               kind="attention")
+            # Always on the desktop, as before; to notifyUrl as well when one is set.
+            gave_up = f"The runner keeps being killed on {verdict.target}. See watchdog-gave-up.txt."
+            limits.send_notice("phasekit: the watchdog gave up", gave_up, kind="attention")
+            if cfg.notify_url:
+                limits.push_notice(cfg.notify_url, "phasekit: the watchdog gave up", gave_up, kind="attention")
         write_host(f"{stamp}  given up: {verdict.why}")
     else:
         write_host(f"{stamp}  {verdict.action}: {verdict.why}")

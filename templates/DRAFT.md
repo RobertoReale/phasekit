@@ -70,7 +70,10 @@ already answers; state what you found instead. Cover, in roughly this order:
     sequence longer than an evening). Say plainly that sleep and hibernation need nothing (the
     run continues on wake) but make no progress either, so the machine should stay awake.
   - notifications: "notify" (on by default) shows a desktop notice and a sound when the
-    sequence stops or finishes.
+    sequence stops or finishes; nobody sees it when nobody is at the machine. "notifyUrl"
+    sends the same notices to a push service, for a phone: an ntfy.sh topic with a name
+    nobody can guess (the ntfy app subscribes to it), or any webhook. Say what a notice
+    contains (the target, why it stopped) and that it leaves the machine.
   - pushing and publishing: is there a remote? `-Push` pushes after every merge. Publishing
     (a public repository, a release, a package) is irreversible: keep it out of the sequence,
     and agree what is published, where, when, and what must never be (private fixtures,
@@ -80,6 +83,34 @@ already answers; state what you found instead. Cover, in roughly this order:
     Invite them to provide it before the run starts, so the sequence never stops there. Tell
     them never to drop files into the working tree while a run is going: an untracked file
     changes `git status`, and a review that sees the repository change stops the sequence.
+
+## Hunt for the questions a run would stop on
+
+Most stops in an unattended run are a question the plan could have answered. Before you
+write the files, look for them on purpose, and settle each one with the person now:
+
+- **Contradictions.** Two requirements that cannot both hold in a case the plan does not
+  mention: a rule that says "one at a time" next to a feature that makes two happen at
+  once, a budget that a later section exceeds, a test that asks for something the design
+  forbids. Read the spec looking for the edge cases where two of its sentences collide, and
+  turn each into a product question with your recommendation.
+- **Unverified assumptions about the tools.** Anything a task's "Done when" relies on that
+  nobody has checked: how a browser behaves headless, what an API returns, a file format,
+  a platform limit. For each, either check it now (a quick probe, the official docs) and
+  write what you found into the task, or make the first task that depends on it a small
+  probe task whose "Done when" is the answer, so the run finds out early and cheaply.
+- **Choices only the person can make**, hidden inside a technical task: what is recorded,
+  shown, counted or published. Name them and get the answer into the plan.
+
+List what you found, with the answer agreed for each, in the plan's decision log or in the
+task it belongs to. What cannot be settled now becomes a decision gate, named as such.
+
+If the person agrees to it, set "escalationTimeoutHours" (for example 6): a question the
+arbiter leaves to the owner then waits that many hours for an answer before the arbiter's
+recommendation is applied and recorded as a default to review. Explain the trade-off in one
+sentence: fewer hours lost waiting, against a choice they may want to undo later. Decision
+gates are never decided by default. With it, propose "notifyUrl" (an ntfy.sh topic, or any
+webhook) so the question reaches their phone while it waits.
 
 ## What you write
 

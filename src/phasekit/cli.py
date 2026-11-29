@@ -810,6 +810,8 @@ def run_agent(args: argparse.Namespace) -> int:
     """
     # `$script:SessionId = $Session`: the conversation -Session names, else the pinned one.
     streams_module.STATE.session_id = args.session or None
+    if args.command == "reply" and args.phase and _hand_to_waiting_sequence(args):
+        return 0
     set_machine_awake()
     try:
         return run_module.invoke_run(args.command, args.phase, run_options(args))
@@ -818,6 +820,19 @@ def run_agent(args: argparse.Namespace) -> int:
         return 1
     finally:
         set_machine_awake(off=True)
+
+
+def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
+    """`reply` to a target a running sequence waits on ("escalationTimeoutHours"): handed to it."""
+    try:
+        cfg = config_module.load_config(args.config)
+        answer = args.text or ""
+        if not answer and args.file:
+            with open(args.file, encoding="utf-8-sig") as f:
+                answer = f.read()
+    except Exception:
+        return False  # the ordinary reply reports whatever is wrong
+    return auto_module.hand_answer_to_waiting_runner(cfg, args.phase, answer)
 
 
 def run_merge(args: argparse.Namespace) -> int:

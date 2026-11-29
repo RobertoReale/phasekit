@@ -401,8 +401,12 @@ DECISIONS_HEADER = (
 )
 
 
-def add_arbiter_decision(log_dir: str, target: str, question: str | None, answer: str, model: str = "") -> str:
-    """Add-ArbiterDecision: one entry in decisions.md (when, which target, asked, answered). Returns the file."""
+def add_arbiter_decision(log_dir: str, target: str, question: str | None, answer: str, model: str = "",
+                         answered_by: str = "The arbiter") -> str:
+    """
+    Add-ArbiterDecision: one entry in decisions.md (when, which target, asked, answered). Returns
+    the file. `answered_by` is "The owner" for an answer given while the sequence waited.
+    """
     file = join_path(log_dir, "decisions.md")
     if not os.path.exists(file):
         _set_content(file, DECISIONS_HEADER)
@@ -416,7 +420,7 @@ def add_arbiter_decision(log_dir: str, target: str, question: str | None, answer
         "",
         "\n".join(f"> {line}" for line in _split_lines(q)),
         "",
-        "**The arbiter answered:**",
+        f"**{answered_by} answered:**",
         "",
         answer,
     ])

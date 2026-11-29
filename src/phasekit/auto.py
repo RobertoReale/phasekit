@@ -17,6 +17,7 @@ of them assigns its own local copy; the Python methods save and restore the fiel
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import socket
@@ -49,6 +50,55 @@ from phasekit.usage import NOTE_MARKER, net_double
 def runner_file(config: Config) -> str:
     """Get-RunnerFile: the mark a running sequence leaves in the log folder."""
     return os.path.join(config.log_dir, "auto-running.json")
+
+
+# --- waiting for the owner ("escalationTimeoutHours") ------------------------------------------
+
+def owner_wait_file(config: Config) -> str:
+    """Which target the runner waits on, and until when: what `phasekit reply` looks for."""
+    return os.path.join(config.log_dir, "auto-waiting.json")
+
+
+def owner_wait_note(config: Config) -> str:
+    """The question, the arbiter's view and the deadline, for the owner to read while it waits."""
+    return os.path.join(config.log_dir, "auto-waiting.txt")
+
+
+def owner_answer_file(config: Config) -> str:
+    """Where `phasekit reply` leaves the owner's answer for the runner that waits for it."""
+    return os.path.join(config.log_dir, "auto-answer.txt")
+
+
+def is_decision_gate(config: Config, target: str) -> bool:
+    """A task titled "DECISION GATE" waits for the owner's input: never decided by default."""
+    try:
+        outline = plan_module.plan_outline(plan_module.read_lines(config.plan))
+    except OSError:
+        return False
+    found = outline.targets.get(target)
+    return found is not None and "DECISION GATE" in found.title.upper()
+
+
+def hand_answer_to_waiting_runner(config: Config, target: str, answer: str) -> bool:
+    """
+    `phasekit reply` while the sequence waits for the owner on that target: the answer goes to
+    the runner, which sends it in the same conversation, instead of a second process resuming
+    a conversation the runner is about to resume too. False when nobody waits on it.
+    """
+    try:
+        waiting = json.loads(Path(owner_wait_file(config)).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(waiting, dict) or not ieq(ps_str(waiting.get("target")), target):
+        return False
+    runner = runner_state(config)
+    if runner is None or not runner.alive or not answer.strip():
+        return False
+    Path(owner_answer_file(config)).write_bytes(answer.strip().encode("utf-8"))
+    write_host("")
+    write_host(f"  The sequence was waiting for this answer (process {runner.pid}): handed to it.")
+    write_host(f"  {target} carries on in the same conversation; follow it with  phasekit logs -Follow")
+    return True
 
 
 @dataclass
@@ -575,8 +625,9 @@ class _Sequence:
         write_host(f"  {why}")
         write_host(f"  {next_}")
         write_host(f"  Written to: {self.stop_file}")
-        if ps_truthy(self.cfg.notify) and not keep_runner_mark:
-            limits_module.send_notice(f"phasekit stopped at {target}", f"{why}\n\n{next_}", kind="attention")
+        if not keep_runner_mark:
+            limits_module.notify_owner(self.cfg, f"phasekit stopped at {target}", f"{why}\n\n{next_}",
+                                       kind="attention")
 
     # --- errors mid-run ----------------------------------------------------------------------
 
@@ -782,6 +833,10 @@ class _Sequence:
         if not ieq(a.decision, "ANSWER"):
             what = "leaves it to the owner" if ieq(a.decision, "ESCALATE") else "gave no decision"
             write_auto_progress(f"{stop_target} : the arbiter {what}")
+            if ieq(a.decision, "ESCALATE"):
+                waited = self._wait_for_owner(stop_target, question, a)
+                if waited is not None:
+                    return waited
             return a
         decisions_file = review_module.add_arbiter_decision(
             cfg.log_dir, stop_target, question, a.text,
@@ -790,6 +845,101 @@ class _Sequence:
         message = ("Answer to your question, from the arbiter: phasekit's independent reviewer, which answers "
                    f"technical questions in the owner's place and records each answer in {decisions_file} "
                    "for the owner to read.\n\n" + a.text)
+        self._send_answer(stop_target, message, "the arbiter's answer")
+        return a
+
+    def _wait_for_owner(self, target: str, question: str | None,
+                        a: review_module.ArbiterResult) -> review_module.ArbiterResult | None:
+        """
+        "escalationTimeoutHours": a question the arbiter left to the owner waits for an answer,
+        with the runner alive, instead of ending the sequence. An answer given meanwhile
+        (`phasekit reply`, handed over through auto-answer.txt) is sent in the target's
+        conversation; with none by the deadline, the arbiter's recommendation is applied and
+        recorded in decisions.md as a default the owner can review. A decision gate is never
+        decided by default: it stops, as without the setting. None when the target stops.
+        """
+        cfg = self.cfg
+        hours = float(cfg.escalation_timeout_hours or 0)
+        if hours <= 0:
+            return None
+        gate = is_decision_gate(cfg, target)
+        until = datetime.now() + timedelta(hours=hours)
+        then = ("it stops for you, as a decision gate is never decided by default" if gate
+                else "the arbiter's recommendation is applied and recorded in decisions.md, "
+                     "and the sequence carries on")
+        answer_file = owner_answer_file(cfg)
+        with contextlib.suppress(OSError):
+            os.remove(answer_file)
+        note = os.linesep.join([
+            f"The sequence is waiting for the owner at {target}, until {until:%Y-%m-%d %H:%M}",
+            "",
+            f"If nobody answers by then, {then}.",
+            "",
+            "Answer it, and the sequence carries on at once in the same conversation:",
+            f'    phasekit reply {target} -Text "your answer"      (or -File <path>)',
+            "",
+            "--- what the agent said last ---",
+            question or "",
+            "",
+            "--- the arbiter, for the owner ---",
+            a.text,
+        ])
+        Path(owner_wait_note(cfg)).write_bytes((note + os.linesep).encode("utf-8", errors="replace"))
+        Path(owner_wait_file(cfg)).write_bytes(json.dumps(
+            {"target": target, "until": until.isoformat(timespec="seconds"), "pid": os.getpid()}).encode("utf-8"))
+        write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m %H:%M} (auto-waiting.txt)")
+        write_host("")
+        write_host(f"  {target} waits for you until {until:%d/%m %H:%M}: {owner_wait_note(cfg)}")
+        write_host(f'  Answer:  phasekit reply {target} -Text "your answer"')
+        limits_module.notify_owner(cfg, f"phasekit needs you at {target}",
+                                   f"Answer by {until:%d/%m %H:%M} with: phasekit reply {target} -Text \"...\". "
+                                   f"Otherwise {then}. The question: auto-waiting.txt.", kind="attention")
+        poll = min(30.0, max(0.5, hours * 3600 / 20))
+        answer = None
+        try:
+            while datetime.now() < until:
+                if os.path.exists(answer_file):
+                    answer = Path(answer_file).read_text(encoding="utf-8-sig").strip()
+                    with contextlib.suppress(OSError):
+                        os.remove(answer_file)
+                    if answer:
+                        break
+                time.sleep(poll)
+        finally:
+            for f in (owner_wait_file(cfg), owner_wait_note(cfg)):
+                with contextlib.suppress(OSError):
+                    os.remove(f)
+
+        if answer:
+            review_module.add_arbiter_decision(cfg.log_dir, target, question, answer, model="while waiting",
+                                               answered_by="The owner")
+            write_auto_progress(f"{target} : the owner answered while the sequence waited - the agent carries on")
+            self._send_answer(target, "Answer to your question, from the owner:\n\n" + answer, "the owner's answer")
+            return review_module.ArbiterResult(decision="ANSWER", text=answer, log=a.log)
+        if gate:
+            write_auto_progress(f"{target} : nobody answered in {hours:g} h - a decision gate waits for a person")
+            return None
+        default = (f"Applied by default: the owner did not answer within {hours:g} h, so the arbiter's "
+                   "recommendation stands. Review it; a choice you disagree with is undone with a fix task.\n\n"
+                   + a.text)
+        decisions_file = review_module.add_arbiter_decision(
+            cfg.log_dir, target, question, default,
+            model=models_module.format_model_label(cfg.arbiter_model, cfg.arbiter_effort))
+        write_auto_progress(f"{target} : nobody answered in {hours:g} h - the arbiter's recommendation is applied "
+                            "(decisions.md)")
+        limits_module.notify_owner(cfg, f"phasekit went on at {target}",
+                                   f"Nobody answered in {hours:g} h, so the arbiter's recommendation was applied. "
+                                   "Review it in decisions.md.", kind="attention")
+        message = (f"Nobody answered your question within {hours:g} h. Proceed with the option the arbiter "
+                   f"recommends below. It is recorded in {decisions_file} as a default the owner will review: "
+                   "say in your report and in the commit message that this choice was made by default.\n\n"
+                   + a.text)
+        self._send_answer(target, message, "the default answer")
+        return review_module.ArbiterResult(decision="ANSWER", text=default, log=a.log)
+
+    def _send_answer(self, stop_target: str, message: str, what: str) -> None:
+        """An answer, sent in the target's own conversation, or to a fresh session over the branch."""
+        cfg = self.cfg
         has_session = bool(prompt_module.pinned_session(cfg, stop_target))
         # `$Text = ''; $File = ''`: this function's own, so the caller's are put back after.
         saved = (self.text, self.file)
@@ -802,11 +952,10 @@ class _Sequence:
                 self.extra_prompt = message
                 self.run_with_fallback("finish", message)
         except Exception as exc:
-            write_host(f"  the arbiter's answer did not get through ({exc}).")
+            write_host(f"  {what} did not get through ({exc}).")
         finally:
             self.extra_prompt = ""
             self.text, self.file = saved
-        return a
 
     # --- Invoke-Auto -------------------------------------------------------------------------
 
@@ -1471,10 +1620,9 @@ class _Sequence:
         close_auto_journal()
         write_host("")
         write_host("Sequence complete. Every target ran, verified and merged.")
-        if ps_truthy(cfg.notify):
-            limits_module.send_notice("phasekit: sequence complete",
-                                      f"{len(sequence)} target(s) ran, verified and merged into "
-                                      f"{git_module.main_branch(cfg)}.", kind="done")
+        limits_module.notify_owner(cfg, "phasekit: sequence complete",
+                                   f"{len(sequence)} target(s) ran, verified and merged into "
+                                   f"{git_module.main_branch(cfg)}.", kind="done")
 
 
 def _wildcard(name: str, pattern: str) -> bool:

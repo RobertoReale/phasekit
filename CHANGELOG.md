@@ -47,6 +47,15 @@ set when the release is tagged.
 - The README describes driving phasekit from a conversation with a coding assistant in the
   editor.
 - `resume-at-logon -Run -DryRun` prints the command the logon task would start.
+- `"escalationTimeoutHours"`: a question the arbiter leaves to the owner waits that many hours,
+  with the runner alive, for `phasekit reply` (handed to the waiting runner); with no answer the
+  arbiter's recommendation is applied and recorded in `decisions.md` as a default. A DECISION
+  GATE task is never decided by default (Python version).
+- `"notifyUrl"`: every notice is also POSTed to a push service such as ntfy.sh, to reach a phone
+  (Python version).
+- `phasekit draft` hunts for the questions a run would stop on before writing the plan:
+  contradictions in the spec, unverified assumptions about the tools (checked now, or turned
+  into an early probe task), and product choices hidden in technical tasks.
 
 ### Fixed
 

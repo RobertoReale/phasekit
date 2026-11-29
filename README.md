@@ -290,6 +290,19 @@ It tells you when it ends, either way — sound and a desktop notice on both the
 and the stop. The stop is the one that pays for it: a sequence waiting for an answer costs
 nothing to fix and everything to not notice. Set `"notify": false` to turn it off.
 
+A desktop notice reaches nobody who is away from the desk, so every notice can go to your
+phone as well:
+
+```json
+"notifyUrl": "https://ntfy.sh/<a-topic-nobody-can-guess>"
+```
+
+Each notice is POSTed there as plain text, with ntfy's `Title` and `Priority` headers: install
+the ntfy app, subscribe to the same topic, and the stop arrives as a push notification. Any
+other webhook receives the text. A notice says which target stopped and why, and leaves the
+machine to reach that service: pick a topic name nobody can guess, or a server of your own. A
+service that cannot be reached is one line in the output; the run goes on.
+
 Everything above survives inside the running process. Sleep and hibernation need nothing
 either: the process is frozen with the machine and carries on when it wakes, and a
 connection that dropped meanwhile is resumed like any other (it makes no progress while
@@ -920,6 +933,25 @@ is written to `logs/decisions.md`, the question and the answer side by side, for
 read. One you disagree with is undone with a fix task; a kind of question you want to keep
 answering yourself means turning the arbiter off. It also answers a fix round that stops to
 ask, which is where requirements tend to collide. Off by default.
+
+#### Waiting for you, then a default: `"escalationTimeoutHours"`
+
+An escalation ends the sequence, and a question asked at ten in the evening then costs the
+whole night. With a timeout, the runner waits instead, alive, with the machine kept awake:
+
+```json
+"escalationTimeoutHours": 6
+```
+
+It writes the question, the arbiter's view and the deadline to `auto-waiting.txt`, and sends a
+notice (to your phone too, with `"notifyUrl"`). Answer with the usual command,
+`phasekit reply <target> -Text "..."`: the answer is handed to the waiting runner, which sends it
+in the same conversation and carries on. If nobody answers by the deadline, the arbiter's
+recommendation is applied: the agent is told to take the option it recommends and to say in
+its report and commit that it was a default, and `decisions.md` records it as "Applied by
+default", for you to review and undo with a fix task if you disagree. A task whose title says
+**DECISION GATE** is never decided by default: it waits the same hours for your answer, then
+stops as before. 0, the default, stops at once.
 
 ### Models from Google Antigravity: `"agy:<model>"`
 

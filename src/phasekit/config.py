@@ -87,6 +87,11 @@ class Config:
     switch_accounts: bool = False
     # `phasekit auto` registers the logon task itself, so a reboot carries the sequence on.
     resume_at_logon: bool = False
+    # Hours a question the arbiter left to the owner waits for an answer before its
+    # recommendation is applied; 0 stops for a person at once, as before.
+    escalation_timeout_hours: float = 0
+    # A push service (ntfy.sh or any webhook) that gets every notice too, to reach a phone.
+    notify_url: str = ""
     arbiter: bool = False
     arbiter_model: str = "opus"
     arbiter_effort: str = "high"
@@ -288,6 +293,19 @@ def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:
             raise _fail(f"\"noProgressMinutes\" is '{text}'. It must be a number of minutes, "
                         "0 to turn the watchdog off.")
         cfg.no_progress_minutes = minutes
+    if "escalationTimeoutHours" in raw and raw["escalationTimeoutHours"] is not None:
+        text = ps_str(raw["escalationTimeoutHours"])
+        hours = float(text) if _FLOAT.match(text) else -1.0
+        if hours < 0:
+            raise _fail(f"\"escalationTimeoutHours\" is '{text}'. It must be a number of hours, "
+                        "0 to stop for a person at once.")
+        cfg.escalation_timeout_hours = hours
+    if "notifyUrl" in raw and ps_truthy(raw["notifyUrl"]):
+        url = ps_str(raw["notifyUrl"]).strip()
+        if not re.match(r"^https?://[^\s/]+", url, re.IGNORECASE):
+            raise _fail(f"\"notifyUrl\" is '{url}'. It must be an http:// or https:// address, "
+                        "such as https://ntfy.sh/<your-topic>.")
+        cfg.notify_url = url
     for key in ("lessonsMax", "lessonsMaxChars"):
         if key in raw and raw[key] is not None:
             text = ps_str(raw[key])

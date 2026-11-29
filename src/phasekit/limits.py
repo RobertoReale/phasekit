@@ -348,6 +348,42 @@ def send_notice(title: str, message: str, kind: Literal["done", "attention"] = "
         pass
 
 
+def push_notice(url: str, title: str, message: str, kind: Literal["done", "attention"] = "done") -> bool:
+    """
+    "notifyUrl": the same notice, POSTed to a push service, so it reaches a phone when nobody
+    is at the machine. The body is the message as plain text; the headers are ntfy's (ntfy.sh
+    or a self-hosted ntfy shows them as the title and the priority), and any other webhook
+    simply receives the text. Best-effort like the rest: no network must not take a run down.
+    """
+    import urllib.request
+
+    def header(value: str) -> str:
+        # HTTP headers are Latin-1; a title in another script still arrives, with ?s.
+        return value.encode("latin-1", errors="replace").decode("latin-1")
+
+    attention = ieq(kind, "attention")
+    request = urllib.request.Request(url, data=message.encode("utf-8"), method="POST", headers={
+        "Title": header(title),
+        "Priority": "high" if attention else "default",
+        "Tags": "warning" if attention else "white_check_mark",
+        "Content-Type": "text/plain; charset=utf-8",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            status: int = response.status
+            return 200 <= status < 300
+    except Exception:  # an unreachable service, a timeout, a refusal: the run goes on
+        return False
+
+
+def notify_owner(cfg: Config, title: str, message: str, kind: Literal["done", "attention"] = "done") -> None:
+    """Every notice of a run: on the desktop when "notify" is on, and to "notifyUrl" when one is set."""
+    if ps_truthy(cfg.notify):
+        send_notice(title, message, kind=kind)
+    if cfg.notify_url and not push_notice(cfg.notify_url, title, message, kind=kind):
+        write_host(f"  The notice could not be sent to notifyUrl ({cfg.notify_url}).")
+
+
 # ---------------------------------------------------------------------------
 # Keeping the machine awake
 # ---------------------------------------------------------------------------
@@ -506,10 +542,10 @@ def set_agent_login_gone(backend: str, cfg: Config | None, phase: str) -> None:
     how = "run  agy  in a terminal, then log in"
     write_auto_progress(f"{phase} : the Antigravity (agy) login is gone - agy models are skipped for the "
                         f"rest of this run. To log in again: {how}")
-    if cfg is not None and ps_truthy(cfg.notify):
-        send_notice("phasekit: agy needs a login",
-                    f"agy asked for a new Google login, so the run goes on without it.\n\nTo log in again: {how}.",
-                    kind="attention")
+    if cfg is not None:
+        notify_owner(cfg, "phasekit: agy needs a login",
+                     f"agy asked for a new Google login, so the run goes on without it.\n\nTo log in again: {how}.",
+                     kind="attention")
 
 
 def _note(log_path: str, note: str) -> None:
@@ -618,20 +654,18 @@ class _Retries:
                 f"{NOTE_MARKER} Loop guard: {phase} {why}, {nudged}, and has had "
                 f"{self.restarts} fresh conversation(s) of {cfg.max_context_restarts} already. Stopping: "
                 "split the target, or narrow what it has to read, then run it again.")
-            if ps_truthy(cfg.notify):
-                send_notice(f"phasekit: {phase} keeps looping",
-                            f"{phase} {why}, {nudged} and {self.restarts} fresh conversation(s). "
-                            "The run stops here.", kind="attention")
+            notify_owner(cfg, f"phasekit: {phase} keeps looping",
+                         f"{phase} {why}, {nudged} and {self.restarts} fresh conversation(s). "
+                         "The run stops here.", kind="attention")
             write_host(f"Full log: {self.log_path}")
             return None
         self.restarts += 1
         self._note_and_journal(
             f"{NOTE_MARKER} Loop guard: {phase} {why}, {nudged}. Picking it up in a fresh "
             f"conversation (restart {self.restarts} of {cfg.max_context_restarts}), handed its notes file.")
-        if ps_truthy(cfg.notify):
-            send_notice(f"phasekit: {phase} was looping",
-                        f"{phase} {why}, {nudged}. It goes on in a fresh conversation, "
-                        "handed its notes file.", kind="attention")
+        notify_owner(cfg, f"phasekit: {phase} was looping",
+                     f"{phase} {why}, {nudged}. It goes on in a fresh conversation, "
+                     "handed its notes file.", kind="attention")
         loopguard.reset_loop_guard(loop)
         self.live = list(self.common)
         streams.STATE.session_id = None
