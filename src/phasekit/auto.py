@@ -263,8 +263,11 @@ def close_auto_journal() -> None:
 # ---------------------------------------------------------------------------
 
 _DEAD_SESSION = re.compile(r"No conversation found with session ID", re.IGNORECASE)
+# A gateway status is a number on its own: never the digits inside a session id
+# ("fed2c591-4503-..."), a fraction of a second or a longer number, which made a crash look
+# like the network.
 _TRANSIENT = re.compile(r"api error|stalled mid-stream|connection (reset|closed|error)|ECONNRESET|ETIMEDOUT|"
-                        r"socket hang up|502|503|504|overloaded", re.IGNORECASE)
+                        r"socket hang up|(?<![\w.+-])50[234](?![\w.:+-])|overloaded", re.IGNORECASE)
 
 
 def test_dead_session(log_tail: str) -> bool:

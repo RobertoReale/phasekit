@@ -215,7 +215,8 @@ def main():
     add_content(os.path.join(fake, "prompts.txt"), "=== %s\n%s" % (kind, prompt))
     count = count_calls(calls, kind)
 
-    sid = get_arg(a, "--resume") if kind == "resume" else str(uuid.uuid4())
+    # PK_SESSION_ID=<id>: a new conversation gets this id instead of a random one.
+    sid = get_arg(a, "--resume") if kind == "resume" else (env("PK_SESSION_ID") or str(uuid.uuid4()))
     init = '{"type":"system","subtype":"init","session_id":"' + sid + '","cwd":"."}'
 
     # PK_CLAUDE_LIMIT=1: the account's allowance is spent, the way the CLI reports it.

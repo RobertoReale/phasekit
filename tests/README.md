@@ -134,6 +134,7 @@ runs `doctor -Live`.
 | `PK_CLAUDE_LOGGED_OUT` | claude | `claude auth status` reports those accounts (the last segment of `CLAUDE_CONFIG_DIR`, `.claude` when unset) logged out and exits 1 |
 | `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
 | `PK_CRASH` | claude | `1`: the first run dies, exit 1, with nothing done and nothing said; `dirty`: after writing `work.txt`, uncommitted |
+| `PK_SESSION_ID` | claude | `<id>`: a new conversation gets this session id instead of a random one |
 | `PK_DEAD_SESSION` | claude | `1`: every resume prints `No conversation found with session ID: <id>` and exits 1 |
 | `PK_TRANSIENT` | claude | `<text>`: the first run ends on an `error_during_execution` result with that text, exit 1 |
 | `PK_STALL` | claude (Python fake only) | the first run goes quiet: `hang` (no output), `idle` (Antigravity's idle line, then none), each for `PK_STALL_SECONDS` (default 300); `talk`: a status line a second, for `PK_STALL_SECONDS` (default 6); `killhost` (Windows): stops the console hosts of the runner named in the temporary repository's mark, once that runner's command line names the repository, then hangs like `hang`. Then it does its work |

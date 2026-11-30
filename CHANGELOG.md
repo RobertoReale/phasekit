@@ -77,6 +77,10 @@ set when the release is tagged.
 
 ### Fixed
 
+- A crash with no diagnosis was taken for a network error whenever the last lines of its log
+  held 502, 503 or 504 anywhere, as the session id `fed2c591-4503-...` does, and was retried
+  up to five times instead of resumed once. A gateway status now counts only as a number on
+  its own (both versions).
 - `"resumeAtLogon"` registers one logon task per project (`phasekit-resume-<folder>-<id>`):
   every project used to register the same `phasekit-resume`, so a second project's run
   replaced the first's and only one came back after a reboot. The old task is removed when it

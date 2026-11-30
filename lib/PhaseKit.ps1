@@ -4988,7 +4988,8 @@ function Test-TransientFailure {
         retrying that one just burns turns re-asking it.
     #>
     param([Parameter(Mandatory)] [string] $LogTail)
-    return ($LogTail -match '(?i)api error|stalled mid-stream|connection (reset|closed|error)|ECONNRESET|ETIMEDOUT|socket hang up|502|503|504|overloaded')
+    # A gateway status is a number on its own, never the digits inside a session id.
+    return ($LogTail -match '(?i)api error|stalled mid-stream|connection (reset|closed|error)|ECONNRESET|ETIMEDOUT|socket hang up|(?<![\w.+-])50[234](?![\w.:+-])|overloaded')
 }
 
 # ---------------------------------------------------------------------------

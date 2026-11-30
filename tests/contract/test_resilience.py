@@ -737,6 +737,25 @@ def test_a_crash_with_no_diagnosis_gets_one_resume(empty_repo, phasekit, state):
     assert merged(empty_repo)
 
 
+def test_a_session_id_with_a_gateway_status_in_it_is_no_network_error(empty_repo, phasekit, state):
+    # The id the log names ends up in its last lines: "4503" in it is not an HTTP 503.
+    add_plan(empty_repo, good=True)
+    r = auto(phasekit, PK_CRASH=1, PK_SESSION_ID="fed2c591-4503-4e00-bc21-41c01259a229")
+    assert r.code == 0, r.output
+    assert "  A.1 ended non-zero with no network error in the log - one resume, then I stop." in undashed(r.lines), r.output
+    assert not any("hit a network error" in line for line in r.lines), r.output
+
+
+def test_a_gateway_status_is_still_a_network_error(empty_repo, phasekit, state):
+    # A 503 on its own is the network: waited out and resumed, never "no network error".
+    add_plan(empty_repo, good=True)
+    r = auto(phasekit, PK_TRANSIENT="upstream returned 503 Service Unavailable")
+    assert r.code == 0, r.output
+    assert not any("no network error in the log" in line for line in r.lines), r.output
+    assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
+    assert merged(empty_repo)
+
+
 def test_a_dead_session_drops_the_pin_and_a_fresh_session_finishes_the_work(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
     r = auto(phasekit, PK_CRASH="dirty", PK_DEAD_SESSION=1)
