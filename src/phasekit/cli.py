@@ -1010,7 +1010,7 @@ def run_forecast(args: argparse.Namespace) -> int:
     if frame.remaining == 0:
         out += ["  Nothing left: every target in the sequence has landed.", ""]
     else:
-        lines = forecast_module.format_forecast_lines(frame.forecast)
+        lines = forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking)
         if not lines:
             out += ["  No estimate yet: no finished target has a priced log to measure.", ""]
         else:
@@ -1018,8 +1018,10 @@ def run_forecast(args: argparse.Namespace) -> int:
             assert f is not None and f.typical is not None
             out.append(f"  left      {frame.remaining} of {frame.total} targets")
             out += [line.text for line in lines]
-            work = usage_module.format_duration(f.typical.work_minutes)
-            out += [f"            from the last {f.samples} targets; {work} of work at the typical pace, "
+            fmt = usage_module.format_duration
+            between = f.overhead_minutes * frame.remaining
+            out += [f"            from the last {f.samples} targets: {fmt(f.typical.work_minutes + between)} at the "
+                    f"typical pace ({fmt(f.typical.work_minutes)} agent, {fmt(between)} gates, review and merge), "
                     f"{f.typical.waits} waits for a reset",
                     "            assumes the machine stays on and no stop waits for a person",
                     ""]
@@ -1069,7 +1071,7 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
 
     _dashboard_pace(frame, out)
 
-    out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast)]
+    out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking)]
     # `if ($Frame.readings)`: a hashtable is true even when empty.
     out += [line.text for line in forecast_module.format_account_lines(frame.readings, active=frame.account,
                                                                        now=frame.now)]
@@ -1091,7 +1093,12 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
 
     out += ["", "            what each phase and target is:  phasekit steps"]
     if frame.finished:
-        out += ["", "  FINISHED  the sequence walked every target it was given."]
+        if frame.remaining > 0 and not frame.walking:
+            # A run given -Targets finished them; the rest of the sequence was never its job.
+            left = "the target left was" if frame.remaining == 1 else f"the {frame.remaining} targets left were"
+            out += ["", f"  FINISHED  the last run walked every target it was given; {left} not in it."]
+        else:
+            out += ["", "  FINISHED  the sequence walked every target it was given."]
 
     if frame.stop:
         out.append("")
@@ -1119,6 +1126,7 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
     running = [r for r in frame.rows if r.state == "running"]
     merging = [r for r in frame.rows if r.state == "merging"]
     stalled = [r for r in frame.rows if r.state == "stalled"]
+    parked = [r for r in frame.rows if r.state == "parked"]
     if merging and not running:
         # Committed, gates running, no log growing: not a stall.
         for r in merging:
@@ -1139,6 +1147,11 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
             assert r.last is not None
             quiet = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.last))
             out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}quiet for {quiet}")
+            out.append(_dashboard_on_line(r))
+    elif parked:
+        # The sequence stopped with this branch committed and not merged: STOPPED below says why.
+        for r in parked:
+            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, not merged")
             out.append(_dashboard_on_line(r))
     elif frame.remaining > 0:
         out.append("  now       nothing running")
@@ -1172,19 +1185,35 @@ def _dashboard_pace(frame: forecast_module.Frame, out: list[str]) -> None:
     if p.samples > 0:
         typical = usage_module.format_duration(p.typical_minutes)
         quick = usage_module.format_duration(p.quick_minutes)
-        out += ["", f"  pace      typical target {typical}   quickest quarter {quick}   ({p.samples} measured)"]
-        if p.observed_minutes is not None:
-            out.append(f"            {usage_module.format_duration(p.observed_minutes)} per target as it has actually "
-                       "gone, waits included")
-        out.append("")
+        # The agent's time is in its logs; the gates, the review and the merge after it are the
+        # forecast's overhead, so "left" adds up to the same time the forecast walks.
+        fmt = usage_module.format_duration
+        f = frame.forecast
+        if f is not None and f.typical is not None and f.typical_target is not None:
+            # The forecast's own numbers, so that "left" and the date it gives agree.
+            agent, between = f.typical_target, f.overhead_minutes
+            basis = f"from the last {f.samples} targets" if f.samples > 1 else "from 1 target"
+            out += ["", f"  pace      typical target {fmt(agent + between)}: {fmt(agent)} agent, "
+                        f"{fmt(between)} gates, review and merge   ({basis})", ""]
+            work: float | None = f.typical.work_minutes + between * frame.remaining
+            waits = f.typical.waits
+        else:
+            out += ["", f"  pace      typical target {typical}   quickest quarter {quick}   ({p.samples} measured)", ""]
+            work, waits = p.working_left, 0
         if frame.remaining == 0:
             out.append("  left      nothing — every target in the sequence has landed")
         else:
+            # Two clocks, each named for what it counts: the work, and the wall clock so far.
             word = "target" if frame.remaining == 1 else "targets"
-            left = f"  left      {frame.remaining} {word}   ~{usage_module.format_duration(p.working_left)} of work"
-            if p.observed_left is not None:
-                left += f"   ~{usage_module.format_duration(p.observed_left)} at the observed pace"
-            out.append(left)
+            reset = ""
+            if waits:
+                reset = f", and {waits} wait{'s' if waits > 1 else ''} for an allowance to reset"
+            out += [f"  left      {frame.remaining} {word}",
+                    f"            ~{fmt(work)} at the typical pace{reset}"]
+            if p.observed_left is not None and p.observed_minutes is not None:
+                out.append(f"            ~{usage_module.format_duration(p.observed_left)} at the pace so far: "
+                           f"{usage_module.format_duration(p.observed_minutes)} per target, "
+                           "sleep, stops and waits included")
 
 
 def run_dashboard(args: argparse.Namespace) -> int:

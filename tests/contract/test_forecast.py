@@ -146,7 +146,8 @@ def test_forecast_json_without_a_finished_target_is_unavailable(repo, phasekit):
     assert (s["remaining"], s["total"]) == (1, 1)
 
 
-def test_forecast_json_from_a_finished_target(empty_repo, phasekit, state):
+def one_finished_target(empty_repo, state) -> None:
+    """A.1 landed two hours ago after twenty minutes of agent work; A.2 is left."""
     two_targets(empty_repo, first_done=True)
     start = datetime.now(timezone.utc) - timedelta(hours=2)
     at = [(start + timedelta(minutes=5 * i)).strftime("%Y-%m-%dT%H:%M:%S.000Z") for i in range(5)]
@@ -156,6 +157,93 @@ def test_forecast_json_from_a_finished_target(empty_repo, phasekit, state):
         req("r3", 10, 3000, 100, 1, at[2]), req("r4", 10, 4000, 100, 1, at[3]),
         res(2.40, 40, 10000, 400, 900, at[4]),
     ])
+
+
+def python_only(phasekit) -> None:
+    if phasekit.impl != "python":
+        pytest.skip("the legacy pwsh dashboard keeps its wording")
+
+
+def test_with_nothing_running_the_forecast_is_for_a_start_now(empty_repo, phasekit, state):
+    python_only(phasekit)
+    one_finished_target(empty_repo, state)
+    r = phasekit("forecast")
+    assert r.code == 0, r.output
+    assert re.search(r"^  forecast  would end ~\w{3} \d\d/\d\d \d\d:\d\d if started now - nothing is running",
+                     r.output, re.MULTILINE), r.output
+    r = phasekit("dashboard")
+    assert "if started now - nothing is running" in r.output, r.output
+
+
+def test_with_a_runner_the_forecast_is_at_the_typical_pace(empty_repo, phasekit, state):
+    python_only(phasekit)
+    one_finished_target(empty_repo, state)
+    # A runner marked on another machine: this one cannot tell it is gone, so it counts.
+    write(state.log_dir / "auto-running.json", (
+        '{"pid":4242,"machine":"build-box","pidStart":"2026-06-10T09:14:58","target":"A.2",'
+        '"started":"2026-06-10T09:14:58"}\n'))
+    r = phasekit("dashboard")
+    assert re.search(r"^  forecast  ends ~\w{3} \d\d/\d\d \d\d:\d\d at the typical pace", r.output, re.MULTILINE), r.output
+    assert "nothing is running" not in r.output, r.output
+
+
+def test_the_dashboard_counts_the_gates_review_and_merge_into_what_is_left(empty_repo, phasekit, state):
+    python_only(phasekit)
+    one_finished_target(empty_repo, state)
+    r = phasekit("dashboard")
+    # Twenty minutes of agent work; with fewer than three gaps to measure, eight minutes between
+    # targets. One target left: the typical target and what is left are the same 28 minutes.
+    assert "  pace      typical target 28m: 20m agent, 8m gates, review and merge   (from 1 target)" in r.lines, r.output
+    assert "            ~28m at the typical pace" in r.lines, r.output
+    assert any(line.startswith("            ~") and "at the pace so far:" in line
+               and line.endswith("per target, sleep, stops and waits included") for line in r.lines), r.output
+
+
+def test_a_branch_left_committed_by_a_stop_is_not_merging(empty_repo, phasekit, state):
+    python_only(phasekit)
+    one_finished_target(empty_repo, state)
+    # A.2 committed on its branch, the gates failed, the sequence stopped and no runner is left.
+    git(empty_repo, "checkout", "-q", "-b", "plan/phase-A.2")
+    write(empty_repo / "setting.txt", "read\n")
+    git(empty_repo, "add", "-A")
+    git(empty_repo, "commit", "-q", "-m", "read the setting")
+    git(empty_repo, "checkout", "-q", "main")
+    write(state.log_dir / "auto-stopped.txt", "Stopped at A.2.\nWhy: 1 gate(s) failing on the branch.\n")
+    r = phasekit("dashboard")
+    assert r.code == 0, r.output
+    now = [line for line in r.lines if line.startswith("  now ")]
+    assert len(now) == 1 and now[0].startswith("  now       A.2") and now[0].endswith("committed, not merged"), r.output
+    assert "merging" not in r.output, r.output
+    assert "something is running" not in r.output, r.output
+    assert "if started now - nothing is running" in r.output, r.output
+    assert any(line.startswith("  STOPPED") for line in r.lines), r.output
+
+
+def test_a_run_that_finished_its_targets_says_what_it_left_out(empty_repo, phasekit, state):
+    python_only(phasekit)
+    one_finished_target(empty_repo, state)
+    write(state.log_dir / "auto-finished.txt", "Finished: A.1.\n")
+    r = phasekit("dashboard")
+    assert ("  FINISHED  the last run walked every target it was given; the target left was not in it."
+            in r.lines), r.output
+
+
+def test_a_tier_named_without_an_effort_is_no_exception_to_the_defaults(empty_repo, phasekit):
+    python_only(phasekit)
+    two_targets(empty_repo, first_done=False)
+    cfg = json.loads((empty_repo / "phasekit.json").read_text(encoding="utf-8"))
+    # "standard": "sonnet" runs on the configured effort, medium: the default, not an exception.
+    cfg.update(tiers={"standard": "sonnet", "hard": "sonnet/high"},
+               autoSequence=[{"target": "A.1", "tier": "standard"}, {"target": "A.2", "tier": "hard"}])
+    write(empty_repo / "phasekit.json", json.dumps(cfg, indent=2) + "\n")
+    git(empty_repo, "commit", "-q", "-am", "tiers")
+    r = phasekit("dashboard")
+    assert r.code == 0, r.output
+    assert "  model     sonnet / effort medium   except A.2 sonnet/high" in r.lines, r.output
+
+
+def test_forecast_json_from_a_finished_target(empty_repo, phasekit, state):
+    one_finished_target(empty_repo, state)
     s = forecast_json(phasekit)
     assert list(s) == SUMMARY_KEYS, s
     assert s["available"] is True, s

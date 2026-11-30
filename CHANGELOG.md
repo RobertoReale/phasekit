@@ -61,6 +61,21 @@ set when the release is tagged.
   spending its `retries` or a fix round, and says so on a `SLEPT` line (Python version).
 - `phasekit draft` asks about `keepAwake`, and proposes `"retries": 1` for a browser suite.
 
+### Changed
+
+- The dashboard names what each number counts (Python version). **pace** splits a typical
+  target into the agent's time and the gates, review and merge after it, from the same
+  targets the forecast uses; **left** gives the time at the typical pace (overhead and
+  allowance waits included, so it adds up to the forecast's date) and the pace so far, with
+  sleep, stops and waits named; the forecast's range shows times when it falls in one day.
+- With nothing running, the forecast says "would end ... if started now - nothing is
+  running" instead of a date that assumes a run (dashboard and `phasekit forecast`).
+- A branch committed and left unmerged by a stop shows as "committed, not merged" instead
+  of "merging", and no longer makes the dashboard report an unmarked runner.
+- After a run given `-Targets`, FINISHED says how many targets of the sequence it left out.
+- The dashboard's **model** line no longer lists a target whose tier names a model without
+  an effort as an exception: it runs on the configured effort, and is shown with it.
+
 ### Fixed
 
 - Both allowance windows are read from every `rate_limit_event`.

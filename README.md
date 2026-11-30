@@ -558,11 +558,12 @@ phasekit dashboard -Watch   # the same, redrawn every 20 seconds
   so far    70 requests, 45k new in, 3.9M cache read, 255k cache write, 38k out, ~$4.70 at API prices
   next      G.9  H.1  H.2
 
-  pace      typical target 25m   quickest quarter 19m   (14 measured)
-            5h 52m per target as it has actually gone, waits included
+  pace      typical target 33m: 25m agent, 8m gates, review and merge   (from the last 12 targets)
 
-  left      38 targets   ~16h 4m of work   ~9d 6h at the observed pace
-  forecast  ends ~Fri 05/09 10:05 if it keeps running   (between Thu 04/09 and Tue 09/09)
+  left      38 targets
+            ~20h 54m at the typical pace, and 3 waits for an allowance to reset
+            ~9d 6h at the pace so far: 5h 52m per target, sleep, stops and waits included
+  forecast  ends ~Fri 05/09 10:05 at the typical pace   (between Thu 04/09 09:10 and Tue 09/09 18:40)
   allowance 5h 73% used, resets 01:40   week 78% used, resets Wed 03/09 12:00   (estimated, all accounts together)
   accounts * main   5h 41% (resets 15:10)   week 62% (resets Wed 12:00)   read 13:52
              b      5h 100% (resets 19:42)   week 91% (resets Fri 03:00)   read Mon 14:42
@@ -572,15 +573,30 @@ phasekit dashboard -Watch   # the same, redrawn every 20 seconds
   C ░░░░ 0/4   D ░░░░░░░░░ 0/9   E ░░░░░░ 0/6   F ░░░░░ 0/5
 ```
 
-Two estimates, because there are two clocks and on a subscription they disagree by an
-order of magnitude. **Of work** is the median target projected over what is left: what the
-sequence costs when it is allowed to run. **At the observed pace** is the wall clock since
-the first target started, divided by the targets finished within it — allowance resets,
-dropped connections and sleeping laptops included.
+**Pace** is what one target typically takes: the agent's own time, read from its log, and
+the gates, the review and the merge that follow it, which no agent log records. Both are
+medians of the last twelve targets, the same numbers the forecast walks.
+
+**Left** gives two estimates, because there are two clocks and on a subscription they can
+disagree by an order of magnitude. **At the typical pace** is that typical target times
+what is left, plus the waits for an allowance reset the forecast expects: what the sequence
+costs when it is allowed to run, and the one the forecast's date is built on. **At the pace
+so far** is the wall clock since the first target started, divided by the targets finished
+within it: allowance resets, dropped connections, stops that waited for a person and a
+sleeping laptop all count.
 
 The gap between the two *is* the reading. Close together, the sequence is running freely
-and the estimate is the work. A factor of ten apart, what stands between you and the end
-is the allowance, and writing a faster plan would change nothing.
+and the estimate is the work. A factor of ten apart, something other than the work stands
+between you and the end: the allowance, the machine asleep at night, or stops nobody
+answered. Writing a faster plan would change nothing; `keepAwake`, `limitFallback` or an
+arbiter might.
+
+**Forecast** says "ends" while something is walking the sequence. With nothing running
+(the run stopped, or finished the `-Targets` it was given) it says "would end ... if
+started now - nothing is running": a date for a start that has not happened, and no
+longer a promise. A branch the run committed and then stopped on, before merging it, is
+"committed, not merged" in **now**, and **STOPPED** below says why. After a run given
+`-Targets`, **FINISHED** says how many targets of the sequence were not in it.
 
 The typical target is a median rather than a mean on purpose: one target that sat out a
 weekend waiting for a limit to reset moves a mean by a factor of nine, and an estimate
@@ -633,7 +649,7 @@ and the weekly one, the way the run will meet them:
   allowance line says so. With `switchAccounts` and another account free now, the walk
   starts on an empty allowance.
 
-It assumes the machine stays on and no stop waits for a person: the observed pace above is
+It assumes the machine stays on and no stop waits for a person: the pace so far, above, is
 the reading that includes those.
 
 ```powershell

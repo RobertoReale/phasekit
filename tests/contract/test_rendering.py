@@ -225,7 +225,9 @@ def check_dashboard(name: str, phasekit, repo: Path) -> None:
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
     out = re.sub(r"<repo>\S*", lambda m: m.group(0).replace("\\", "/"), out.replace(str(repo), "<repo>"))
-    check_golden(name, out)
+    # The Python dashboard names its two clocks and the forecast's basis since 2.0; the legacy
+    # pwsh one keeps the screens it had, in golden/ itself.
+    check_golden(f"python/{name}" if phasekit.impl == "python" else name, out)
 
 
 @pytest.mark.area("forecast", "runs")

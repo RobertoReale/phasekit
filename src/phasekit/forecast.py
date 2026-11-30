@@ -21,7 +21,7 @@ from phasekit.auto import RunnerState, runner_state
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.git import RepoSnapshot, repo_snapshot, safe_name, target_done
 from phasekit.lessons import ieq
-from phasekit.models import SequenceEntry, auto_sequence, resolve_target_model
+from phasekit.models import SequenceEntry, agent_backend, auto_sequence, resolve_target_model
 from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
 from phasekit.prompt import _prop
 from phasekit.streams import now as phasekit_now
@@ -287,6 +287,8 @@ class Forecast:
     quick: Finish | None = None
     typical: Finish | None = None
     slow: Finish | None = None
+    # The median agent time of the targets measured, which the typical walk gives each target.
+    typical_target: float | None = None
 
 
 @dataclass
@@ -361,12 +363,14 @@ def completion_forecast(rows: list[Row], history: SpendIndex, recent: int = 12, 
         minutes = percentile([s.minutes for s in samples], q)
         usd = percentile([s.usd_opus for s in samples], q)
         assert minutes is not None and usd is not None
+        if which == "typical":
+            result.typical_target = minutes
         work: list[tuple[float, float]] = []
         total = 0.0
         for row in pending:
             m = minutes
             c = usd * model_cost_ratio(row.model)
-            if any(ieq(row.state, s) for s in ("running", "stalled", "merging")):
+            if any(ieq(row.state, s) for s in ("running", "stalled", "merging", "parked")):
                 name = safe_name(row.target)
                 if name in history.targets:
                     h = history.targets[name]
@@ -441,15 +445,26 @@ class Line:
     colour: str
 
 
-def format_forecast_lines(forecast: Forecast | None) -> list[Line]:
-    """Format-ForecastLines: when it ends, and how full each allowance window is."""
+def _forecast_range(forecast: Forecast) -> str:
+    """The quickest and the slowest walk, as precise as tells them apart: times on one day."""
+    assert forecast.quick is not None and forecast.slow is not None
+    quick, slow = to_local(forecast.quick.finish), to_local(forecast.slow.finish)
+    fmt = "HH:mm" if quick.date() == slow.date() else "ddd dd/MM HH:mm"
+    first, last = invariant(quick, fmt), invariant(slow, fmt)
+    return "" if first == last else f"   (between {first} and {last})"
+
+
+def format_forecast_lines(forecast: Forecast | None, walking: bool = True) -> list[Line]:
+    """
+    Format-ForecastLines: when it ends, and how full each allowance window is. With nothing
+    walking the sequence the date is when it would end if started now, and says so.
+    """
     if forecast is None or forecast.typical is None:
         return []
-    assert forecast.quick is not None and forecast.slow is not None
-    lines = [Line("  forecast  ends ~{} if it keeps running   (between {} and {})".format(
-        invariant(to_local(forecast.typical.finish), "ddd dd/MM HH:mm"),
-        invariant(to_local(forecast.quick.finish), "ddd dd/MM"),
-        invariant(to_local(forecast.slow.finish), "ddd dd/MM")), "Green")]
+    when = invariant(to_local(forecast.typical.finish), "ddd dd/MM HH:mm")
+    head = (f"ends ~{when} at the typical pace" if walking
+            else f"would end ~{when} if started now - nothing is running")
+    lines = [Line(f"  forecast  {head}{_forecast_range(forecast)}", "Green")]
     parts: list[str] = []
     for kind, label in (("five_hour", "5h"), ("seven_day", "week")):
         a = forecast.allowance.get(kind)
@@ -578,6 +593,9 @@ class Frame:
     finished: bool
     live: bool
     spend: TargetSpend | None
+    # Something is walking the sequence: a runner alive (here, or marked on another machine),
+    # or a log still being written.
+    walking: bool = True
     readings: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]] = field(default_factory=CaseInsensitiveDict)
     account: str = ""
 
@@ -640,6 +658,15 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
             text = []
         stop = Stop(when=when, stale=stale, text=text)
 
+    # A branch with commits is "merging" while a runner may be merging it. After a stop, with no
+    # runner left, nothing is: it is parked, and nothing is live because of it.
+    if stop is not None and not stop.stale and not (runner is not None and runner.alive):
+        for r in rows:
+            if r.state == "merging":
+                r.state = "parked"
+    live = any(_in(r.state, "running", "merging") for r in rows)
+    walking = live or (runner is not None and (runner.alive or not runner.here))
+
     # The allowance-aware estimate: a failure here must never cost the rest of the dashboard.
     forecast = None
     if remaining > 0:
@@ -657,7 +684,7 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
 
     spend = None
     for r in rows:
-        if _in(r.state, "running", "merging", "stalled"):
+        if _in(r.state, "running", "merging", "stalled", "parked"):
             try:
                 spend = target_spend(config.log_dir, r.target)
             except Exception:
@@ -676,8 +703,8 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                  total=len(rows), done_count=len(done_rows), remaining=remaining, started=started, elapsed=elapsed,
                  pace=pace, phases=list(phases.values()), stop=stop, runner=runner, outline=outline,
                  model=config.model, effort=config.effort, auto_compact=config.auto_compact, log_dir=config.log_dir,
-                 finished=os.path.exists(done_file), live=any(_in(r.state, "running", "merging") for r in rows),
-                 spend=spend, readings=readings, account=account)
+                 finished=os.path.exists(done_file), live=live,
+                 spend=spend, readings=readings, account=account, walking=walking)
 
 
 def _frame_row(config: Config, item: SequenceEntry, snapshot: RepoSnapshot, log: LogStats | None,
@@ -706,13 +733,18 @@ def _frame_row(config: Config, item: SequenceEntry, snapshot: RepoSnapshot, log:
     about = outline.targets[item.target].summary if item.target in outline.targets else ""
 
     chosen = resolve_target_model(config, item)
+    # A tier named without an effort ("standard": "opus") runs on the configured effort, so it
+    # is shown with it and is no exception to the defaults. Antigravity's models take none.
+    effort = chosen.effort
+    if not ps_truthy(effort) and agent_backend(ps_str(chosen.model)) != "agy":
+        effort = config.effort
     context = 0
     if state in ("running", "stalled") and log and log.latest_log:
         context = log_spend(log.latest_log, tail_lines=400).last
 
-    return Row(target=item.target, label=label, about=about, model=chosen.model, effort=chosen.effort,
+    return Row(target=item.target, label=label, about=about, model=chosen.model, effort=effort,
                context=context,
-               custom=not ieq(chosen.model, config.model) or not ieq(chosen.effort, config.effort),
+               custom=not ieq(chosen.model, config.model) or not ieq(effort, config.effort),
                note=item.note, state=state, commits=carries,
                attempts=log.attempts if log else 0, minutes=log.minutes if log else None,
                latest=log.latest if log else None, first=log.first if log else None,
