@@ -133,6 +133,42 @@ def test_the_same_flaky_gate_without_retries_fails(repo, phasekit):
     assert gate_line("FAIL", "flaky", FLAKY + "  (exit 4)") in r.lines
 
 
+def suspension_is_python_only(phasekit) -> None:
+    if phasekit.impl != "python":
+        pytest.skip("a gate the machine slept through is run again by the Python version only")
+
+
+def test_a_failure_the_machine_slept_through_runs_again_and_is_not_counted(repo, phasekit):
+    suspension_is_python_only(phasekit)
+    # No retries: the suspension alone earns the second run, and the gate passes on it.
+    set_config(repo, gates=[{"name": "flaky", "cwd": ".", "run": FLAKY}])
+    r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "600"})
+    assert r.code == 0, r.output
+    assert gate_line("SLEPT", "flaky", "exit 4, and the machine was asleep for 10 min while it ran "
+                                       "- running it again (not counted)") in r.lines, r.output
+    assert gate_line("PASS", "flaky", FLAKY) in r.lines, r.output
+    assert not any("FLAKY" in line for line in r.lines), r.output
+
+
+def test_a_gate_that_fails_after_every_suspension_fails_in_the_end(repo, phasekit):
+    suspension_is_python_only(phasekit)
+    set_config(repo, gates=[{"name": "count", "cwd": ".", "run": COUNTING}])
+    r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "600"})
+    assert r.code == 1, r.output
+    # The first run and three more, then its failure stands.
+    assert (repo / "runs.txt").read_text(encoding="utf-8").split() == ["x", "x", "x", "x"]
+    assert sum("SLEPT" in line for line in r.lines) == 3, r.output
+    assert gate_line("FAIL", "count", COUNTING + "  (exit 3)") in r.lines
+
+
+def test_a_short_pause_of_the_clock_is_not_a_suspension(repo, phasekit):
+    suspension_is_python_only(phasekit)
+    set_config(repo, gates=[{"name": "flaky", "cwd": ".", "run": FLAKY}])
+    r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "5"})
+    assert r.code == 1, r.output
+    assert not any("SLEPT" in line for line in r.lines), r.output
+
+
 def test_gates_run_by_hand_write_no_journal(repo, phasekit, state):
     phasekit("gates")
     assert state.journal() is None

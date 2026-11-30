@@ -372,6 +372,10 @@ make a run fail in the same place on purpose:
 - **A holder of the log** that shares only writing (`PK_LOG_HOLD`, and the `hold` mode of the
   stub): the real cause. Before 1.16 it made the runner stop; now it must not.
 
+**`PHASEKIT_TEST_SUSPEND`**, read by the Python runner's gates, for tests only: every attempt
+of a gate reports that many seconds of suspension, as if the machine had slept through it
+(`test_gates.py`). The contract leaves it unset unless a test passes it.
+
 | `midrun.tests.ps1` section | Contract test (`test_midrun.py`) |
 |---|---|
 | when to resume | `test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges`, `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error` |

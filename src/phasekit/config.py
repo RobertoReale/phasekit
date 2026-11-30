@@ -87,6 +87,8 @@ class Config:
     switch_accounts: bool = False
     # `phasekit auto` registers the logon task itself, so a reboot carries the sequence on.
     resume_at_logon: bool = False
+    # The machine does not go to sleep on its own while a sequence runs.
+    keep_awake: bool = False
     # Hours a question the arbiter left to the owner waits for an answer before its
     # recommendation is applied; 0 stops for a person at once, as before.
     escalation_timeout_hours: float = 0
@@ -375,7 +377,7 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
         # With or without its colon; "" or null turns the check off.
         cfg.plan_reference_label = ps_str(raw["planReferenceLabel"]).strip().rstrip(":").strip()
     for key in ("skipVerifiedGates", "handoff", "lessons", "review", "lintBeforeAuto", "preflight",
-                "agyCredits", "autoTier", "switchAccounts", "resumeAtLogon", "arbiter"):
+                "agyCredits", "autoTier", "switchAccounts", "resumeAtLogon", "keepAwake", "arbiter"):
         if key in raw:
             setattr(cfg, _snake(key), ps_bool(raw[key]))
     usage = raw.get("usageLimit")

@@ -330,6 +330,22 @@ resumed with the same list (`phasekit auto` keeps it in `auto-targets.txt`), so 
 the middle of three targets does not turn into a walk of the whole `autoSequence`.
 `resume-at-logon -Run ... -DryRun` prints the command the task would start.
 
+Sleep costs more than the hours it lasts. A gate that measures real time (a browser suite
+counting seconds on a page) fails when the machine is suspended in the middle of it, and
+that failure spends a fix round on code that was fine. Two things deal with it:
+
+```json
+"keepAwake": true
+```
+
+keeps the machine from going to sleep on its own while `phasekit auto` runs, and lets it go
+when the process ends: Windows' `SetThreadExecutionState`, `caffeinate` on macOS,
+`systemd-inhibit` on Linux. Only idle sleep is held off; closing the lid or choosing Sleep
+still works, so leave a laptop on its charger. And whether or not it is set, a gate that
+failed while the machine was asleep (a jump of the wall clock of half a minute or more) is
+run again, up to three times, without touching its `retries` and without a fix round; the
+output says so on a `SLEPT` line.
+
 A reboot is not the only way a process dies, though, and a logon task only helps if
 somebody logs on. Nobody does that over a weekend, so a run left alone wants the other
 half as well:

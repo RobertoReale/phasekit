@@ -588,6 +588,35 @@ def test_without_resume_at_logon_auto_registers_nothing(empty_repo, phasekit):
     assert "resumeAtLogon" not in r.output, r.output
 
 
+KEPT_AWAKE = "  keepAwake: the machine will not go to sleep on its own while this sequence runs."
+NOT_KEPT_AWAKE = "  keepAwake: this machine could not be kept awake; the sequence runs, but a sleep pauses it."
+
+
+def test_keep_awake_holds_off_idle_sleep_while_the_sequence_runs(empty_repo, phasekit):
+    python_only(phasekit)
+    add_plan(empty_repo, {"keepAwake": True}, good=True)
+    r = auto(phasekit)
+    assert r.code == 0, r.output
+    # Held where the platform lets it (a CI machine without systemd-inhibit does not): one line
+    # either way, and the sequence runs.
+    assert KEPT_AWAKE in r.lines or NOT_KEPT_AWAKE in r.lines, r.output
+    assert "Sequence complete." in r.output, r.output
+
+
+def test_keep_awake_in_a_dry_run_leaves_the_machine_alone(empty_repo, phasekit):
+    python_only(phasekit)
+    add_plan(empty_repo, {"keepAwake": True}, good=True)
+    r = auto(phasekit, "-DryRun")
+    assert "  keepAwake: dry run, the machine is left as it is." in r.lines, r.output
+
+
+def test_without_keep_awake_auto_leaves_sleep_alone(empty_repo, phasekit):
+    python_only(phasekit)
+    add_plan(empty_repo, good=True)
+    r = auto(phasekit)
+    assert "keepAwake" not in r.output, r.output
+
+
 # ===========================================================================
 # The stall guard (stall.tests.ps1)
 # ===========================================================================

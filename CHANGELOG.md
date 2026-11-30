@@ -56,6 +56,10 @@ set when the release is tagged.
 - `phasekit draft` hunts for the questions a run would stop on before writing the plan:
   contradictions in the spec, unverified assumptions about the tools (checked now, or turned
   into an early probe task), and product choices hidden in technical tasks.
+- `"keepAwake": true`: no idle sleep while `phasekit auto` runs (Python version).
+- A gate that failed while the machine was asleep is run again, up to three times, without
+  spending its `retries` or a fix round, and says so on a `SLEPT` line (Python version).
+- `phasekit draft` asks about `keepAwake`, and proposes `"retries": 1` for a browser suite.
 
 ### Fixed
 

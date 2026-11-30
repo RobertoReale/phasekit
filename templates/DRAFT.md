@@ -42,7 +42,9 @@ already answers; state what you found instead. Cover, in roughly this order:
 - constraints: platforms, dependencies allowed, budgets, things that must not change;
 - the gates: the exact commands that must be green before every commit, and the directory
   each runs in (propose them from the project; they must exist or be created by the first
-  task);
+  task). For a browser or end-to-end suite, whose failures are not all the code's own,
+  propose "retries": 1 on that gate: unattended, one unlucky run otherwise spends a fix
+  round and can stop the sequence;
 - invariants worth writing down, each with its reason;
 - the order of the phases (writing-a-plan.md, "Order the phases by dependency");
 - decision gates: questions that only the person can answer, and which tasks wait on them;
@@ -67,8 +69,10 @@ already answers; state what you found instead. Cover, in roughly this order:
     agree which targets run now (`phasekit auto -Targets ...`) and which after the reset.
   - reboots and sleep: "resumeAtLogon": true has `phasekit auto` register a logon task, so a
     reboot carries the sequence on by itself, with the same -Targets (recommended for any
-    sequence longer than an evening). Say plainly that sleep and hibernation need nothing (the
-    run continues on wake) but make no progress either, so the machine should stay awake.
+    sequence longer than an evening). "keepAwake": true keeps the machine from going to
+    sleep on its own while the sequence runs (recommended for a run left overnight; a laptop
+    should stay on its charger). Say plainly that a sleep the person chooses still happens:
+    the run continues on wake but makes no progress meanwhile.
   - notifications: "notify" (on by default) shows a desktop notice and a sound when the
     sequence stops or finishes; nobody sees it when nobody is at the machine. "notifyUrl"
     sends the same notices to a push service, for a phone: an ntfy.sh topic with a name

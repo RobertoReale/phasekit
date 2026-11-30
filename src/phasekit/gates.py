@@ -22,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -411,6 +413,49 @@ def gate_changes(config: Config) -> list[str] | None:
         return None
 
 
+# A gate the machine slept through: how long a gap in the wall clock counts as a suspension, and
+# how many times such a gate is run again before its failure stands.
+SUSPEND_MIN_SECONDS = 30.0
+SUSPEND_RERUNS = 3
+
+
+class SuspendWatch:
+    """
+    How long the machine was suspended (sleep, hibernation) while a command ran: a thread that
+    wakes every few seconds and adds up every jump of the wall clock well past its interval.
+    A clock set by hand counts too; the worst it costs is one more run of a gate.
+    For tests only (tests/README.md): PHASEKIT_TEST_SUSPEND=<seconds> reports that suspension.
+    """
+
+    TICK = 2.0
+
+    def __init__(self) -> None:
+        self.slept = 0.0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="phasekit-suspend-watch", daemon=True)
+
+    def __enter__(self) -> SuspendWatch:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        fake = os.environ.get("PHASEKIT_TEST_SUSPEND")
+        if fake:
+            with contextlib.suppress(ValueError):
+                self.slept += float(fake)
+
+    def _watch(self) -> None:
+        last = time.time()
+        while not self._stop.wait(self.TICK):
+            now = time.time()
+            gap = now - last - self.TICK
+            if gap >= SUSPEND_MIN_SECONDS:
+                self.slept += gap
+            last = now
+
+
 def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = False) -> int:
     """
     Invoke-Gates: runs the project's gates (or `gates`, the subset fast verify mode picked) and
@@ -453,11 +498,23 @@ def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = Fa
         # Opt-in: a failing test is not worth retrying blindly, and every retry is printed.
         attempts = 1 + _retries(g)
         attempt = 1
+        asleep_reruns = 0
         code, out = 0, list[str]()
         while attempt <= attempts:
-            code, out = run_command(run, where)
+            with SuspendWatch() as watch:
+                code, out = run_command(run, where)
             if code == 0:
                 break
+            # A suite that measures real time cannot pass across a suspension, and its failure
+            # says nothing about the code: run it again, and leave `retries` untouched.
+            if watch.slept >= SUSPEND_MIN_SECONDS and asleep_reruns < SUSPEND_RERUNS:
+                asleep_reruns += 1
+                minutes = max(1, round(watch.slept / 60))
+                write_host(f"  SLEPT {name:<22} exit {code}, and the machine was asleep for {minutes} min "
+                           f"while it ran - running it again (not counted)")
+                write_auto_progress(f"  SLEPT {name} (exit {code}; the machine slept {minutes} min during it) "
+                                    "- running it again")
+                continue
             if attempt < attempts:
                 write_host(f"  FLAKY {name:<22} exit {code} on attempt {attempt} of {attempts} - running it again")
                 write_auto_progress(f"  FLAKY {name} (exit {code} on attempt {attempt} of {attempts})")

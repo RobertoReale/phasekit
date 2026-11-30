@@ -1041,7 +1041,8 @@ class _Sequence:
         """
         The -Targets of this walk, for whatever relaunches it (the logon task); and, with
         "resumeAtLogon": true, the logon task itself, so a reboot carries the sequence on
-        without the person having to set it up.
+        without the person having to set it up; with "keepAwake": true, no idle sleep while
+        this process runs.
         """
         from phasekit import resilience
 
@@ -1050,6 +1051,8 @@ class _Sequence:
             resilience.remember_targets(cfg.log_dir, ps_str(opts.targets) if ps_truthy(opts.targets) else "")
         if ps_truthy(cfg.resume_at_logon):
             resilience.register_resume_at_logon(cfg, bool(opts.push), bool(opts.dry_run))
+        if ps_truthy(cfg.keep_awake):
+            resilience.keep_awake(bool(opts.dry_run))
 
     def _another_runner(self) -> bool:
         """Two runners on one repository is not a race worth having: True when this one must not start."""
