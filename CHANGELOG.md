@@ -80,6 +80,9 @@ set when the release is tagged.
   projects in `~/.phasekit/account-readings.json`, since the allowance belongs to the account.
   `phasekit account -Live` reads every account now, with one tiny Haiku call each (Python
   version).
+- Accounts are shown by the email of the login they hold (from Claude Code's `.claude.json`):
+  the dashboard names them by it, `phasekit account` lists it beside the name, and
+  `phasekit account <email>` switches to it (Python version).
 
 ### Fixed
 

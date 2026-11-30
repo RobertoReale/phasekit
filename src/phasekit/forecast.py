@@ -501,7 +501,10 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         if n not in names:  # Select-Object -Unique: case-sensitive
             names.append(n)
     lines: list[Line] = []
-    width = max([6] + [len(n) for n in names])
+    # Each account by the email of its login, as a person knows it; its name when there is none.
+    labels = accounts_module.account_labels(accounts)
+    shown = {n: labels.get(n) or n for n in names}
+    width = max([6] + [len(s) for s in shown.values()])
     stale = False
     for index, n in enumerate(names):
         mine: CaseInsensitiveDict[AccountReading] = readings[n] if n in readings else CaseInsensitiveDict()
@@ -538,7 +541,7 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         head = "  accounts " if index == 0 else "           "
         colour = "Yellow" if spent else "DarkGray"
         for i, text in enumerate(texts):
-            lead = f"{head}{mark} {n:<{width}} " if i == 0 else " " * (len(head) + width + 3)
+            lead = f"{head}{mark} {shown[n]:<{width}} " if i == 0 else " " * (len(head) + width + 3)
             lines.append(Line(lead + text, colour))
     if stale:
         lines.append(Line("            read every account now:  phasekit account -Live   (a tiny Haiku call each)",

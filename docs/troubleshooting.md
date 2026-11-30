@@ -480,7 +480,9 @@ phasekit account -Live    # one tiny Haiku call per account (a tenth of a cent o
 ```
 
 It runs outside any project, keeps no session, and writes what it read to the same file.
-(Python version.)
+Accounts are shown by the email of the login they hold, as Claude Code keeps it in the
+directory's `.claude.json`; `phasekit account ada@example.com` switches to that one, as its
+name does. (Python version.)
 
 The choice is stored in `~/.phasekit/account` and concerns phasekit only: interactive
 sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logged in once

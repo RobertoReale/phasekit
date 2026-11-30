@@ -784,6 +784,10 @@ def run_account(args: argparse.Namespace) -> int:
     if args.live and accounts:
         _probe_accounts(accounts)
     now = datetime.now()
+    # The email of each login beside its name: the name is what `phasekit account` takes, the
+    # email is how a person knows the account (either one switches to it).
+    emails = {a.name: accounts_module.account_email(a.dir) for a in accounts}
+    email_width = max([0] + [len(e) for e in emails.values()])
     for a in accounts:
         is_active = accounts_module._trim_dir(a.dir) == accounts_module._trim_dir(active.dir)
         mark = "*" if is_active else " "
@@ -796,7 +800,8 @@ def run_account(args: argparse.Namespace) -> int:
         spent = ""
         if a.name in limits and limits[a.name] > now:
             spent = f"   (allowance spent, back ~{limits[a.name]:%a %H:%M})"
-        write_host(f"  {mark} {a.name.ljust(8)} {a.dir}{how}{spent}")
+        email = f"{emails[a.name]:<{email_width}}  " if email_width else ""
+        write_host(f"  {mark} {a.name.ljust(8)} {email}{a.dir}{how}{spent}")
     if accounts:
         # What each one has used, from every project's logs and the last -Live. A spent one
         # is named on its line above already.
@@ -811,7 +816,7 @@ def run_account(args: argparse.Namespace) -> int:
         for line in lines:
             write_host(line.text.replace("  accounts ", "  usage    ", 1))
     write_host("")
-    write_host("  Switch:  phasekit account <name>    or    phasekit account next")
+    write_host("  Switch:  phasekit account <name or email>    or    phasekit account next")
     write_host("")
     return 0
 
@@ -821,7 +826,8 @@ def _probe_accounts(accounts: list[accounts_module.Account]) -> None:
     write_host = gates_module.write_host
     found: usage_module.Readings = plan_module.CaseInsensitiveDict()
     for a in accounts:
-        write_host(f"  reading {a.name} ...")
+        email = accounts_module.account_email(a.dir)
+        write_host(f"  reading {a.name}{f' ({email})' if email else ''} ...")
         r = accounts_module.probe_account(a)
         if r.problem:
             write_host(f"    {r.problem}")

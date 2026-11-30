@@ -137,7 +137,10 @@ def set_active_account(name: str, home_dir: str | None = None) -> Account:
         i = names.index(current) if current in names else -1
         pick = accounts[(i + 1) % len(accounts)]
     else:
+        # By name, or by the email of the login it holds.
         found = next((a for a in accounts if ieq(a.name, name)), None)
+        if found is None and "@" in name:
+            found = next((a for a in accounts if ieq(account_email(a.dir), name)), None)
         if found is None:
             raise AccountError(f"No account called '{name}'. Known: {', '.join(names)}")
         pick = found
@@ -216,6 +219,33 @@ def account_login(directory: str | None) -> str:
     except OSError:
         pass
     return ""
+
+
+_EMAIL = re.compile(r'"emailAddress"\s*:\s*"([^"]+)"')
+
+
+def account_email(directory: str | None) -> str:
+    """
+    The email of the Claude login an account directory holds, as Claude Code keeps it in its
+    .claude.json (`oauthAccount.emailAddress`). "" when there is none or it cannot be read.
+    """
+    if not directory:
+        return ""
+    f = os.path.join(directory, ".claude.json")
+    try:
+        with open(f, encoding="utf-8-sig", errors="replace") as handle:
+            m = _EMAIL.search(handle.read())
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def account_labels(accounts: list[Account]) -> CaseInsensitiveDict[str]:
+    """name -> how a person knows the account: the email of its login, else its name."""
+    labels: CaseInsensitiveDict[str] = CaseInsensitiveDict()
+    for a in accounts:
+        labels[a.name] = account_email(a.dir) or a.name
+    return labels
 
 
 @dataclass

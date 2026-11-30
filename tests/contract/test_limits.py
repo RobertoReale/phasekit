@@ -163,6 +163,24 @@ def test_live_reads_every_account_and_shares_what_it_read(empty_repo, phasekit):
     assert len((phasekit.fake_file("probes.txt") or "").splitlines()) == 3
 
 
+def test_an_account_is_shown_by_its_email_and_chosen_by_it(empty_repo, phasekit, state):
+    # The email of the login each directory holds, as Claude Code keeps it in .claude.json.
+    if phasekit.impl != "python":
+        pytest.skip("emails are shown by the Python version only")
+    home = add_accounts(phasekit, ".claude", ".claude-b")
+    write(home / ".claude-b" / ".claude.json",
+          '{"oauthAccount": {"accountUuid": "u-b", "emailAddress": "ada@example.com"}}')
+    r = phasekit("account")
+    assert r.code == 0, r.output
+    rows = listed(phasekit)
+    assert rows["b"].startswith("b ada@example.com "), rows
+    usage = [" ".join(line.split()) for line in r.lines if line.startswith(("  usage ", "      "))]
+    assert "ada@example.com no reading yet" in usage, r.output
+    assert any(u.startswith("usage * main no reading yet") for u in usage), r.output
+    assert phasekit("account", "ADA@example.com").code == 0
+    assert state.account() == "b"
+
+
 # --- a usage limit waited out -------------------------------------------------------------
 
 
