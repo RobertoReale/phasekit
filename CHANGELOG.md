@@ -25,6 +25,18 @@ set when the release is tagged.
   [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
 - The README installs the Python version first; the PowerShell install moved to
   `docs/legacy-pwsh.md`.
+- The dashboard names what each number counts (Python version). **pace** splits a typical
+  target into the agent's time and the gates, review and merge after it, from the same
+  targets the forecast uses; **left** gives the time at the typical pace (overhead and
+  allowance waits included, so it adds up to the forecast's date) and the pace so far, with
+  sleep, stops and waits named; the forecast's range shows times when it falls in one day.
+- With nothing running, the forecast says "would end ... if started now - nothing is
+  running" instead of a date that assumes a run (dashboard and `phasekit forecast`).
+- A branch committed and left unmerged by a stop shows as "committed, not merged" instead
+  of "merging", and no longer makes the dashboard report an unmarked runner.
+- After a run given `-Targets`, FINISHED says how many targets of the sequence it left out.
+- The dashboard's **model** line no longer lists a target whose tier names a model without
+  an effort as an exception: it runs on the configured effort, and is shown with it.
 
 ### Added
 
@@ -60,23 +72,15 @@ set when the release is tagged.
 - A gate that failed while the machine was asleep is run again, up to three times, without
   spending its `retries` or a fix round, and says so on a `SLEPT` line (Python version).
 - `phasekit draft` asks about `keepAwake`, and proposes `"retries": 1` for a browser suite.
-
-### Changed
-
-- The dashboard names what each number counts (Python version). **pace** splits a typical
-  target into the agent's time and the gates, review and merge after it, from the same
-  targets the forecast uses; **left** gives the time at the typical pace (overhead and
-  allowance waits included, so it adds up to the forecast's date) and the pace so far, with
-  sleep, stops and waits named; the forecast's range shows times when it falls in one day.
-- With nothing running, the forecast says "would end ... if started now - nothing is
-  running" instead of a date that assumes a run (dashboard and `phasekit forecast`).
-- A branch committed and left unmerged by a stop shows as "committed, not merged" instead
-  of "merging", and no longer makes the dashboard report an unmarked runner.
-- After a run given `-Targets`, FINISHED says how many targets of the sequence it left out.
-- The dashboard's **model** line no longer lists a target whose tier names a model without
-  an effort as an exception: it runs on the configured effort, and is shown with it.
+- The README describes running several projects at once: what they share (the allowance, the
+  chosen account, the machine) and what they do not.
 
 ### Fixed
+
+- `"resumeAtLogon"` registers one logon task per project (`phasekit-resume-<folder>-<id>`):
+  every project used to register the same `phasekit-resume`, so a second project's run
+  replaced the first's and only one came back after a reboot. The old task is removed when it
+  belonged to the same sequence, and `phasekit resume` finds either (Python version).
 
 - Both allowance windows are read from every `rate_limit_event`.
 - A long review prompt goes through a file, and one reviewer's failure no longer erases

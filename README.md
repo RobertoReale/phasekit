@@ -316,7 +316,9 @@ reboot is the one interruption the runner cannot handle on its own. Say so once,
 
 With it, `phasekit auto` registers the logon task itself each time it starts, for that
 sequence, and prints one line saying so; a registration that fails is a warning, and the
-sequence runs all the same. `phasekit draft` asks about it. The same task by hand, for a
+sequence runs all the same. Each project gets its own task, `phasekit-resume-<folder>-<id>`,
+so two projects with `resumeAtLogon` both come back after a reboot; a `phasekit-resume`
+task an older version registered for the same sequence is removed when its replacement is in. `phasekit draft` asks about it. The same task by hand, for a
 sequence already running:
 
 ```sh
@@ -540,6 +542,29 @@ report a dead sequence as healthy. That is the exact lie the mark exists to prev
 The mark is also how two runners see each other: starting `phasekit auto` while another
 one is alive on the same repository is refused, since both would merge, both would push,
 and the second would verify branches the first is still writing.
+
+### Several projects at once
+
+One sequence per repository, any number of repositories. Everything a run keeps (the log
+directory, the runner mark, the journal, the branches, the pinned conversations) lives in
+its own project, so two projects in two folders run side by side, each with its own
+`phasekit auto -Detach` and its own `phasekit dashboard -Watch`. What they share is the
+machine and the accounts:
+
+- **The allowance.** Both draw on the same Claude accounts, so a five-hour window empties
+  twice as fast and `limitFallback` takes over sooner. Each forecast reads only its own
+  project's logs: the shares Claude reports include the other project's use, but how fast
+  the other project will go on spending is invisible to it, so read both dates as rough.
+- **The account.** The one chosen with `phasekit account` is chosen for the whole machine.
+  When `switchAccounts` moves one sequence to a free account, the other's next agent runs
+  there too, which is usually what you want: the windows are per account, not per project.
+- **The machine.** Two browser suites at once compete for memory and CPU, and a test that
+  measures real time fails more often. Give such a gate `"retries": 1`, or start the second
+  sequence when the first is past its heavy gates.
+- **Reboots.** With `resumeAtLogon`, each project registers its own logon task.
+
+Writing the next project's plan with `phasekit draft` while a sequence runs costs one
+interactive session and nothing else.
 
 ## How far along, and how much longer
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import getpass
+import hashlib
 import os
 import plistlib
 import re
@@ -497,14 +498,38 @@ def invoke_pause(cfg: Config) -> int:
 RESUME_TASK = "phasekit-resume"
 
 
-def _scheduled_resume_task(cfg: Config) -> bool:
+def resume_task_name(cfg: Config) -> str:
     """
-    `Get-ScheduledTask -TaskName 'phasekit-resume'` whose first action's arguments name this
-    sequence's config, on Windows only.
+    The logon task "resumeAtLogon" registers for this sequence: one per project, named after
+    its folder and its config, so a second project's registration does not replace the first's.
+    """
+    folder = os.path.basename(cfg.code_dir.rstrip("\\/"))
+    project = re.sub(r"[^A-Za-z0-9]+", "-", folder).strip("-").lower()[:40] or "project"
+    config = os.path.normcase(os.path.abspath(cfg.config_path))
+    return f"{RESUME_TASK}-{project}-{hashlib.sha1(config.encode('utf-8')).hexdigest()[:6]}"
+
+
+def _resume_task_for(cfg: Config, platform: str, task: str) -> bool:
+    """Whether the logon task `task` is registered and resumes this sequence."""
+    if platform == "windows":
+        return _scheduled_resume_task(cfg, task)
+    folder = _launch_agents_dir() if platform == "macos" else _systemd_user_dir()
+    file = os.path.join(folder, f"{task}.plist" if platform == "macos" else f"{task}.service")
+    try:
+        with open(file, encoding="utf-8", errors="replace") as f:
+            return cfg.config_path in f.read()
+    except OSError:
+        return False
+
+
+def _scheduled_resume_task(cfg: Config, task: str = RESUME_TASK) -> bool:
+    """
+    `Get-ScheduledTask -TaskName <task>` whose first action's arguments name this sequence's
+    config, on Windows only.
     """
     if sys.platform != "win32":
         return False
-    xml = _schtasks_xml(RESUME_TASK)
+    xml = _schtasks_xml(task)
     if xml is None:
         return False
     m = re.search(r"<Exec>.*?<Arguments>(.*?)</Arguments>", xml, re.DOTALL)
@@ -533,9 +558,10 @@ def invoke_resume(cfg: Config) -> int:
 
     # Through the logon task when there is one for this sequence: it parents the runner to the
     # scheduler, so the run survives the terminal - and the session - that typed this.
-    if _scheduled_resume_task(cfg):
-        _run_quiet(["schtasks", "/Run", "/TN", RESUME_TASK])
-        how = "the phasekit-resume task"
+    task = next((t for t in (resume_task_name(cfg), RESUME_TASK) if _scheduled_resume_task(cfg, t)), None)
+    if task is not None:
+        _run_quiet(["schtasks", "/Run", "/TN", task])
+        how = f"the {task} task"
     elif pause is not None and split_command_line_args(pause.command):
         arguments, other = resume_arguments(pause.command)
         if other:
@@ -1117,9 +1143,11 @@ def register_resume_at_logon(cfg: Config, push: bool, dry_run: bool) -> None:
     sequence, every time it starts (registering again replaces it), so the person never has to
     remember to. A registration that fails is a warning: the sequence runs all the same.
     """
-    reg = resume_registration(cfg, _platform_name(), RESUME_TASK, push, 2)
+    platform = _platform_name()
+    task = resume_task_name(cfg)
+    reg = resume_registration(cfg, platform, task, push, 2)
     if dry_run:
-        _print_registration(reg, f"resumeAtLogon: registering {RESUME_TASK}")
+        _print_registration(reg, f"resumeAtLogon: registering {task}")
         return
     try:
         _apply_registration(reg)
@@ -1127,7 +1155,12 @@ def register_resume_at_logon(cfg: Config, push: bool, dry_run: bool) -> None:
         write_host(f"  resumeAtLogon: the logon task could not be registered ({exc}).")
         write_host("  The sequence runs, but a reboot will stop it until you start it again.")
         return
-    write_host(f"  resumeAtLogon: {RESUME_TASK} registered, so a reboot carries this sequence on.")
+    write_host(f"  resumeAtLogon: {task} registered, so a reboot carries this sequence on.")
+    # Before each project had its own, every project registered the one phasekit-resume task:
+    # when it is this sequence's, it would start the sequence a second time at logon.
+    if _resume_task_for(cfg, platform, RESUME_TASK):
+        with contextlib.suppress(RuntimeError, OSError):
+            _resume_uninstall(platform, RESUME_TASK, False)
 
 
 # SetThreadExecutionState: ES_CONTINUOUS | ES_SYSTEM_REQUIRED.

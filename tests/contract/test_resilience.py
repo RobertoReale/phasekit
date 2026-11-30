@@ -581,6 +581,20 @@ def test_resume_at_logon_has_auto_register_the_logon_task(empty_repo, phasekit, 
     assert not (state.log_dir / "auto-targets.txt").exists()
 
 
+def test_each_project_registers_its_own_logon_task(empty_repo, phasekit):
+    python_only(phasekit)
+    add_plan(empty_repo, {"resumeAtLogon": True}, good=True)
+    r = auto(phasekit, "-DryRun")
+    # Named after the project's folder and its config, so two projects keep a task each.
+    folder = re.sub(r"[^a-z0-9]+", "-", empty_repo.name.lower()).strip("-")
+    m = re.search(r"resumeAtLogon: registering (phasekit-resume-\S+)", r.output)
+    assert m, r.output
+    assert re.fullmatch(rf"phasekit-resume-{re.escape(folder)}-[0-9a-f]{{6}}", m.group(1).rstrip(" (:")), m.group(1)
+    # The same project, the same name: registering again replaces its own task, nobody else's.
+    again = re.search(r"resumeAtLogon: registering (phasekit-resume-\S+)", auto(phasekit, "-DryRun").output)
+    assert again and again.group(1) == m.group(1)
+
+
 def test_without_resume_at_logon_auto_registers_nothing(empty_repo, phasekit):
     python_only(phasekit)
     add_plan(empty_repo, good=True)
