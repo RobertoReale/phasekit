@@ -7,6 +7,7 @@ of the account functions of lib/PhaseKit.ps1 (PLAN.md 3.4 for the readers, 3.10 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from phasekit.lessons import ieq, lower_invariant, to_json
 from phasekit.plan import CaseInsensitiveDict, read_lines
 from phasekit.prompt import _prop
 from phasekit.streams import _set_content, local, parse_instant
+from phasekit.usage import AccountReading, Readings
 
 
 @dataclass
@@ -342,3 +344,166 @@ def select_free_account(exclude: str, home_dir: str | None = None) -> Account | 
             continue
         return a
     return None
+
+
+# What each account's allowance was last read at, shared by every project on the machine.
+# The allowance belongs to the account, not to a project: a reading one project's run made, or
+# `phasekit account -Live` made, is as true on another project's dashboard. Python version only.
+
+def account_readings_file() -> str:
+    """`account-readings.json` beside the state file."""
+    return os.path.join(os.path.dirname(account_state_file()), "account-readings.json")
+
+
+def _merge_one(into: Readings, name: str, window: str, r: AccountReading) -> bool:
+    """
+    One reading into `into`, as account_readings keeps them: a later window replaces an earlier
+    one; within one window the share only grows, and the time is the latest it was read at.
+    True when `into` changed.
+    """
+    if name not in into:
+        into[name] = CaseInsensitiveDict()
+    mine = into[name]
+    prev = mine.get(window)
+    if prev is None or r.resets_at > prev.resets_at:
+        mine[window] = AccountReading(r.pct, r.resets_at, r.t)
+        return True
+    if r.resets_at < prev.resets_at:
+        return False
+    merged = AccountReading(max(prev.pct, r.pct), prev.resets_at, max(prev.t, r.t))
+    if merged == prev:
+        return False
+    mine[window] = merged
+    return True
+
+
+def merge_readings(into: Readings, other: Readings) -> bool:
+    """Every reading of `other` into `into` (_merge_one). True when `into` changed."""
+    changed = False
+    for name in other:
+        for window in other[name]:
+            changed = _merge_one(into, name, window, other[name][window]) or changed
+    return changed
+
+
+def read_shared_readings(now_unix: float, accounts: list[Account] | None = None) -> Readings:
+    """
+    The shared readings whose window has not reset yet. Those of an account whose directory
+    now holds another login are about a subscription that is no longer there, and are left out.
+    """
+    out: Readings = CaseInsensitiveDict()
+    f = account_readings_file()
+    if not os.path.exists(f):
+        return out
+    try:
+        with open(f, encoding="utf-8-sig", errors="replace") as handle:
+            raw = json.loads(handle.read())
+    except (OSError, ValueError):
+        return out
+    if not isinstance(raw, dict):
+        return out
+    accounts = claude_accounts() if accounts is None else accounts
+    for name, value in raw.items():
+        if not isinstance(value, dict) or not isinstance(value.get("windows"), dict):
+            continue
+        login = ps_str(value.get("login"))
+        if login:
+            a = next((a for a in accounts if ieq(a.name, name)), None)
+            now_login = account_login(a.dir if a else None)
+            if now_login and not ieq(now_login, login):
+                continue
+        for window, w in value["windows"].items():
+            try:
+                r = AccountReading(float(w["used"]), float(w["resetsAt"]), float(w["readAt"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if r.resets_at > now_unix:
+                _merge_one(out, name, window, r)
+    return out
+
+
+def write_shared_readings(readings: Readings, accounts: list[Account] | None = None) -> None:
+    """The whole store, replaced in one move so a reader never meets half a file."""
+    accounts = claude_accounts() if accounts is None else accounts
+    out: dict[str, Any] = {}
+    for name in sorted(readings, key=_culture_key):
+        a = next((a for a in accounts if ieq(a.name, name)), None)
+        windows = {w: {"used": r.pct, "resetsAt": r.resets_at, "readAt": r.t}
+                   for w, r in sorted(readings[name].items())}
+        out[name] = {"login": account_login(a.dir if a else None), "windows": windows}
+    f = account_readings_file()
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    part = f"{f}.{os.getpid()}.part"
+    with open(part, "w", encoding="utf-8", newline="") as handle:
+        handle.write(json.dumps(out, indent=2) + "\n")
+    os.replace(part, f)
+
+
+def share_readings(readings: Readings, now_unix: float) -> Readings:
+    """
+    `readings` (one project's logs) with every shared reading added, the store brought up to
+    date with them in turn. A store that cannot be written costs nothing but the sharing.
+    """
+    shared = read_shared_readings(now_unix)
+    merged: Readings = CaseInsensitiveDict()
+    merge_readings(merged, shared)
+    if merge_readings(merged, readings):
+        with contextlib.suppress(OSError):
+            write_shared_readings(merged)
+    return merged
+
+
+# `phasekit account -Live`: one tiny Haiku call under each account, for the reading Claude
+# sends before it answers (a rate_limit_event). A few thousand tokens, a tenth of a cent.
+PROBE_PROMPT = "Reply with the single word ok."
+PROBE_ARGS = ["--model", "haiku", "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+              "--no-session-persistence", "--strict-mcp-config"]
+
+
+@dataclass
+class ProbeResult:
+    account: str
+    readings: CaseInsensitiveDict[AccountReading]
+    problem: str = ""
+
+
+def probe_account(a: Account, timeout: float = 120) -> ProbeResult:
+    """One call under `a`, out of any project (no CLAUDE.md, no session kept): its readings."""
+    import tempfile
+    import time
+
+    from phasekit.usage import rate_limit_readings
+
+    holder: Readings = CaseInsensitiveDict()
+    holder[a.name] = CaseInsensitiveDict()
+    found = holder[a.name]
+    exe = shutil.which("claude")
+    if not exe:
+        return ProbeResult(a.name, found, "no claude CLI on PATH")
+    env = dict(os.environ)
+    env["CLAUDE_CONFIG_DIR"] = a.dir
+    try:
+        done = subprocess.run([exe, "-p", PROBE_PROMPT, *PROBE_ARGS], capture_output=True, stdin=subprocess.DEVNULL,
+                              env=env, cwd=tempfile.gettempdir(), timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return ProbeResult(a.name, found, f"no answer in {int(timeout)}s")
+    except OSError as exc:
+        return ProbeResult(a.name, found, str(exc))
+    text = (done.stdout or b"").decode("utf-8", errors="replace") + "\n" + \
+        (done.stderr or b"").decode("utf-8", errors="replace")
+    now = time.time()
+    for line in text.splitlines():
+        if not line.startswith('{"type":"rate_limit_event"'):
+            continue
+        for r in rate_limit_readings(line):
+            pct = 1.0 if r.status.lower() == "rejected" else r.util
+            if pct is not None and r.resets_at > now:
+                _merge_one(holder, a.name, r.window, AccountReading(pct, r.resets_at, now))
+    if found:
+        return ProbeResult(a.name, found)
+    if re.search(r"hit your (usage )?limit", text, re.IGNORECASE):
+        return ProbeResult(a.name, found, "allowance spent (Claude gave no share)")
+    if re.search(r"authenticat|not logged in|/login", text, re.IGNORECASE):
+        return ProbeResult(a.name, found, "not logged in")
+    last = next((ln for ln in reversed(text.splitlines()) if ln.strip()), "")
+    return ProbeResult(a.name, found, f"no reading in Claude's answer (exit {done.returncode}) {last[:120]}".rstrip())

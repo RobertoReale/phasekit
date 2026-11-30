@@ -74,8 +74,18 @@ set when the release is tagged.
 - `phasekit draft` asks about `keepAwake`, and proposes `"retries": 1` for a browser suite.
 - The README describes running several projects at once: what they share (the allowance, the
   chosen account, the machine) and what they do not.
+- What each Claude account has used, as bars: the dashboard's `accounts` lines and
+  `phasekit account` show each window's share with its reset and when it was read, mark a
+  reading over three hours old, and name an account with none. Readings are shared between
+  projects in `~/.phasekit/account-readings.json`, since the allowance belongs to the account.
+  `phasekit account -Live` reads every account now, with one tiny Haiku call each (Python
+  version).
 
 ### Fixed
+
+- A paused sequence no longer shows on the dashboard as an unmarked runner with its target
+  "committed, merging": the runner line says PAUSED, where and since when, and that
+  `phasekit resume` carries on (Python version).
 
 - A crash with no diagnosis was taken for a network error whenever the last lines of its log
   held 502, 503 or 504 anywhere, as the session id `fed2c591-4503-...` does, and was retried

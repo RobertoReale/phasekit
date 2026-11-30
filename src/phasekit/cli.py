@@ -781,6 +781,8 @@ def run_account(args: argparse.Namespace) -> int:
     write_host("")
     if not accounts:
         write_host(f"  No Claude account found in {accounts_module.accounts_home()} (.claude, .claude-<name>).")
+    if args.live and accounts:
+        _probe_accounts(accounts)
     now = datetime.now()
     for a in accounts:
         is_active = accounts_module._trim_dir(a.dir) == accounts_module._trim_dir(active.dir)
@@ -795,10 +797,41 @@ def run_account(args: argparse.Namespace) -> int:
         if a.name in limits and limits[a.name] > now:
             spent = f"   (allowance spent, back ~{limits[a.name]:%a %H:%M})"
         write_host(f"  {mark} {a.name.ljust(8)} {a.dir}{how}{spent}")
+    if accounts:
+        # What each one has used, from every project's logs and the last -Live. A spent one
+        # is named on its line above already.
+        at = streams_module.now()
+        try:
+            readings = accounts_module.read_shared_readings(usage_module.to_unix(at), accounts)
+        except Exception:
+            readings = plan_module.CaseInsensitiveDict()
+        lines = forecast_module.format_account_lines(readings, accounts=accounts, active=active.name,
+                                                     limits=plan_module.CaseInsensitiveDict(), now=at)
+        write_host("")
+        for line in lines:
+            write_host(line.text.replace("  accounts ", "  usage    ", 1))
     write_host("")
     write_host("  Switch:  phasekit account <name>    or    phasekit account next")
     write_host("")
     return 0
+
+
+def _probe_accounts(accounts: list[accounts_module.Account]) -> None:
+    """`account -Live`: one tiny Haiku call per account, its readings shared with every project."""
+    write_host = gates_module.write_host
+    found: usage_module.Readings = plan_module.CaseInsensitiveDict()
+    for a in accounts:
+        write_host(f"  reading {a.name} ...")
+        r = accounts_module.probe_account(a)
+        if r.problem:
+            write_host(f"    {r.problem}")
+        if r.readings:
+            found[a.name] = r.readings
+    if found:
+        merged = accounts_module.read_shared_readings(usage_module.to_unix(streams_module.now()), accounts)
+        if accounts_module.merge_readings(merged, found):
+            accounts_module.write_shared_readings(merged, accounts)
+    write_host("")
 
 
 def run_agent(args: argparse.Namespace) -> int:
@@ -1173,6 +1206,10 @@ def _dashboard_runner(frame: forecast_module.Frame, out: list[str]) -> None:
         if rn.started is None:
             raise _NullMethodCall("You cannot call a method on a null-valued expression.")
         out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, 'dd/MM HH:mm')}")
+    elif frame.paused is not None:
+        where = f" at {frame.paused.target}" if frame.paused.target else ""
+        when = f" since {forecast_module.invariant(frame.paused.since, 'dd/MM HH:mm')}" if frame.paused.since else ""
+        out.append(f"  runner    PAUSED{where}{when} — phasekit resume carries on")
     elif frame.live:
         out.append("  runner    unmarked — something is running that did not leave a mark")
     elif frame.remaining > 0 and not frame.finished:

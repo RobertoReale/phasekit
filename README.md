@@ -217,7 +217,7 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit logs [-Follow] [-Full]` | Follow the run, rolling over to each new phase's log (and the reviewer's). One line per action by default; `-Full` shows whole commands with their purpose, the edits (lines removed and added), the head of every tool's output, errors in red, and when the model is thinking. What it thinks is not shown: headless runs record only that it did |
 | `phasekit pause` | Stop the sequence now, process tree and all, and keep it stopped across reboots and the logon task ([details](docs/troubleshooting.md#pausing-a-sequence)) |
 | `phasekit resume` | End a pause: the target it stopped on carries on in the same conversation |
-| `phasekit account [<name>\|next]` | List the Claude accounts on this machine, or switch the one runs use — a run waiting out a limit resumes at once ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)) |
+| `phasekit account [<name>\|next] [-Live]` | List the Claude accounts on this machine and what each has used, or switch the one runs use — a run waiting out a limit resumes at once; `-Live` reads every account now ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)) |
 | `phasekit lessons` | What the agents learned so far, best first ([details](#lessons-what-one-agent-learns-the-next-one-knows)) |
 | `phasekit lessons add -Text "…"` | Record one by hand: `when <condition> \| <lesson> \| evidence: <what shows it>` |
 | `phasekit lessons drop <id>` | Retire one by hand; `-Text` says why |

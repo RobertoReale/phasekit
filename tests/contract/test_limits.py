@@ -136,6 +136,33 @@ def test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record(empt
     assert "b" in state.account_limits()
 
 
+def test_live_reads_every_account_and_shares_what_it_read(empty_repo, phasekit):
+    # One tiny Haiku call per account: main has used a quarter of its five hours, b is spent,
+    # c sends no reading. The readings are listed with bars and kept for every project.
+    if phasekit.impl != "python":
+        pytest.skip("account -Live is in the Python version only")
+    add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    r = phasekit("account", "-Live", env={"PK_PROBE": ".claude=0.25/0.5,.claude-b=1/1"})
+    assert r.code == 0, r.output
+    probes = (phasekit.fake_file("probes.txt") or "").splitlines()
+    assert probes == [".claude haiku", ".claude-b haiku", ".claude-c haiku"], probes
+    assert calls(phasekit) == [], "a probe is no run"
+    usage = [" ".join(line.split()) for line in r.lines if line.startswith(("  usage ", "      "))]
+    assert usage[0].startswith("usage * main 5h ███░░░░░░░ 25% resets "), r.output
+    assert usage[1].startswith("week █████░░░░░ 50% resets ") and " read " in usage[1], r.output
+    assert usage[2].startswith("b 5h ██████████ 100% resets "), r.output
+    assert usage[4] == "c no reading yet", r.output
+    assert any("no reading in Claude's answer" in line for line in r.lines), r.output
+    shared = json.loads((phasekit.home / "account-readings.json").read_text(encoding="utf-8"))
+    assert sorted(shared) == ["b", "main"], shared
+    assert shared["b"]["windows"]["seven_day"]["used"] == 1.0, shared
+    # Listed again without -Live: the same readings, and no call.
+    again = phasekit("account")
+    assert again.code == 0, again.output
+    assert any(" ".join(line.split()).startswith("usage * main 5h ███░░░░░░░ 25%") for line in again.lines), again.output
+    assert len((phasekit.fake_file("probes.txt") or "").splitlines()) == 3
+
+
 # --- a usage limit waited out -------------------------------------------------------------
 
 

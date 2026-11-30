@@ -873,6 +873,16 @@ def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
     return out
 
 
+def shared_account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
+    """
+    account_readings, with what other projects and `phasekit account -Live` read added, and
+    this project's readings shared with them in turn (accounts.share_readings).
+    """
+    from phasekit.accounts import share_readings  # accounts imports this module
+
+    return share_readings(account_readings(log_dir, now, days), to_unix(now))
+
+
 # ---------------------------------------------------------------------------
 # Pace
 # ---------------------------------------------------------------------------

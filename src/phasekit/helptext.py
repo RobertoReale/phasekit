@@ -25,7 +25,8 @@ phasekit — plan-driven, unattended agent runs
   phasekit gates [-All]            run the project's gates locally, no agent
   phasekit auto [-Push]            walk autoSequence unattended: run, verify, merge, next
   phasekit logs [-Follow] [-Full]  follow the run; -Full adds whole commands, edits and outputs
-  phasekit account [<name>|next]   list the Claude accounts here, or switch the one runs use
+  phasekit account [<name>|next]   list the Claude accounts here and what each has used, or switch
+                                   the one runs use; -Live reads every account now (Python version)
   phasekit review <target>         an independent, read-only review of a target's branch
   phasekit lessons                 what the agents learned so far, best first
   phasekit lessons add -Text .     add one by hand: "when <cond> | <lesson> | evidence: <...>"
@@ -39,6 +40,7 @@ Options
   -Watch           dashboard: redraw every 20s instead of printing once
   -Json            forecast: print the estimate as JSON, for another tool to read
   -Live            doctor: also one tiny read-only agy run (spends a little quota)
+                   account: one tiny Haiku call per account, for its usage now
   -All             gates: every gate, even one whose "paths" the branch did not touch
   -NoFollow        with -Detach, return to the prompt instead of following
   -DryRun          print the prompt and the claude command, run nothing

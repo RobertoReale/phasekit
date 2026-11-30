@@ -205,6 +205,34 @@ def main():
     calls = os.path.join(fake, "calls.txt")
     prompt = read_prompt(a, fake)
 
+    # `phasekit account -Live` (--no-session-persistence): one tiny call for the reading Claude
+    # sends first. PK_PROBE=.claude=0.25/0.5,.claude-b=1/1: an account's five-hour and weekly
+    # share; 1 is spent (rejected, and the limit message). An account not named sends none.
+    if has_arg(a, "--no-session-persistence"):
+        config = env("CLAUDE_CONFIG_DIR")
+        acct = os.path.basename(config.rstrip("\\/")) if config else ".claude"
+        add_content(os.path.join(fake, "probes.txt"), "%s %s" % (acct, get_arg(a, "--model")))
+        sid = str(uuid.uuid4())
+        print('{"type":"system","subtype":"init","session_id":"' + sid + '","cwd":"."}')
+        shares = dict(x.split("=", 1) for x in list_env("PK_PROBE") if "=" in x)
+        if acct.lower() not in {k.lower() for k in shares}:
+            print('{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"' + sid + '"}')
+            return 0
+        five, week = (float(x) for x in next(v for k, v in shares.items() if k.lower() == acct.lower()).split("/"))
+        now = int(time.time())
+        windows = {"five_hour": (five, now + 3 * 3600), "seven_day": (week, now + 3 * 86400)}
+        unified = {k: {"utilization": u, "resetsAt": at, "status": "rejected" if u >= 1 else "allowed"}
+                   for k, (u, at) in windows.items()}
+        spent = any(u >= 1 for u, _ in windows.values())
+        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected" if spent else "allowed", "resetsAt": windows["five_hour"][1],
+            "rateLimitType": "five_hour", "unifiedWindows": unified}, "session_id": sid}, separators=(",", ":")))
+        if spent:
+            print("You've hit your usage limit · resets 9pm (Europe/Rome)")
+            return 1
+        print('{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"' + sid + '"}')
+        return 0
+
     if has_arg(a, "--allowedTools"):
         kind = "arbiter" if re.search(r"You are the ARBITER", prompt, re.IGNORECASE) else "review"
     elif has_arg(a, "--resume"):

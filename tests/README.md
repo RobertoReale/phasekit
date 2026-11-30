@@ -148,6 +148,7 @@ runs `doctor -Live`.
 | `PK_FINAL` | claude (Python fake only) | `<text>`: a `run` call ends with this final message (newlines kept) instead of `Done.` and an empty `LESSONS` block; the contract's lessons tests put the block they need in it |
 | `PK_STREAM_FAULT` | claude (Python fake only) | `1,1`: the n-th `run` or `resume` call (1 = first) prints 20 lines, then `{"type":"system","subtype":"stream_fault"}`, the line a runner with `PHASEKIT_TEST_STREAM_FAULT` set to it fails to read; then it stays silent for `PK_LOOP_SECONDS` (default 90) and ends, exit 1, with nothing done, so only an agent nobody stopped writes `outlasted.txt` |
 | `PK_LOG_HOLD` | claude (Python fake only) | `1`: the n-th `run` or `resume` call holds the runner's newest `phase-*.log`, open for reading and sharing only writing, while it prints 200 lines and until the runner has logged them all (Windows), then does its work: the holder that made `Add-Content` throw "Stream was not readable" |
+| `PK_PROBE` | claude (Python fake only) | `.claude=0.25/0.5,.claude-b=1/1`: what a `phasekit account -Live` call (`--no-session-persistence`) under that account reads, five-hour and weekly share; `1` is spent (rejected, and the limit message). An account not named gets no reading |
 | `PK_AGY_LIMIT` | agy | `1`: every call fails with a quota error |
 | `PK_AGY_RESET` | agy | with `PK_AGY_LIMIT`: the quota error says `Resets in <value>` (`4h34m50s`, say) |
 | `PK_AGY_AUTH` | agy | `1`: every call answers as agy 1.5.12 did with its login gone (`Authentication required`, an OAuth URL, a wait for a code, `authentication failed or timed out`), exit 1; and `agy --log-file <f> models` logs no login |
@@ -173,6 +174,7 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `pids.txt` | claude (Python fake only) | `agent <pid>` and `orphan <pid>`, with `PK_ORPHAN=1`; `fault <pid>`, for a call that printed the `PK_STREAM_FAULT` line |
 | `held.txt` | claude (Python fake only) | `<kind> <n> held`, or `none` when no log was there to hold, with `PK_LOG_HOLD` |
 | `hosts.txt` | claude (Python fake only) | with `PK_STALL=killhost`: `runner <pid>` and `killed <pid>`, or `refused ...` when the repository or the runner fails the checks |
+| `probes.txt` | claude (Python fake only) | `<account> <model>`: a `phasekit account -Live` call |
 | `stdin.txt` | agy (Python fake only) | with `PK_AGY_AUTH=1`: what the wait for a code found on standard input: `eof` (closed), `line` (one was typed) or `open` (nothing, until the wait ran out) |
 
 `PK_STALL`, `PK_ORPHAN` and `PK_STREAM_FAULT` exist in the Python fake only: the pwsh fake is a

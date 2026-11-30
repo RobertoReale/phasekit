@@ -8,7 +8,7 @@
   pace      typical target 14m   quickest quarter 12m   (3 measured)
 
   left      nothing - every target in the sequence has landed
-  accounts   main   5h 31% (resets 12:00)   read 10:06
+  accounts   main   5h   ███░░░░░░░  31%  resets 12:00   read 10:06
   since     10/06 09:15   (1h 15m elapsed)
 
   A ███ 3/3

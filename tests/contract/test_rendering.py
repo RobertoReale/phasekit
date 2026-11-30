@@ -35,6 +35,7 @@ UTF-8.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -306,5 +307,85 @@ def test_dashboard_shows_both_windows_from_the_latest_reading(sandbox, phasekit)
     put_log(logs / "phase-A.2-20260610-100500.log", a2, datetime(2026, 6, 10, 10, 26, 0))
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
-    accounts = [line for line in out.splitlines() if line.lstrip().startswith("accounts")]
-    assert accounts == ["  accounts   main   5h 62% (resets 12:00)   week 14% (resets Sat 12:00)   read 10:20"], out
+    if phasekit.impl == "pwsh":
+        accounts = [line for line in out.splitlines() if line.lstrip().startswith("accounts")]
+        assert accounts == ["  accounts   main   5h 62% (resets 12:00)   week 14% (resets Sat 12:00)   read 10:20"], out
+        return
+    # The Python dashboard draws each window as a bar, on a line of its own.
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
+    assert lines[at:at + 2] == ["  accounts   main   5h   ██████░░░░  62%  resets 12:00",
+                                "                    week █░░░░░░░░░  14%  resets Sat 12:00   read 10:20"], out
+
+
+def python_only(phasekit) -> None:
+    if phasekit.impl != "python":
+        pytest.skip("the legacy pwsh dashboard keeps its screens")
+
+
+@pytest.mark.area("forecast", "runs")
+def test_a_paused_sequence_is_paused_not_running(sandbox, phasekit):
+    # `phasekit pause` stopped the runner with A.2 committed on its branch, its log written
+    # three minutes ago: nothing is merging or running, and nothing unmarked is either.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    git(repo, "checkout", "-q", "-b", "plan/phase-A.2")
+    write(repo / "totals.txt", "with tax\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "totals")
+    git(repo, "checkout", "-q", "main")
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 27, 0))
+    write(logs / "auto-paused.json", '{"since":"%s","target":"A.2","command":"auto"}\n'
+          % local_iso(datetime(2026, 6, 10, 10, 26, 0)))
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    assert "  runner    PAUSED at A.2 since 10/06 10:26 - phasekit resume carries on" in lines, out
+    now = [line for line in lines if line.startswith("  now ")]
+    assert len(now) == 1 and now[0].startswith("  now       A.2") and now[0].endswith("committed, not merged"), out
+    assert "something is running" not in out, out
+    assert "running 3m" not in out, out
+
+
+def shared_readings(phasekit, readings: dict[str, dict[str, tuple[float, datetime, datetime]]]) -> Path:
+    """account-readings.json in PHASEKIT_HOME: account -> window -> (share, resets, read at)."""
+    body = {name: {"login": "", "windows": {w: {"used": used, "resetsAt": resets.timestamp(), "readAt": at.timestamp()}
+                                            for w, (used, resets, at) in windows.items()}}
+            for name, windows in readings.items()}
+    path = phasekit.home / "account-readings.json"
+    write(path, json.dumps(body))
+    return path
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, phasekit):
+    # main was read by this project's run; b by another project's (the shared store), long
+    # enough ago to be old; c, an account with a login, never.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    for d in (".claude", ".claude-b", ".claude-c"):
+        write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
+    put_log(logs / "phase-A.2-20260610-100500.log", "\n".join([
+        "[phasekit] account main",
+        '{"type":"assistant","timestamp":"%s","message":{"content":[]}}' % utc_stamp(datetime(2026, 6, 10, 10, 20, 15)),
+        unified_event(1.0, 0.4),
+    ]) + "\n", datetime(2026, 6, 10, 10, 26, 0))
+    store = shared_readings(phasekit, {"b": {"seven_day": (0.89, datetime(2026, 6, 11, 5, 0), datetime(2026, 6, 10, 6, 0)),
+                                             # A window that has reset since is not shown.
+                                             "five_hour": (0.7, datetime(2026, 6, 10, 9, 0), datetime(2026, 6, 10, 6, 0))}})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
+    assert lines[at:at + 6] == [
+        "  accounts * main   5h   ██████████ 100%  resets 12:00",
+        "                    week ████░░░░░░  40%  resets Sat 12:00   read 10:20",
+        "             b      week █████████░  89%  resets Thu 05:00   read 06:00, old",
+        "             c      no reading yet",
+        "            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
+        "  since     10/06 09:15   (1h 15m elapsed)",
+    ], out
+    # This project's reading of main is shared with the others in turn.
+    shared = json.loads(store.read_text(encoding="utf-8"))
+    assert shared["main"]["windows"]["five_hour"]["used"] == 1.0, shared
+    assert shared["b"]["windows"]["seven_day"]["used"] == 0.89, shared

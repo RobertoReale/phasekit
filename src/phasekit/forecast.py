@@ -24,6 +24,7 @@ from phasekit.lessons import ieq
 from phasekit.models import SequenceEntry, agent_backend, auto_sequence, resolve_target_model
 from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
 from phasekit.prompt import _prop
+from phasekit.resilience import pause_state
 from phasekit.streams import now as phasekit_now
 from phasekit.usage import (
     AccountReading,
@@ -31,7 +32,6 @@ from phasekit.usage import (
     RunPace,
     SpendIndex,
     TargetSpend,
-    account_readings,
     file_ticks,
     first_request_after,
     from_unix,
@@ -46,6 +46,7 @@ from phasekit.usage import (
     ps_double,
     round_even,
     run_pace,
+    shared_account_readings,
     spend_between,
     target_log_stats,
     target_spend,
@@ -500,32 +501,61 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         if n not in names:  # Select-Object -Unique: case-sensitive
             names.append(n)
     lines: list[Line] = []
+    width = max([6] + [len(n) for n in names])
+    stale = False
     for index, n in enumerate(names):
-        parts: list[str] = []
         mine: CaseInsensitiveDict[AccountReading] = readings[n] if n in readings else CaseInsensitiveDict()
         # The two windows Claude has always named first, then any other it names, by name.
         windows = [("five_hour", "5h", "HH:mm"), ("seven_day", "week", "ddd HH:mm")]
         windows += [(k, k, "ddd HH:mm") for k in net_sort(list(mine))
                     if not any(ieq(k, w) for w in ("five_hour", "seven_day"))]
+        label_width = max([4] + [len(label) for key, label, _ in windows if mine.get(key)])
+        texts: list[str] = []
         latest: float | None = None
+        spent = False
         for key, label, fmt in windows:
             r = mine.get(key)
             if r:
                 reset = invariant(to_local(from_unix(r.resets_at)), fmt)
-                parts.append(f"{label} {int(round_even(100 * r.pct))}% (resets {reset})")
+                pct = int(round_even(100 * r.pct))
+                spent = spent or pct >= 100
+                texts.append(f"{label:<{label_width}} {usage_bar(r.pct)} {pct:>3}%  resets {reset}")
                 if latest is None or r.t > latest:
                     latest = r.t
         if latest is not None:
             at = to_local(from_unix(latest))
-            parts.append("read " + invariant(at, "HH:mm" if at.date() == now.date() else "ddd HH:mm"))
-        text = "   ".join(parts) if parts else "no reading from Claude in the last days' logs"
+            old = (now - at).total_seconds() > STALE_READING_HOURS * 3600
+            stale = stale or old
+            texts[-1] += "   read " + invariant(at, "HH:mm" if at.date() == now.date() else "ddd HH:mm")
+            if old:
+                texts[-1] += ", old"
+        else:
+            stale = True
+            texts.append("no reading yet")
         if n in limits and limits[n] > now:
-            text += "   set aside until " + invariant(limits[n], "ddd HH:mm")
+            texts[-1] += "   set aside until " + invariant(limits[n], "ddd HH:mm")
         mark = "*" if ieq(n, active) else " "
         head = "  accounts " if index == 0 else "           "
-        colour = "Yellow" if any("100%" in p for p in parts) else "DarkGray"
-        lines.append(Line(f"{head}{mark} {n:<6} {text}", colour))
+        colour = "Yellow" if spent else "DarkGray"
+        for i, text in enumerate(texts):
+            lead = f"{head}{mark} {n:<{width}} " if i == 0 else " " * (len(head) + width + 3)
+            lines.append(Line(lead + text, colour))
+    if stale:
+        lines.append(Line("            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
+                          "DarkGray"))
     return lines
+
+
+# A reading older than this is marked old: the share has grown since, if the account was used.
+STALE_READING_HOURS = 3
+
+
+def usage_bar(share: float, width: int = 10) -> str:
+    """`width` cells, the used share of them full: how much of a window is gone."""
+    filled = min(max(int(width * share + 0.5), 0), width)  # half a cell or more fills it
+    if share > 0 and filled == 0:
+        filled = 1  # anything used shows
+    return "█" * filled + "░" * (width - filled)
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +628,8 @@ class Frame:
     walking: bool = True
     readings: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]] = field(default_factory=CaseInsensitiveDict)
     account: str = ""
+    # `phasekit pause`'s marker (resilience.PauseState), None when the sequence is not paused.
+    paused: Any = None
 
 
 def _in(state: str, *states: str) -> bool:
@@ -658,12 +690,11 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
             text = []
         stop = Stop(when=when, stale=stale, text=text)
 
-    # A branch with commits is "merging" while a runner may be merging it. After a stop, with no
-    # runner left, nothing is: it is parked, and nothing is live because of it.
-    if stop is not None and not stop.stale and not (runner is not None and runner.alive):
-        for r in rows:
-            if r.state == "merging":
-                r.state = "parked"
+    try:
+        paused = pause_state(config)
+    except Exception:
+        paused = None
+    _park(rows, stop, paused, runner)
     live = any(_in(r.state, "running", "merging") for r in rows)
     walking = live or (runner is not None and (runner.alive or not runner.here))
 
@@ -691,7 +722,7 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                 spend = None
             break
     try:
-        readings = account_readings(config.log_dir, now)
+        readings = shared_account_readings(config.log_dir, now)
     except Exception:
         readings = CaseInsensitiveDict()
     try:
@@ -704,7 +735,26 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                  pace=pace, phases=list(phases.values()), stop=stop, runner=runner, outline=outline,
                  model=config.model, effort=config.effort, auto_compact=config.auto_compact, log_dir=config.log_dir,
                  finished=os.path.exists(done_file), live=live,
-                 spend=spend, readings=readings, account=account, walking=walking)
+                 spend=spend, readings=readings, account=account, walking=walking, paused=paused)
+
+
+def _park(rows: list[Row], stop: Stop | None, paused: Any, runner: RunnerState | None) -> None:
+    """
+    A branch with commits is "merging" while a runner may be merging it. After a stop, with no
+    runner left, nothing is: it is parked, and nothing is live because of it. Paused (`phasekit
+    pause`) with no runner left, nothing is running either: a log written in the minutes before
+    the pause is quiet.
+    """
+    if runner is not None and runner.alive:
+        return
+    if stop is not None and not stop.stale:
+        for r in rows:
+            if r.state == "merging":
+                r.state = "parked"
+    if paused is not None:
+        for r in rows:
+            if _in(r.state, "running", "merging"):
+                r.state = "parked" if r.commits > 0 else "stalled"
 
 
 def _frame_row(config: Config, item: SequenceEntry, snapshot: RepoSnapshot, log: LogStats | None,

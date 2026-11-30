@@ -466,6 +466,22 @@ minute of the switch and the conversation resumes under the new account. Nothing
 a conversation's transcript is a local file, and it is copied into the new account before
 `--resume` runs. A conversation already working keeps its account until it stops.
 
+**How much each account has used.** `phasekit account` lists, under the accounts, each one's
+five-hour and weekly share as a bar, with when it resets and when it was read; the
+dashboard's `accounts` lines show the same. The shares come from the `rate_limit_event`
+Claude sends with every request, as runs record it in their logs. A reading made by any
+project's run is kept in `~/.phasekit/account-readings.json`, so every project's dashboard
+shows it: the allowance belongs to the account, not to the project. A reading more than three
+hours old is marked `old`. An account no run has used lately has no reading at all; to read
+every account now:
+
+```powershell
+phasekit account -Live    # one tiny Haiku call per account (a tenth of a cent or so each)
+```
+
+It runs outside any project, keeps no session, and writes what it read to the same file.
+(Python version.)
+
 The choice is stored in `~/.phasekit/account` and concerns phasekit only: interactive
 sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logged in once
 — start `claude` with `CLAUDE_CONFIG_DIR` pointing at it and run `/login`.

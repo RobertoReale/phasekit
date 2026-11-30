@@ -16,7 +16,7 @@
   left      2 targets
             ~1h 20m at the typical pace
             ~2h 30m at the pace so far: 1h 15m per target, sleep, stops and waits included
-  accounts   main   5h 31% (resets 12:00)   read 09:58
+  accounts   main   5h   ███░░░░░░░  31%  resets 12:00   read 09:58
   since     10/06 09:15   (1h 15m elapsed)
 
   A █░░ 1/3
