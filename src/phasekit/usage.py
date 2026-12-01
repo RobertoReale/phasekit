@@ -841,12 +841,12 @@ Readings = CaseInsensitiveDict[CaseInsensitiveDict["AccountReading"]]
 def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
     """
     Get-AccountReadings: for each account and each window, the latest reading of the logs written
-    in the last `days` days. A reading whose window has since reset is dropped.
+    in the last `days` days. A reading whose window has since reset is kept: the dashboard says
+    the window reset, instead of the window vanishing as if it had never been read.
     """
     out: Readings = CaseInsensitiveDict()
     if not os.path.exists(log_dir):
         return out
-    now_unix = to_unix(now)
     since = ticks_of(now) - days * TICKS_PER_DAY
     for f in _log_files(log_dir):
         st = f.stat()
@@ -859,8 +859,6 @@ def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
             found = read_log_readings(f.path)
             _READINGS_CACHE[key] = found
         for r in found:
-            if r.resets_at <= now_unix:
-                continue
             if r.account not in out:
                 out[r.account] = CaseInsensitiveDict()
             mine = out[r.account]

@@ -11,16 +11,19 @@ the plan and the repository; the dashboard keeps no state of its own.
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass, field
+import re
+import socket
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
 from phasekit import accounts as accounts_module
-from phasekit.auto import RunnerState, runner_state
+from phasekit.auto import RunnerState, _process_start, runner_state
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.git import RepoSnapshot, repo_snapshot, safe_name, target_done
-from phasekit.lessons import ieq
+from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import SequenceEntry, agent_backend, auto_sequence, resolve_target_model
 from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
 from phasekit.prompt import _prop
@@ -496,18 +499,38 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
     accounts = accounts_module.claude_accounts() if accounts is None else accounts
     limits = accounts_module.read_account_limits() if limits is None else limits
     now = phasekit_now() if now is None else now
-    names: list[str] = []
-    for n in [a.name for a in accounts] + list(readings):
-        if n not in names:  # Select-Object -Unique: case-sensitive
-            names.append(n)
+    now_unix = to_unix(now)
+    # One entry per allowance: directories logged in to the same subscription are one line,
+    # their readings merged, since what one of them spends the others no longer have.
+    entries: list[list[str]] = [[a.name for a in group] for group in accounts_module.login_groups(accounts)]
+    for n in readings:
+        if not any(n in group for group in entries):  # Select-Object -Unique: case-sensitive
+            entries.append([n])
     lines: list[Line] = []
     # Each account by the email of its login, as a person knows it; its name when there is none.
     labels = accounts_module.account_labels(accounts)
-    shown = {n: labels.get(n) or n for n in names}
+    shown: dict[str, str] = {}
+    for group in entries:
+        label = labels.get(group[0]) or group[0]
+        if len(group) > 1:
+            names = ", ".join(group)
+            label = f"{label} ({names})" if label != group[0] else names
+        shown[group[0]] = label
     width = max([6] + [len(s) for s in shown.values()])
     stale = False
-    for index, n in enumerate(names):
-        mine: CaseInsensitiveDict[AccountReading] = readings[n] if n in readings else CaseInsensitiveDict()
+    for index, group in enumerate(entries):
+        n = group[0]
+        mine: CaseInsensitiveDict[AccountReading] = CaseInsensitiveDict()
+        if len(group) == 1:
+            mine = readings.get(n, mine)
+        else:
+            merged: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]] = CaseInsensitiveDict()
+            for member in group:
+                if member in readings:
+                    one: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]] = CaseInsensitiveDict()
+                    one[n] = readings[member]
+                    accounts_module.merge_readings(merged, one)
+            mine = merged.get(n, mine)
         # The two windows Claude has always named first, then any other it names, by name.
         windows = [("five_hour", "5h", "HH:mm"), ("seven_day", "week", "ddd HH:mm")]
         windows += [(k, k, "ddd HH:mm") for k in net_sort(list(mine))
@@ -515,14 +538,23 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         label_width = max([4] + [len(label) for key, label, _ in windows if mine.get(key)])
         texts: list[str] = []
         latest: float | None = None
+        last_read = max((r.t for r in mine.values()), default=None)
         spent = False
         for key, label, fmt in windows:
             r = mine.get(key)
             if r:
                 reset = invariant(to_local(from_unix(r.resets_at)), fmt)
-                pct = int(round_even(100 * r.pct))
-                spent = spent or pct >= 100
-                texts.append(f"{label:<{label_width}} {usage_bar(r.pct)} {pct:>3}%  resets {reset}")
+                if r.resets_at <= now_unix and last_read is not None and last_read > r.resets_at:
+                    # Read again after its reset without it: nothing has been used in it since.
+                    texts.append(f"{label:<{label_width}} {usage_bar(0)}   0%  reset {reset}")
+                elif r.resets_at <= now_unix:
+                    # Read before its reset: what was used since is not known, only that the
+                    # window started again, so no share is shown rather than an old one.
+                    texts.append(f"{label:<{label_width}} {usage_bar(0)}   --  reset {reset}, not read since")
+                else:
+                    pct = int(round_even(100 * r.pct))
+                    spent = spent or pct >= 100
+                    texts.append(f"{label:<{label_width}} {usage_bar(r.pct)} {pct:>3}%  resets {reset}")
                 if latest is None or r.t > latest:
                     latest = r.t
         if latest is not None:
@@ -535,9 +567,10 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         else:
             stale = True
             texts.append("no reading yet")
-        if n in limits and limits[n] > now:
-            texts[-1] += "   set aside until " + invariant(limits[n], "ddd HH:mm")
-        mark = "*" if ieq(n, active) else " "
+        until = max((limits[m] for m in group if m in limits), default=None)
+        if until is not None and until > now:
+            texts[-1] += "   set aside until " + invariant(until, "ddd HH:mm")
+        mark = "*" if any(ieq(m, active) for m in group) else " "
         head = "  accounts " if index == 0 else "           "
         colour = "Yellow" if spent else "DarkGray"
         for i, text in enumerate(texts):
@@ -584,6 +617,9 @@ class Row:
     latest: int | None
     first: int | None
     last: int | None
+    # How many times the reviewer looked at it, and how many times the arbiter was asked.
+    reviews: int = 0
+    asked: int = 0
 
 
 @dataclass
@@ -633,6 +669,66 @@ class Frame:
     account: str = ""
     # `phasekit pause`'s marker (resilience.PauseState), None when the sequence is not paused.
     paused: Any = None
+    # What a live run waits for (waiting_state), None when it waits for nothing.
+    waiting: Wait | None = None
+    # When the run ended (local wall-clock ticks): the finish or the stop, with nothing walking.
+    ended: int | None = None
+    # A finished sequence: what every target used, attempts and reviews included.
+    total_spend: TargetSpend | None = None
+
+
+@dataclass
+class Wait:
+    """What a live run is waiting for: `owner` (an answer), `limit` (a reset) or `transient`."""
+
+    kind: str
+    target: str
+    until: datetime  # local wall clock
+    account: str = ""
+
+
+def _wait_marker(path: str) -> dict[str, Any] | None:
+    """A wait marker, when the process that wrote it still runs (or runs on another machine)."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            m = json.loads(f.read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict):
+        return None
+    machine = ps_str(m.get("machine"))
+    if machine and not ieq(machine, socket.gethostname()):
+        return m
+    try:
+        pid = int(m.get("pid") or 0)
+    except (TypeError, ValueError):
+        return None
+    # A marker left by a process that is gone (killed mid-wait) says nothing.
+    return m if pid > 0 and _process_start(pid)[0] else None
+
+
+def waiting_state(config: Config) -> Wait | None:
+    """
+    What the sequence waits for, from the markers a live run leaves while it waits: an answer
+    from the owner (auto-waiting.json, "escalationTimeoutHours") or a usage limit's reset, or a
+    dropped connection (auto-limit-wait.json). None when nothing waits.
+    """
+    from phasekit.auto import owner_wait_file
+    from phasekit.limits import limit_wait_file
+
+    for path, kind in ((owner_wait_file(config), "owner"), (limit_wait_file(config.log_dir), "")):
+        m = _wait_marker(path)
+        if m is None:
+            continue
+        try:
+            until = datetime.fromisoformat(ps_str(m.get("until")))
+        except ValueError:
+            continue
+        if until.tzinfo is not None:
+            until = until.astimezone().replace(tzinfo=None)
+        reason = kind or ("transient" if ieq(ps_str(m.get("reason")), "transient") else "limit")
+        return Wait(kind=reason, target=ps_str(m.get("target")), until=until, account=ps_str(m.get("account")))
+    return None
 
 
 def _in(state: str, *states: str) -> bool:
@@ -655,6 +751,9 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
     rows = [_frame_row(config, item, snapshot, stats.get(safe_name(item.target)), labels, outline,
                        now_ticks, live_minutes)
             for item in sequence]
+    counted = _side_logs(config.log_dir)
+    for r in rows:
+        r.reviews, r.asked = counted.get(lower_invariant(safe_name(r.target)), (0, 0))
 
     done_rows = [r for r in rows if r.state == "done"]
     remaining = len(rows) - len(done_rows)
@@ -701,20 +800,24 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
     live = any(_in(r.state, "running", "merging") for r in rows)
     walking = live or (runner is not None and (runner.alive or not runner.here))
 
-    # The allowance-aware estimate: a failure here must never cost the rest of the dashboard.
-    forecast = None
-    if remaining > 0:
-        try:
-            history = usage_history(config.log_dir)
-            if any(ps_truthy(f) for f in config.limit_fallback):
-                elsewhere = "fallback"
-            elif config.switch_accounts and accounts_module.select_free_account("") is not None:
-                elsewhere = "account"
-            else:
-                elsewhere = "none"
-            forecast = completion_forecast(rows, history, elsewhere=elsewhere)
-        except Exception:  # pwsh: catch { $forecast = $null }
-            forecast = None
+    forecast = _frame_forecast(config, rows) if remaining > 0 else None
+
+    finished = os.path.exists(done_file)
+    ended = None
+    if not walking:
+        # The run is over: its clock stops where it finished, or where it stopped.
+        if finished:
+            # Never after now: a clock frozen (PHASEKIT_NOW) or set back keeps the run in the past.
+            ended = min(file_ticks(os.stat(done_file))[0], now_ticks)
+        elif stop is not None and not stop.stale:
+            ended = stop.when
+    if ended is not None and started is not None:
+        elapsed = total_minutes(ended - started)
+    try:
+        waiting = waiting_state(config)
+    except Exception:
+        waiting = None
+    total_spend = _sequence_spend(config, rows) if finished and remaining == 0 else None
 
     spend = None
     for r in rows:
@@ -737,8 +840,58 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                  total=len(rows), done_count=len(done_rows), remaining=remaining, started=started, elapsed=elapsed,
                  pace=pace, phases=list(phases.values()), stop=stop, runner=runner, outline=outline,
                  model=config.model, effort=config.effort, auto_compact=config.auto_compact, log_dir=config.log_dir,
-                 finished=os.path.exists(done_file), live=live,
-                 spend=spend, readings=readings, account=account, walking=walking, paused=paused)
+                 finished=finished, live=live,
+                 spend=spend, readings=readings, account=account, walking=walking, paused=paused,
+                 waiting=waiting, ended=ended, total_spend=total_spend)
+
+
+def _frame_forecast(config: Config, rows: list[Row]) -> Forecast | None:
+    """The allowance-aware estimate: a failure here must never cost the rest of the dashboard."""
+    try:
+        history = usage_history(config.log_dir)
+        if any(ps_truthy(f) for f in config.limit_fallback):
+            elsewhere = "fallback"
+        elif config.switch_accounts and accounts_module.select_free_account("") is not None:
+            elsewhere = "account"
+        else:
+            elsewhere = "none"
+        return completion_forecast(rows, history, elsewhere=elsewhere)
+    except Exception:  # pwsh: catch { $forecast = $null }
+        return None
+
+
+def _sequence_spend(config: Config, rows: list[Row]) -> TargetSpend:
+    """What every target of the sequence used, every attempt and review included."""
+    total = TargetSpend()
+    for r in rows:
+        try:
+            one = target_spend(config.log_dir, r.target)
+        except Exception:
+            continue
+        for f in fields(TargetSpend):
+            if f.name != "context":
+                setattr(total, f.name, getattr(total, f.name) + getattr(one, f.name))
+    return total
+
+
+_SIDE_LOG = re.compile(r"^(review|arbiter)-(.+)-\d{8}-\d{6}\.log$", re.IGNORECASE)
+
+
+def _side_logs(log_dir: str) -> dict[str, tuple[int, int]]:
+    """Target (its log name, lower case) -> how many review logs and arbiter logs it has."""
+    out: dict[str, tuple[int, int]] = {}
+    try:
+        names = [e.name for e in os.scandir(log_dir) if e.is_file()]
+    except OSError:
+        return out
+    for name in names:
+        m = _SIDE_LOG.match(name)
+        if not m:
+            continue
+        key = lower_invariant(m.group(2))
+        reviews, asked = out.get(key, (0, 0))
+        out[key] = (reviews + 1, asked) if ieq(m.group(1), "review") else (reviews, asked + 1)
+    return out
 
 
 def _park(rows: list[Row], stop: Stop | None, paused: Any, runner: RunnerState | None) -> None:

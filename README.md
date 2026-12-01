@@ -590,12 +590,16 @@ phasekit dashboard -Watch   # the same, redrawn every 20 seconds
             ~9d 6h at the pace so far: 5h 52m per target, sleep, stops and waits included
   forecast  ends ~Fri 05/09 10:05 at the typical pace   (between Thu 04/09 09:10 and Tue 09/09 18:40)
   allowance 5h 73% used, resets 01:40   week 78% used, resets Wed 03/09 12:00   (estimated, all accounts together)
-  accounts * main   5h 41% (resets 15:10)   week 62% (resets Wed 12:00)   read 13:52
-             b      5h 100% (resets 19:42)   week 91% (resets Fri 03:00)   read Mon 14:42
   since     29/08 21:59   (3d 15h elapsed)
 
-  0 ████ 4/4   A ██████ 6/6   G █████░░░░░ 5/10   H ░░░░ 0/4   B ░░░░░ 0/5
+  accounts * ada@example.com  5h   ████░░░░░░  41%  resets 15:10
+                              week ██████░░░░  62%  resets Wed 12:00   read 13:52
+             bob@example.com  5h   ██████████ 100%  resets 19:42
+                              week █████████░  91%  resets Fri 03:00   read Mon 14:42, old
+
+  0 ████ 4/4   A █▓████ 6/6   G ██▓██░░░░░ 5/10   H ░░░░ 0/4   B ░░░░░ 0/5
   C ░░░░ 0/4   D ░░░░░░░░░ 0/9   E ░░░░░░ 0/6   F ░░░░░ 0/5
+            ▓ landed after more than one attempt
 ```
 
 **Pace** is what one target typically takes: the agent's own time, read from its log, and
@@ -622,6 +626,19 @@ started now - nothing is running": a date for a start that has not happened, and
 longer a promise. A branch the run committed and then stopped on, before merging it, is
 "committed, not merged" in **now**, and **STOPPED** below says why. After a run given
 `-Targets`, **FINISHED** says how many targets of the sequence were not in it.
+
+**Now** also says what a live run is waiting for, since a run that waits writes almost
+nothing and would otherwise look like a target gone quiet: "waiting for you", with the
+deadline and the `phasekit reply` command, while it waits for your answer
+(`escalationTimeoutHours`); "waiting for a reset", with the account and when it resumes,
+while it waits out a usage limit. Once the run has ended, finished or stopped, **since**
+becomes **ran**: from the first target's start to the end, and how long that was.
+
+Under **FINISHED**, a finished sequence is summed up: what every target used, the agent's
+time, the three slowest targets, and the targets that took more than one attempt, more than
+one review or a question to the arbiter, which is where the plan was hard. In the phase
+bars those targets are drawn `▓`. Directories logged in to one subscription are one line in
+**accounts** (`ada@example.com (main, b)`), since they share one allowance.
 
 The typical target is a median rather than a mean on purpose: one target that sat out a
 weekend waiting for a limit to reset moves a mean by a factor of nine, and an estimate

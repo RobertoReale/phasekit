@@ -14,7 +14,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from phasekit.config import ps_str
@@ -305,24 +305,78 @@ def read_account_limit_records() -> CaseInsensitiveDict[LimitRecord]:
     return records
 
 
+def _logins(accounts: list[Account]) -> CaseInsensitiveDict[str]:
+    """name -> the login its directory holds now ("" when it cannot be read)."""
+    out: CaseInsensitiveDict[str] = CaseInsensitiveDict()
+    for a in accounts:
+        out[a.name] = account_login(a.dir)
+    return out
+
+
+def login_groups(accounts: list[Account]) -> list[list[Account]]:
+    """
+    The accounts, those whose directories hold the same login together: two directories
+    logged in to one subscription share one allowance. In the order `phasekit account` lists
+    them, each group where its first account is; an account whose login cannot be read is alone.
+    """
+    logins = _logins(accounts)
+    groups: list[list[Account]] = []
+    by_login: dict[str, list[Account]] = {}
+    for a in accounts:
+        login = lower_invariant(logins[a.name])
+        if login and login in by_login:
+            by_login[login].append(a)
+            continue
+        group = [a]
+        groups.append(group)
+        if login:
+            by_login[login] = group
+    return groups
+
+
 def read_account_limits(accounts: list[Account] | None = None) -> CaseInsensitiveDict[datetime]:
     """
     Read-AccountLimits: name -> when its allowance is expected back. A record made under
     another login than the one the account's directory holds now is about a subscription
-    that is no longer there, and is left out.
+    that is no longer there, and is left out. The allowance belongs to the login, so a record
+    holds for every account whose directory holds that login: switching from a spent account
+    to another directory logged in to the same subscription would only meet the limit again.
     """
     accounts = claude_accounts() if accounts is None else accounts
     limits: CaseInsensitiveDict[datetime] = CaseInsensitiveDict()
     records = read_account_limit_records()
+    logins = _logins(accounts)
+    spent_logins: list[tuple[str, datetime]] = []
     for name in records:
         r = records[name]
-        if r.login:
-            a = next((a for a in accounts if ieq(a.name, name)), None)
-            now = account_login(a.dir if a else None)
-            if now and not ieq(now, r.login):
-                continue
+        now = logins.get(name, "")
+        if r.login and now and not ieq(now, r.login):
+            continue
         limits[name] = r.until
+        if r.login or now:
+            spent_logins.append((r.login or now, r.until))
+    for login, until in spent_logins:
+        for a in accounts:
+            if ieq(logins[a.name], login) and (a.name not in limits or limits[a.name] < until):
+                limits[a.name] = until
     return limits
+
+
+def clear_account_limits(name: str, accounts: list[Account] | None = None) -> None:
+    """
+    Choosing an account by hand vouches for it (a login renewed, a limit known to be over): the
+    records of every account holding its login no longer keep automatic switches away from it.
+    """
+    accounts = claude_accounts() if accounts is None else accounts
+    logins = _logins(accounts)
+    login = logins.get(name, "")
+    records = read_account_limit_records()
+    past = datetime.now() - timedelta(minutes=1)
+    for other in list(records):
+        held = logins.get(other, "")
+        shares = ieq(other, name) or (login and (ieq(held, login) or ieq(records[other].login, login)))
+        if shares and records[other].until > past:
+            set_account_limited(other, past, accounts)
 
 
 def _utc_round_trip(at: datetime) -> str:
@@ -356,19 +410,23 @@ def set_account_limited(name: str, until: datetime, accounts: list[Account] | No
 def select_free_account(exclude: str, home_dir: str | None = None) -> Account | None:
     """
     Select-FreeAccount: the next account after `exclude`, in the order `phasekit account` lists
-    them, whose allowance is not known to be spent. None when every other one ran out.
+    them, whose allowance is not known to be spent. None when every other one ran out. An
+    account whose directory holds the same login as `exclude` shares its allowance, so it is
+    no way out of `exclude`'s limit.
     """
     accounts = claude_accounts(home_dir)
     if len(accounts) < 2:
         return None
     limits = read_account_limits(accounts)
+    logins = _logins(accounts)
+    shared = logins.get(exclude, "")
     now = datetime.now()
     names = [a.name for a in accounts]
     start = names.index(exclude) if exclude in names else -1  # [array]::IndexOf: case-sensitive
     n = len(accounts)
     for i in range(1, n + 1):
         a = accounts[(start + i + n) % n]
-        if ieq(a.name, exclude):
+        if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
             continue
         if a.name in limits and limits[a.name] > now:
             continue
@@ -416,10 +474,15 @@ def merge_readings(into: Readings, other: Readings) -> bool:
     return changed
 
 
+# A reading whose window reset longer ago than this says nothing worth showing.
+KEEP_RESET_DAYS = 8
+
+
 def read_shared_readings(now_unix: float, accounts: list[Account] | None = None) -> Readings:
     """
-    The shared readings whose window has not reset yet. Those of an account whose directory
-    now holds another login are about a subscription that is no longer there, and are left out.
+    The shared readings, those of a window that reset in the last KEEP_RESET_DAYS days
+    included (the dashboard says it reset). Those of an account whose directory now holds
+    another login are about a subscription that is no longer there, and are left out.
     """
     out: Readings = CaseInsensitiveDict()
     f = account_readings_file()
@@ -447,7 +510,7 @@ def read_shared_readings(now_unix: float, accounts: list[Account] | None = None)
                 r = AccountReading(float(w["used"]), float(w["resetsAt"]), float(w["readAt"]))
             except (KeyError, TypeError, ValueError):
                 continue
-            if r.resets_at > now_unix:
+            if r.resets_at > now_unix - KEEP_RESET_DAYS * 86400:
                 _merge_one(out, name, window, r)
     return out
 

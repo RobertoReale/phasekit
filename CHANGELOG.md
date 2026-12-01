@@ -83,9 +83,35 @@ set when the release is tagged.
 - Accounts are shown by the email of the login they hold (from Claude Code's `.claude.json`):
   the dashboard names them by it, `phasekit account` lists it beside the name, and
   `phasekit account <email>` switches to it (Python version).
+- The dashboard says what a live run is waiting for (Python version): **now** reads
+  "waiting for you" with the `phasekit reply` command and the deadline while the run waits
+  for the owner (`escalationTimeoutHours`), and "waiting for a reset" with the account and
+  when it resumes while it waits out a usage limit (or a dropped connection), where such a
+  run used to look like a target gone quiet. The run marks the wait in
+  `auto-limit-wait.json`; a marker left by a killed run is ignored. `phasekit status` names
+  the wait too.
+- Under FINISHED, the dashboard sums up the sequence (Python version): the tokens and API
+  price of every target, the agent time, the three slowest targets, and the targets that
+  took more than one attempt, more than one review, or a question to the arbiter. In the
+  phase bars, a target that landed after more than one attempt is drawn `▓`.
 
 ### Fixed
 
+- Two account directories logged in to the same subscription were treated as two
+  allowances: `switchAccounts` moved from a spent account to its twin, met the same limit and
+  waited anyway, and the dashboard listed the same login twice. A limit now sets aside every
+  directory holding the login, a switch passes over them, choosing one by hand clears them
+  all, the dashboard shows them on one line, and `phasekit account` marks the twin
+  (Python version).
+- The dashboard's clock no longer runs on after a run ended: a finished or stopped run shows
+  `ran <start> to <end> (<duration>)` instead of a `since` whose elapsed time kept growing
+  (Python version).
+- A usage window that reset since it was read no longer vanishes from the `accounts` lines:
+  it shows as reset, with `0%` when a later reading proves it unused (Python version).
+- The dashboard's run and accounts are in order: the run's own clock first, then the
+  accounts, apart from it. Its width follows the terminal's (80 columns when its output is
+  redirected), and `-Watch` redraws in place instead of clearing the screen, which flashed at
+  every refresh (Python version).
 - A paused sequence no longer shows on the dashboard as an unmarked runner with its target
   "committed, merging": the runner line says PAUSED, where and since when, and that
   `phasekit resume` carries on (Python version).

@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -200,6 +201,14 @@ def reset_wait_minutes(log_tail: str) -> int | None:
     if wait <= 0 or wait > 720:
         return None
     return int(wait)
+
+
+def limit_wait_file(log_dir: str) -> str:
+    """
+    `auto-limit-wait.json`: the target a run is waiting on, why (a spent allowance or a dropped
+    connection), under which account and until when. There only while the wait lasts.
+    """
+    return os.path.join(log_dir, "auto-limit-wait.json")
 
 
 def _add_content(path: str, value: str) -> None:
@@ -856,13 +865,25 @@ class _Retries:
         # (2026-11-19) had no line there, and read as a runner that had stopped without a word.
         self._note_and_journal(note)
 
+        deadline = datetime.now() + timedelta(minutes=wait)
+        marker = limit_wait_file(cfg.log_dir)
+        with contextlib.suppress(OSError):
+            # What the dashboard reads: a run waiting out a limit writes nothing for a long
+            # while, and would read as a target gone quiet.
+            os.makedirs(cfg.log_dir, exist_ok=True)
+            with open(marker, "w", encoding="utf-8", newline="") as f:
+                f.write(json.dumps({"target": self.phase, "reason": reason, "account": wait_account,
+                                    "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
+                                    "machine": socket.gethostname()}) + "\n")
         set_machine_awake()
         try:
-            wait_until_deadline(datetime.now() + timedelta(minutes=wait), self.log_path,
+            wait_until_deadline(deadline, self.log_path,
                                 "" if reason == "transient" else wait_account,
                                 switch_accounts=ps_truthy(cfg.switch_accounts))
         finally:
             set_machine_awake(off=True)
+            with contextlib.suppress(OSError):
+                os.remove(marker)
 
         return self.run(_resume(self.live))
 

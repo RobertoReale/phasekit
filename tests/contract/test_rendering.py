@@ -270,6 +270,8 @@ def test_dashboard_finished(sandbox, phasekit):
     time.sleep(0.01)
     put_log(logs / "phase-A.3-20260610-100700.log", fixture("agy.log"), datetime(2026, 6, 10, 10, 21, 0))
     write(logs / "auto-finished.txt", "Finished: A.1, A.2, A.3.\n")
+    at = datetime(2026, 6, 10, 10, 22, 0).timestamp()
+    os.utime(logs / "auto-finished.txt", (at, at))
 
     check_dashboard("dashboard-finished.txt", phasekit, repo)
 
@@ -371,21 +373,143 @@ def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, pha
         unified_event(1.0, 0.4),
     ]) + "\n", datetime(2026, 6, 10, 10, 26, 0))
     store = shared_readings(phasekit, {"b": {"seven_day": (0.89, datetime(2026, 6, 11, 5, 0), datetime(2026, 6, 10, 6, 0)),
-                                             # A window that has reset since is not shown.
+                                             # A window that has reset since says so: its share
+                                             # since is not known, as nothing read it after.
                                              "five_hour": (0.7, datetime(2026, 6, 10, 9, 0), datetime(2026, 6, 10, 6, 0))}})
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
-    assert lines[at:at + 6] == [
+    assert lines[at - 2:at + 7] == [
+        "  since     10/06 09:15   (1h 15m elapsed)",
+        "",
         "  accounts * main   5h   ██████████ 100%  resets 12:00",
         "                    week ████░░░░░░  40%  resets Sat 12:00   read 10:20",
-        "             b      week █████████░  89%  resets Thu 05:00   read 06:00, old",
+        "             b      5h   ░░░░░░░░░░   --  reset 09:00, not read since",
+        "                    week █████████░  89%  resets Thu 05:00   read 06:00, old",
         "             c      no reading yet",
         "            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
-        "  since     10/06 09:15   (1h 15m elapsed)",
+        "",
     ], out
     # This project's reading of main is shared with the others in turn.
     shared = json.loads(store.read_text(encoding="utf-8"))
     assert shared["main"]["windows"]["five_hour"]["used"] == 1.0, shared
     assert shared["b"]["windows"]["seven_day"]["used"] == 0.89, shared
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_directories_logged_in_to_one_subscription_are_one_allowance(sandbox, phasekit):
+    # main and b hold the same login: one line, their readings merged (main's five hours from
+    # A.1's log, b's week from the shared store). c read its five-hour window before that
+    # window's reset at 09:00, then read its week at 10:00 with no five-hour window: nothing has
+    # been used in the five hours since the reset.
+    python_only(phasekit)
+    repo, _ = dashboard_repo(sandbox)
+    for d in (".claude", ".claude-b"):
+        write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
+        write(phasekit.home / "accounts" / d / ".claude.json",
+              '{"oauthAccount": {"accountUuid": "one-login", "emailAddress": "ada@example.com"}}')
+    write(phasekit.home / "accounts" / ".claude-c" / ".credentials.json", "{}")
+    shared_readings(phasekit, {
+        "b": {"seven_day": (0.3, datetime(2026, 6, 13, 12, 0), datetime(2026, 6, 10, 10, 0))},
+        "c": {"five_hour": (0.9, datetime(2026, 6, 10, 9, 0), datetime(2026, 6, 10, 8, 0)),
+              "seven_day": (0.1, datetime(2026, 6, 13, 12, 0), datetime(2026, 6, 10, 10, 0))},
+    })
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
+    assert lines[at:at + 4] == [
+        "  accounts * ada@example.com (main, b) 5h   ███░░░░░░░  31%  resets 12:00",
+        "                                       week ███░░░░░░░  30%  resets Sat 12:00   read 10:00",
+        "             c                         5h   ░░░░░░░░░░   0%  reset 09:00",
+        "                                       week █░░░░░░░░░  10%  resets Sat 12:00   read 10:00",
+    ], out
+
+
+def wait_marker(logs: Path, name: str, body: dict[str, object]) -> None:
+    write(logs / name, json.dumps(body) + "\n")
+
+
+@pytest.mark.area("forecast", "runs")
+def test_a_run_waiting_for_the_owner_says_so_and_how_to_answer(sandbox, phasekit):
+    # "escalationTimeoutHours": the runner waits for an answer at A.2. Its process is alive
+    # (this test's own), so the wait is live.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-waiting.json", {"target": "A.2", "until": "2026-06-10T14:30:00", "pid": os.getpid()})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  now "))
+    assert lines[at] == "  now       A.2   totals with tax                             waiting for you", out
+    assert lines[at + 1] == '            answer by 14:30:  phasekit reply A.2 -Text "..."', out
+    assert lines[at + 2].startswith("            the question: ") and lines[at + 2].endswith("auto-waiting.txt"), out
+    assert "quiet for" not in out, out
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit):
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    write(phasekit.home / "accounts" / ".claude" / ".credentials.json", "{}")
+    write(phasekit.home / "accounts" / ".claude" / ".claude.json",
+          '{"oauthAccount": {"accountUuid": "u-main", "emailAddress": "ada@example.com"}}')
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "main",
+                                               "until": "2026-06-10T11:15:00", "pid": os.getpid(),
+                                               "machine": socket.gethostname()})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  now "))
+    assert lines[at] == "  now       A.2   totals with tax                             waiting for a reset", out
+    assert lines[at + 1] == "            usage limit on ada@example.com: resumes ~11:15 (in 45m)", out
+    code, status = render(phasekit, "status", env=frozen())
+    assert code == 0, status
+    assert "the run at A.2 waits out a usage limit, resuming ~10/06 11:15" in status, status
+
+
+@pytest.mark.area("forecast", "runs")
+def test_a_wait_marker_left_by_a_process_that_is_gone_is_ignored(sandbox, phasekit):
+    # A runner killed mid-wait leaves its marker: nothing waits any more.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "main",
+                                               "until": "2026-06-10T11:15:00", "pid": 2147483644,
+                                               "machine": socket.gethostname()})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    assert "waiting" not in out, out
+    assert "quiet for 25m" in out, out
+
+
+@pytest.mark.area("forecast", "runs")
+def test_a_finished_sequence_says_where_it_was_hard(sandbox, phasekit):
+    # A.2 took two attempts and two reviews, A.3 asked the arbiter: the summary under FINISHED
+    # names them, and A.2's cell in the phase bar is the darker one.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    write(repo / "PLAN.md", PLAN.replace("- [ ] A.2", "- [x] A.2").replace("- [ ] A.3", "- [x] A.3"))
+    git(repo, "commit", "-q", "-am", "done")
+    put_log(logs / "phase-A.2-20260610-095600.log", fixture("claude.log"), datetime(2026, 6, 10, 10, 0, 0))
+    put_log(logs / "phase-A.2-20260610-100100.log", fixture("claude.log"), datetime(2026, 6, 10, 10, 6, 0))
+    for stamp in ("100000", "100700"):
+        put_log(logs / f"review-A.2-20260610-{stamp}.log", "{}\n", datetime(2026, 6, 10, 10, 7, 0))
+    put_log(logs / "phase-A.3-20260610-100700.log", fixture("agy.log"), datetime(2026, 6, 10, 10, 21, 0))
+    put_log(logs / "arbiter-A.3-20260610-101500.log", "{}\n", datetime(2026, 6, 10, 10, 16, 0))
+    write(logs / "auto-finished.txt", "Finished: A.1, A.2, A.3.\n")
+    at = datetime(2026, 6, 10, 10, 22, 0).timestamp()
+    os.utime(logs / "auto-finished.txt", (at, at))
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    assert "  ran       10/06 09:15 to 10/06 10:22   (1h 7m)" in lines, out
+    assert "  A █▓█ 3/3" in lines, out
+    assert "            ▓ landed after more than one attempt" in lines, out
+    assert "  retried   A.2 x2" in lines, out
+    assert "  reviewed  A.2 x2" in lines, out
+    assert "  arbiter   asked at A.3" in lines, out
+    assert any(line.startswith("  used      ") for line in lines), out

@@ -181,6 +181,31 @@ def test_an_account_is_shown_by_its_email_and_chosen_by_it(empty_repo, phasekit,
     assert state.account() == "b"
 
 
+def one_login(home: Path, *dirs: str, login: str = "one-login") -> None:
+    """The directories hold the same Claude login, as two `/login`s to one subscription leave them."""
+    for d in dirs:
+        write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "%s" } }\n' % login)
+
+
+def test_directories_logged_in_to_one_subscription_share_its_allowance(empty_repo, phasekit, state):
+    # main is spent; b holds the same login, so it is spent too, and says whose login it holds.
+    # Choosing b by hand vouches for the login: neither is set aside any more.
+    if phasekit.impl != "python":
+        pytest.skip("logins shared between directories are known to the Python version only")
+    home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    one_login(home, ".claude", ".claude-b")
+    until = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    write(phasekit.home / "account-limits.json", json.dumps({"main": {"until": until, "login": "one-login"}}))
+    rows = listed(phasekit)
+    assert "(allowance spent, back ~" in rows["main"], rows
+    assert "(allowance spent, back ~" in rows["b"], rows
+    assert rows["b"].endswith("(same login as main: one allowance)"), rows
+    assert "allowance spent" not in rows["c"] and "same login" not in rows["c"], rows
+    assert phasekit("account", "b").code == 0
+    rows = listed(phasekit)
+    assert "allowance spent" not in rows["main"] and "allowance spent" not in rows["b"], rows
+
+
 # --- a usage limit waited out -------------------------------------------------------------
 
 
@@ -246,6 +271,25 @@ def test_switch_accounts_carries_the_same_conversation_on_to_another_account(emp
     logs = phase_logs(state).splitlines()
     assert contains_in_order(logs, ["[phasekit] account main", "[phasekit] account b"],
                              match=lambda line, want: line.startswith(want)), logs
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_switch_accounts_passes_over_a_directory_holding_the_spent_login(empty_repo, phasekit, state):
+    # main and b hold one login, c another. main's limit is b's too: the run carries on under c,
+    # without a call on b that could only meet the same limit.
+    if phasekit.impl != "python":
+        pytest.skip("logins shared between directories are known to the Python version only")
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    one_login(home, ".claude", ".claude-b")
+    one_login(home, ".claude-c", login="c-login")
+    assert phasekit("account", "main").code == 0
+    r = auto(phasekit, PK_CLAUDE_LIMIT_LOGINS="one-login")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert accounts_used(phasekit) == [".claude", ".claude-c"], accounts_used(phasekit)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
+    assert "Carrying on now under account c" in r.output
 
 
 @pytest.mark.area("streams", "runs", "sequence")
@@ -338,6 +382,8 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         while proc.poll() is None and time.monotonic() < deadline and not journal_has(state, "Usage limit reached. Waiting"):
             time.sleep(0.5)
         waiting = proc.poll() is None
+        # While it waits, the dashboard says what for and until when, from the run's marker.
+        dashboard = phasekit("dashboard") if phasekit.impl == "python" else None
     finally:
         kill_tree(proc)
         proc.wait(timeout=60)
@@ -346,6 +392,17 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
     assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~\d\d:\d\d",
                          line) for line in state.journal()), state.journal()
     assert "[phasekit] Usage limit reached. Waiting 277 min (until the announced reset)" in phase_logs(state)
+    if dashboard is not None:
+        assert dashboard.code == 0, dashboard.output
+        now = [line for line in dashboard.lines if line.startswith("  now ")]
+        assert len(now) == 1, dashboard.output
+        assert now[0].startswith("  now       A.1") and now[0].endswith("waiting for a reset"), dashboard.output
+        # The date is shown when the reset falls on another day.
+        assert re.search(r"usage limit: resumes ~(\d\d/\d\d )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
+            dashboard.output
+        # Killed mid-wait, the runner left its marker behind: nothing waits any more.
+        after = phasekit("dashboard")
+        assert after.code == 0 and "waiting for a reset" not in after.output, after.output
 
 
 @pytest.mark.area("streams", "runs", "sequence")
@@ -355,6 +412,8 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     were spent, and the runner waited on one of them. When main's directory is logged into a
     subscription of its own, the wait sees it within a minute, without anyone typing `phasekit
     account`, switches to it and says so in the journal. Mirrors tests/models-account-wait.tests.ps1.
+    The Python version knows b holds main's login, so it never moves to b: it waits on main, and
+    main's new login ends that wait.
     """
     add_plan(empty_repo, {"switchAccounts": True}, good=True)
     home = add_accounts(phasekit)
@@ -379,7 +438,11 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     assert r.code == 0, r.output
     assert merged(empty_repo)
     assert accounts_used(phasekit)[-1] == ".claude", accounts_used(phasekit)
-    assert journal_has(state, "account main is usable again - switched to it, the wait on b ends"), state.journal()
+    if phasekit.impl == "python":
+        assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)
+        assert journal_has(state, "account main holds another login - the wait ends"), state.journal()
+    else:
+        assert journal_has(state, "account main is usable again - switched to it, the wait on b ends"), state.journal()
     # The wait looks every 60 s; a loaded machine gets a margin, never the 10 hours to "resets 9pm".
     assert time.monotonic() - relogged < 180
 

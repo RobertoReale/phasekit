@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -634,10 +634,19 @@ def run_status(args: argparse.Namespace) -> int:
         out += ["", f"  Last log  : {name}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
 
     running = git_module.process_count("claude")
+    try:
+        wait = forecast_module.waiting_state(cfg)
+    except Exception:
+        wait = None
     if running:
         out.append(f"  claude    : {running} process(es) on this machine, interactive sessions included")
     else:
-        out.append("  claude    : none running (a run waiting out a usage limit also looks like this)")
+        out.append("  claude    : none running")
+    if wait is not None and wait.kind == "owner":
+        out.append(f'  waiting   : for your answer at {wait.target}:  phasekit reply {wait.target} -Text "..."')
+    elif wait is not None:
+        why = "a usage limit" if wait.kind == "limit" else "a dropped connection"
+        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{wait.until:%d/%m %H:%M}")
     out += ["  How far along, and how much longer:  phasekit dashboard", ""]
     write_stdout("\n".join(out) + "\n")
     return 0
@@ -762,9 +771,10 @@ def run_account(args: argparse.Namespace) -> int:
             throw(str(exc))
             return 1
         # Choosing an account by hand vouches for it: a login renewed, or a limit known to be
-        # over. Its record no longer keeps automatic switches away from it.
+        # over. Its record, and those of the accounts holding its login, no longer keep
+        # automatic switches away from it.
         if picked.name in accounts_module.read_account_limits():
-            accounts_module.set_account_limited(picked.name, datetime.now() - timedelta(minutes=1))
+            accounts_module.clear_account_limits(picked.name)
         write_host("")
         write_host(f"  Runs now use account {picked.name}  ({picked.dir})")
         if sys.platform == "win32" and not os.path.exists(os.path.join(picked.dir, ".credentials.json")):
@@ -788,6 +798,9 @@ def run_account(args: argparse.Namespace) -> int:
     # email is how a person knows the account (either one switches to it).
     emails = {a.name: accounts_module.account_email(a.dir) for a in accounts}
     email_width = max([0] + [len(e) for e in emails.values()])
+    # Two directories logged in to one subscription share its allowance: switching between
+    # them gains nothing, so the second says whose login it holds.
+    twin_of = {other.name: group[0].name for group in accounts_module.login_groups(accounts) for other in group[1:]}
     for a in accounts:
         is_active = accounts_module._trim_dir(a.dir) == accounts_module._trim_dir(active.dir)
         mark = "*" if is_active else " "
@@ -801,7 +814,8 @@ def run_account(args: argparse.Namespace) -> int:
         if a.name in limits and limits[a.name] > now:
             spent = f"   (allowance spent, back ~{limits[a.name]:%a %H:%M})"
         email = f"{emails[a.name]:<{email_width}}  " if email_width else ""
-        write_host(f"  {mark} {a.name.ljust(8)} {email}{a.dir}{how}{spent}")
+        twin = f"   (same login as {twin_of[a.name]}: one allowance)" if a.name in twin_of else ""
+        write_host(f"  {mark} {a.name.ljust(8)} {email}{a.dir}{how}{spent}{twin}")
     if accounts:
         # What each one has used, from every project's logs and the last -Live. A spent one
         # is named on its line above already.
@@ -1079,14 +1093,25 @@ def _wall(ticks: int | None) -> str:
     return forecast_module.invariant(usage_module.from_ticks(ticks), "dd/MM HH:mm")
 
 
-def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
+def screen_width() -> int:
+    """
+    The width the dashboard fills: the terminal's, within reason, when it draws on one; 80
+    when its output goes elsewhere (a file, a pipe, a test), so that output never changes.
+    """
+    if not sys.stdout.isatty():
+        return 80
+    return min(max(shutil.get_terminal_size((80, 24)).columns, 60), 160)
+
+
+def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80) -> None:
     """
     Show-Dashboard: one screen, on purpose - how far, what now, how much longer. The lines go
-    into `out`, so a failure half-way still leaves what was drawn before it.
+    into `out`, so a failure half-way still leaves what was drawn before it. `width` is the
+    screen's (screen_width): the header's clock sits at its edge, the phases wrap inside it.
     """
     pct = int(usage_module.round_even(100 * frame.done_count / frame.total)) if frame.total > 0 else 0
     stamp = forecast_module.invariant(frame.now, "dd/MM HH:mm")
-    out += ["", f"  phasekit  {frame.name}" + f"{stamp:>{max(1, 62 - len(frame.name))}}", "",
+    out += ["", f"  phasekit  {frame.name}" + f"{stamp:>{max(1, width - 18 - len(frame.name))}}", "",
             "  " + progress_bar(frame.done_count, frame.total, 50) + f"   {frame.done_count} / {frame.total}   {pct}%",
             ""]
 
@@ -1111,24 +1136,20 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
     _dashboard_pace(frame, out)
 
     out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking)]
-    # `if ($Frame.readings)`: a hashtable is true even when empty.
-    out += [line.text for line in forecast_module.format_account_lines(frame.readings, active=frame.account,
-                                                                       now=frame.now)]
 
+    # The run's own clock, then the accounts it runs on: the run first, the machine after.
     if frame.started is not None:
-        out.append(f"  since     {_wall(frame.started)}   ({usage_module.format_duration(frame.elapsed)} elapsed)")
+        took = usage_module.format_duration(frame.elapsed)
+        if frame.ended is not None:
+            out.append(f"  ran       {_wall(frame.started)} to {_wall(frame.ended)}   ({took})")
+        else:
+            out.append(f"  since     {_wall(frame.started)}   ({took} elapsed)")
+    accounts = forecast_module.format_account_lines(frame.readings, active=frame.account, now=frame.now)
+    if accounts:
+        out.append("")
+        out += [line.text for line in accounts]
 
-    # Per phase, so a long sequence reads as a shape rather than a number.
-    out.append("")
-    line = "  "
-    for ph in frame.phases:
-        cell = f"{ph.phase} {progress_bar(ph.done, ph.total, ph.total)} {ph.done}/{ph.total}   "
-        if len(line) + len(cell) > 78:
-            out.append(line.rstrip())
-            line = "  "
-        line += cell
-    if line.strip():
-        out.append(line.rstrip())
+    _dashboard_phases(frame, out, width)
 
     out += ["", "            what each phase and target is:  phasekit steps"]
     if frame.finished:
@@ -1138,6 +1159,7 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str]) -> None:
             out += ["", f"  FINISHED  the last run walked every target it was given; {left} not in it."]
         else:
             out += ["", "  FINISHED  the sequence walked every target it was given."]
+            _dashboard_summary(frame, out, width)
 
     if frame.stop:
         out.append("")
@@ -1159,8 +1181,119 @@ def _dashboard_on_line(r: forecast_module.Row) -> str:
     return f"            on {models_module.format_model_label(r.model, r.effort, ' / effort ')}{spent}"
 
 
+# A target that landed after more than one attempt, in the phases' bars.
+RETRIED_CELL = "▓"
+
+
+def _dashboard_phases(frame: forecast_module.Frame, out: list[str], width: int) -> None:
+    """
+    Per phase, so a long sequence reads as a shape rather than a number: one cell per target,
+    full when it landed, darker when it took more than one attempt, wrapped inside `width`.
+    """
+    by_phase: dict[str, list[forecast_module.Row]] = {}
+    for r in frame.rows:
+        by_phase.setdefault(r.target.split(".")[0].casefold(), []).append(r)
+    out.append("")
+    line = "  "
+    retried = False
+    for ph in frame.phases:
+        rows = by_phase.get(ph.phase.casefold(), [])
+        done = [r for r in rows if r.state == "done"]
+        if len(rows) == ph.total:
+            # Landed first, in sequence order, then what is still to come, as the bar fills.
+            cells = "".join(RETRIED_CELL if r.attempts > 1 else "█" for r in done) + "░" * (ph.total - len(done))
+            retried = retried or any(r.attempts > 1 for r in done)
+        else:
+            cells = progress_bar(ph.done, ph.total, ph.total)
+        cell = f"{ph.phase} {cells} {ph.done}/{ph.total}   "
+        if len(line) + len(cell) > width - 2:
+            out.append(line.rstrip())
+            line = "  "
+        line += cell
+    if line.strip():
+        out.append(line.rstrip())
+    if retried:
+        out.append(f"            {RETRIED_CELL} landed after more than one attempt")
+
+
+def _named_list(items: list[str], shown: int = 5) -> str:
+    """The first `shown` items, then how many more."""
+    more = f"   +{len(items) - shown} more" if len(items) > shown else ""
+    return "   ".join(items[:shown]) + more
+
+
+def _dashboard_summary(frame: forecast_module.Frame, out: list[str], width: int = 80) -> None:
+    """
+    Under FINISHED: what the whole sequence used, the targets that took longest, and those that
+    needed more than one go - more attempts, more reviews, a question to the arbiter - which is
+    where the plan was hard, and where to look first.
+    """
+    fmt = usage_module.format_duration
+    if frame.total_spend is not None and frame.total_spend.requests > 0:
+        # Wrapped between its parts, never inside one ("3.3M out" stays whole).
+        used = [""]
+        for part in usage_module.format_spend_line(frame.total_spend).split(", "):
+            joined = f"{used[-1]}, {part}" if used[-1] else part
+            if used[-1] and 12 + len(joined) + 1 > width:
+                used[-1] += ","
+                used.append(part)
+            else:
+                used[-1] = joined
+        out += [("  used      " if i == 0 else " " * 12) + part for i, part in enumerate(used)]
+    work = [r for r in frame.rows if r.minutes is not None]
+    if work:
+        agent = sum(float(r.minutes or 0) for r in work)
+        out.append(f"  work      {fmt(agent)} of agent time over {len(work)} target{'s' if len(work) != 1 else ''}")
+        slow = sorted(work, key=lambda r: -float(r.minutes or 0))[:3]
+        out.append("  slowest   " + "   ".join(f"{r.target} {fmt(r.minutes)}" for r in slow))
+    retried = sorted((r for r in frame.rows if r.attempts > 1), key=lambda r: (-r.attempts, r.target))
+    if retried:
+        out.append("  retried   " + _named_list([f"{r.target} x{r.attempts}" for r in retried]))
+    reviewed = sorted((r for r in frame.rows if r.reviews > 1), key=lambda r: (-r.reviews, r.target))
+    if reviewed:
+        out.append("  reviewed  " + _named_list([f"{r.target} x{r.reviews}" for r in reviewed]))
+    asked = [r for r in frame.rows if r.asked > 0]
+    if asked:
+        out.append("  arbiter   asked at " + _named_list([r.target for r in asked]))
+
+
+def _dashboard_waiting(frame: forecast_module.Frame, out: list[str]) -> bool:
+    """
+    Show-Dashboard's "now" while a live run waits: for the owner's answer, for a usage limit to
+    reset, or for a dropped connection. Such a run writes little for a long while and would
+    otherwise read as a target gone quiet. False when nothing waits.
+    """
+    w = frame.waiting
+    if w is None:
+        return False
+    row = next((r for r in frame.rows if r.target.casefold() == w.target.casefold()), None)
+    label = limit_text(row.label, 43) if row else ""
+    left = max(0.0, (w.until - frame.now.replace(tzinfo=None)).total_seconds() / 60)
+    until = forecast_module.invariant(w.until, "dd/MM HH:mm" if w.until.date() != frame.now.date() else "HH:mm")
+    if w.kind == "owner":
+        out += [f"  now       {w.target:<6}{label:<44}waiting for you",
+                f'            answer by {until}:  phasekit reply {w.target} -Text "..."',
+                f"            the question: {gates_module.join_path(frame.log_dir, 'auto-waiting.txt')}"]
+    elif w.kind == "limit":
+        on = ""
+        if w.account:
+            try:
+                labels = accounts_module.account_labels(accounts_module.claude_accounts())
+            except Exception:
+                labels = plan_module.CaseInsensitiveDict()
+            on = f" on {labels.get(w.account) or w.account}"
+        out += [f"  now       {w.target:<6}{label:<44}waiting for a reset",
+                f"            usage limit{on}: resumes ~{until} (in {usage_module.format_duration(left)})"]
+    else:
+        out += [f"  now       {w.target:<6}{label:<44}waiting to retry",
+                f"            the connection dropped: resumes ~{until} (in {usage_module.format_duration(left)})"]
+    return True
+
+
 def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
-    """Show-Dashboard's "now": what is merging, running or quiet, or nothing."""
+    """Show-Dashboard's "now": what is waiting, merging, running or quiet, or nothing."""
+    if _dashboard_waiting(frame, out):
+        return
     now_ticks = usage_module.ticks_of(frame.now)
     running = [r for r in frame.rows if r.state == "running"]
     merging = [r for r in frame.rows if r.state == "merging"]
@@ -1269,6 +1402,7 @@ def run_dashboard(args: argparse.Namespace) -> int:
         return 1
     # Pin the resolved path: a watch that re-read by name could find a different config.
     config_path = cfg.config_path
+    drawn = False
     while True:
         if args.watch:
             # A half-written config is normal mid-save: keep the last good one.
@@ -1277,21 +1411,30 @@ def run_dashboard(args: argparse.Namespace) -> int:
         frame = _frame_or_throw(cfg, args.targets)
         if frame is None:
             return 1
+        # Redrawn in place on a real console: back to the top, each line written over the old
+        # one and the rest of it cleared, then whatever is left below. Clearing the whole
+        # screen first made it flash at every refresh. Redirected, the watch scrolls instead.
+        in_place = args.watch and sys.stdout.isatty()
         if args.watch:
-            # Clearing needs a real console; redirected, the watch scrolls instead.
-            write_stdout("\x1b[2J\x1b[H" if sys.stdout.isatty() else "\n")
+            # The screen is cleared once, for the first drawing; after that only overwritten.
+            write_stdout(("\x1b[H" if drawn else "\x1b[2J\x1b[H") if in_place else "\n")
+            drawn = True
         out: list[str] = []
         try:
-            show_dashboard(frame, out)
+            show_dashboard(frame, out, screen_width())
         except _NullMethodCall as exc:
             write_stdout("".join(f"{line}\n" for line in out))
             throw(str(exc))
             return 1
-        write_stdout("\n".join(out) + "\n")
+        if args.watch:
+            out.append(f"  refreshing every {DASHBOARD_REFRESH}s — Ctrl+C to stop watching, which stops "
+                       "nothing else.")
+        if in_place:
+            write_stdout("".join(f"{line}\x1b[K\n" for line in out) + "\x1b[J")
+        else:
+            write_stdout("\n".join(out) + "\n")
         if not args.watch:
             break
-        write_stdout(f"  refreshing every {DASHBOARD_REFRESH}s — Ctrl+C to stop watching, which stops "
-                     "nothing else.\n")
         try:
             time.sleep(DASHBOARD_REFRESH)
         except KeyboardInterrupt:

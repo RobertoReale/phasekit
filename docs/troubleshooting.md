@@ -472,8 +472,10 @@ dashboard's `accounts` lines show the same. The shares come from the `rate_limit
 Claude sends with every request, as runs record it in their logs. A reading made by any
 project's run is kept in `~/.phasekit/account-readings.json`, so every project's dashboard
 shows it: the allowance belongs to the account, not to the project. A reading more than three
-hours old is marked `old`. An account no run has used lately has no reading at all; to read
-every account now:
+hours old is marked `old`. A window whose reset has passed since it was read shows `--  reset
+01:40, not read since` (its share now is not known), or `0%  reset 01:40` when the account was
+read again after the reset with nothing used in that window. An account no run has used
+lately has no reading at all; to read every account now:
 
 ```powershell
 phasekit account -Live    # one tiny Haiku call per account (a tenth of a cent or so each)
@@ -512,7 +514,11 @@ login in the waited-on account's directory (its record was about the old login).
 applies (a new login, or a reset that has passed) is switched to at once, with a line in the
 journal: `account main is usable again - switched to it, the wait on b ends`. Two account
 directories logged into the same subscription share one allowance, so switching between
-them gains nothing; `phasekit doctor` warns about that.
+them gains nothing; `phasekit doctor` warns about that. The Python version acts on it too:
+a limit met under one directory sets aside every directory holding the same login, a switch
+never moves to one of them, `phasekit account` marks the second `(same login as main: one
+allowance)`, the dashboard shows them on one `accounts` line (`ada@example.com (main, b)`),
+and choosing one by hand clears the record of all of them.
 
 ### A fallback whose login is gone
 
