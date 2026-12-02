@@ -1194,7 +1194,10 @@ Two things keep that curve flat, and both are on by default:
   caps the conversation instead of leaving the ceiling to the CLI. The context then
   sawtooths under the ceiling rather than climbing past half a million. 400k leaves room
   for a port-sized reading set, which 150k did not, stays below half of a 1M window, and on
-  a 200K model the CLI caps it to the window by itself.
+  a 200K model the CLI caps it to the window by itself. Claude Code 2.1.334 moved its own
+  setting to the same place (near 400K on most 1M models, `-p` runs included, rolled out
+  gradually); phasekit still passes the value, so the ceiling does not depend on the CLI's
+  version or on that rollout.
 - **`{{SECTION}}` in a prompt block** is replaced with that target's own section of the
   plan. A prompt that says "read PLAN.md" costs about 16k tokens on a real plan — and
   unlike a one-off cost it is then re-read by every request the session goes on to make.

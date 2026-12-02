@@ -231,7 +231,9 @@ Two settings hold it down, and both are on by default:
 
 - **`"autoCompact": 400000`** in `phasekit.json` is passed to every session, resumes
   included. Set it lower on a small allowance; `"auto"` hands the ceiling back to the CLI,
-  which is what produced the 542k above.
+  which is what produced the 542k above. (Since Claude Code 2.1.334 the CLI's own setting is
+  near 400K on most 1M models too, while that change rolls out; an explicit value keeps every
+  machine and every CLI version on the same ceiling.)
 - **`{{SECTION}}` in the task prompt block.** If your prompt still says "read PLAN.md",
   every request that session makes is re-reading the whole plan. Quote the section
   instead — see `templates/PROMPTS.md`.
