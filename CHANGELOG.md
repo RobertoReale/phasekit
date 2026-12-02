@@ -40,6 +40,23 @@ set when the release is tagged.
 
 ### Added
 
+- `phasekit stats [-Json]` (Python version): the whole run in figures, per target and in
+  total. Tokens by kind (new input, cache read and write, output) for the agent, the review
+  and the arbiter; the API price; the time from each target's first run to its merge, split
+  into agent (and its active minutes), review, arbiter and the rest; the time between
+  targets; commits, files and lines from the merge commits; first-round review passes, more
+  review rounds, restarts, arbiter calls and lessons. When every review over five or more
+  targets passed on the first round, it says the reviewer may be too lenient. A completed
+  sequence prints the report, saves `stats.json` and `stats.txt` in the log folder, and puts
+  the one-line summary in the journal and the completion notice.
+- `"pauseAfter"` on an `autoSequence` entry (Python version): once that target has merged
+  and targets are left, the sequence pauses for a person to check the product as a whole,
+  says what to check (journal, notice, `status`, `dashboard`), and `phasekit resume` carries
+  on. `true` or the words of the check; anything else is a lint error. The legacy pwsh
+  version ignores the key.
+- `phasekit doctor` warns when a PowerShell profile defines a `phasekit` function or alias,
+  which shadows the install in every interactive pwsh (Python version;
+  `PHASEKIT_PWSH_PROFILES` names the profiles to read).
 - The Python implementation (`src/phasekit`, Python 3.10 or later, standard library only),
   ported area by area and held to the same behaviour as the PowerShell version by a
   language-neutral contract (`tests/contract`) that runs against both.

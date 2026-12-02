@@ -353,6 +353,10 @@ class PhaseKit:
         # shared behaviour: hidden here, checked by tests/version.tests.ps1. A test can pass
         # None to see it.
         base["PHASEKIT_NO_LEGACY_NOTE"] = "1"
+        # The PowerShell profiles doctor reads for a `phasekit` that shadows the install: none,
+        # so the profile of whoever runs the suite never shows up in a test (test_doctor.py
+        # points it at a profile of its own).
+        base["PHASEKIT_PWSH_PROFILES"] = ""
         for k, v in (env or {}).items():
             if v is None:
                 base.pop(k, None)

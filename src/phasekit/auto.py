@@ -558,6 +558,8 @@ class _Sequence:
     attempted: set[str] = field(default_factory=set)
     answered: set[str] = field(default_factory=set)
     arbitrated: set[str] = field(default_factory=set)
+    # Targets this walk found already done: landing them was not this walk's, nor is their pauseAfter.
+    skipped: set[str] = field(default_factory=set)
     run_errors: dict[str, int] = field(default_factory=dict)
     run_gave_up: BaseException | None = None  # $script:RunGaveUp
     run_error_journaled: BaseException | None = None  # $script:RunErrorJournaled
@@ -992,6 +994,8 @@ class _Sequence:
                 break
             self.attempted.add(item.target.lower())
             code = self._walk_target(item, cli_model, cli_effort)
+            if code is None:
+                code = self._pause_after(item, sequence)
             if code is not None:
                 return code
 
@@ -1094,6 +1098,8 @@ class _Sequence:
                 to_run += 1
             mark = "done" if done else "    "
             note = f"   ({ps_str(s.note)})" if ps_truthy(s.note) else ""
+            if models_module.pause_after_text(s) is not None and not done:
+                note += "   [pauses after, for the owner's check]"
             write_host(f"    [{mark}] {s.target:<6} {ps_str(m)}/{ps_str(e)}{note}")
         write_host("")
         return to_run
@@ -1182,6 +1188,7 @@ class _Sequence:
         self.effort = pick.effort
 
         if self._done(target, item):
+            self.skipped.add(target.lower())
             write_host(f"  {target} already done — skipping.")
             write_auto_progress(f"{target} already done - skipping")
             return None
@@ -1597,6 +1604,53 @@ class _Sequence:
             return 1
         return None
 
+    def _pause_after(self, item: models_module.SequenceEntry,
+                     sequence: list[models_module.SequenceEntry]) -> int | None:
+        """
+        "pauseAfter": the target landed in this walk and targets are left, so the sequence stops
+        for a person to check the product as a whole - what no per-target review can judge. It
+        is a pause like `phasekit pause`: nothing restarts it (logon task, watchdog) until
+        `phasekit resume`, which carries on with the same command line. Exit 0: stopping here
+        is the plan, not a failure.
+        """
+        from phasekit.resilience import process_command_line, set_pause_state
+
+        cfg = self.cfg
+        target = item.target
+        what = models_module.pause_after_text(item)
+        if what is None or self.opts.dry_run or target.lower() in self.skipped or not self._done(target, item):
+            return None
+        snapshot = git_module.repo_snapshot(cfg)
+        left = [s.target for s in sequence
+                if not git_module.target_done(cfg, s.target, snapshot, allow_no_commits=s.allow_no_commits)]
+        if not left:
+            return None  # nothing after it: the sequence is complete, and its own notice says so
+        set_pause_state(cfg, left[0], process_command_line(os.getpid()), reason=f"after {target}: {what}")
+        write_auto_progress(f"PAUSED after {target} for the owner's check: {what}")
+        line = self._stats_line()
+        if line:
+            write_auto_progress(f"stats: {line}")
+        write_auto_progress("phasekit resume carries on with " + ", ".join(left))
+        close_auto_journal()
+        clear_runner_mark(cfg)
+        write_host("")
+        write_host(f"PAUSED after {target}, as its pauseAfter asks.")
+        write_host(f"  Check: {what}")
+        write_host(f"  Left: {len(left)} target(s), from {left[0]}. When the check is done:  phasekit resume")
+        limits_module.notify_owner(cfg, f"phasekit paused after {target} for your check",
+                                   f"Check: {what}\n\n{len(left)} target(s) left. Then:  phasekit resume",
+                                   kind="attention")
+        return 0
+
+    def _stats_line(self) -> str:
+        """The one-line statistics of the sequence; never what stops a walk."""
+        from phasekit import stats as stats_module
+
+        try:
+            return stats_module.summary_line(stats_module.collect(self.cfg, self.opts.targets))
+        except Exception:
+            return ""
+
     def _push(self, target: str) -> int | None:
         """-Push: the code repository, then the notes repository that carries the ledger."""
         cfg = self.cfg
@@ -1622,13 +1676,37 @@ class _Sequence:
                                 "Every target ran, verified and merged."])
         Path(self.done_file).write_bytes((text + os.linesep).encode("utf-8"))
         clear_runner_mark(cfg)
+        report = self._final_stats()
+        if report:
+            write_auto_progress(f"stats: {report[0]}")
+        # Last, always: a follower knows the sequence is over by this line.
         write_auto_progress("sequence complete - every target ran, verified and merged")
         close_auto_journal()
         write_host("")
         write_host("Sequence complete. Every target ran, verified and merged.")
+        for line in report[1:]:
+            write_host(line)
+        summary = f"\n\n{report[0]}" if report else ""
         limits_module.notify_owner(cfg, "phasekit: sequence complete",
                                    f"{len(sequence)} target(s) ran, verified and merged into "
-                                   f"{git_module.main_branch(cfg)}.", kind="done")
+                                   f"{git_module.main_branch(cfg)}.{summary}", kind="done")
+
+    def _final_stats(self) -> list[str]:
+        """
+        The statistics of a finished sequence, saved as stats.json and stats.txt in the log
+        folder: its one-line summary, then the report. Empty when they cannot be read - a
+        finished sequence is never failed by its own bookkeeping.
+        """
+        from phasekit import stats as stats_module
+
+        if self.opts.dry_run:
+            return []
+        try:
+            s = stats_module.collect(self.cfg, self.opts.targets)
+            stats_module.save_stats(self.cfg, s)
+            return [stats_module.summary_line(s), *stats_module.format_stats(s)]
+        except Exception:
+            return []
 
 
 def _wildcard(name: str, pattern: str) -> bool:

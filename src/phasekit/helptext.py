@@ -21,6 +21,8 @@ phasekit — plan-driven, unattended agent runs
   phasekit dashboard [-Watch]      how far along, what is running, how much is left
   phasekit steps [G|G.2]           what every phase and target is, in the plan's words
   phasekit spend                   what each target cost: requests, peak context, weight
+  phasekit stats [-Json]           tokens, API price, time, code and review rounds, per target
+                                   and in total (Python version; also saved when a sequence ends)
   phasekit forecast [-Json]        when the sequence ends, usage limits and resets included
   phasekit gates [-All]            run the project's gates locally, no agent
   phasekit auto [-Push]            walk autoSequence unattended: run, verify, merge, next
@@ -40,7 +42,7 @@ Options
   -Detach          run in a process that survives this terminal closing, then follow it
   -Watch           dashboard: redraw every 20s instead of printing once
   -DateFormat      dashboard, forecast, account: date format ("dmy", "mdy", "iso", or custom)
-  -Json            forecast: print the estimate as JSON, for another tool to read
+  -Json            forecast, stats: print the figures as JSON, for another tool to read
   -Live            doctor: also one tiny read-only agy run (spends a little quota)
                    account: one tiny Haiku call per account, for its usage now
   -All             gates: every gate, even one whose "paths" the branch did not touch

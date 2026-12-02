@@ -68,6 +68,8 @@ class PauseState:
     since: datetime | None
     target: str
     command: str
+    # Why it stopped when the sequence paused itself ("pauseAfter"); empty for `phasekit pause`.
+    reason: str = ""
 
 
 def pause_state(config: Config) -> PauseState | None:
@@ -89,16 +91,21 @@ def pause_state(config: Config) -> PauseState | None:
     if not isinstance(p, dict) or not p:
         return PauseState(None, "", "")
     return PauseState(config_module.parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
-                      config_module.ps_str(p.get("command")))
+                      config_module.ps_str(p.get("command")), config_module.ps_str(p.get("reason")))
 
 
-def set_pause_state(config: Config, target: str, command: str) -> None:
-    """Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`."""
+def set_pause_state(config: Config, target: str, command: str, reason: str = "") -> None:
+    """
+    Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`, and
+    the reason when the sequence paused itself (the pwsh version reads the marker and ignores it).
+    """
     from phasekit.lessons import to_json
 
     file = pause_file(config)
     os.makedirs(os.path.dirname(file), exist_ok=True)
     state = {"since": auto_module._round_trip(datetime.now()), "target": target, "command": command}
+    if reason:
+        state["reason"] = reason
     with open(file, "wb") as f:
         f.write(to_json(state).encode("utf-8", errors="replace"))
 

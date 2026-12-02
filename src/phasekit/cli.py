@@ -310,6 +310,59 @@ def _same_login_findings() -> list[DoctorFinding]:
             for group in seen.values() if len(group) > 1]
 
 
+def pwsh_profiles() -> list[str]:
+    """
+    The PowerShell profiles of this user: PHASEKIT_PWSH_PROFILES (paths separated by os.pathsep;
+    empty means none) when set, else where pwsh 7 and Windows PowerShell keep them, a Documents
+    folder moved into OneDrive included.
+    """
+    given = os.environ.get("PHASEKIT_PWSH_PROFILES")
+    if given is not None:
+        return [p for p in given.split(os.pathsep) if p.strip()]
+    home = Path.home()
+    names = ("Microsoft.PowerShell_profile.ps1", "profile.ps1", "Microsoft.VSCode_profile.ps1")
+    if sys.platform == "win32":
+        documents = [home / "Documents", home / "OneDrive" / "Documents"]
+        folders = [d / sub for d in documents for sub in ("PowerShell", "WindowsPowerShell")]
+    else:
+        folders = [Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "powershell"]
+    return [str(f / n) for f in folders for n in names]
+
+
+# A `phasekit` the profile defines: `function phasekit`, or `Set-Alias`/`New-Alias` whose name
+# (the first word after it, or the one after -Name) is phasekit.
+_PROFILE_PHASEKIT = re.compile(
+    # A PowerShell name may hold a dash: `phasekit-dev` is another command, not this one.
+    r"^[ \t]*(?:function[ \t]+(?:global:)?phasekit(?![\w-])"
+    r"|(?:Set|New)-Alias[ \t]+(?:-Name[ \t]+)?['\"]?phasekit['\"]?(?=[ \t]|$))",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def _profile_findings() -> list[DoctorFinding]:
+    """
+    A PowerShell profile that defines `phasekit` shadows this install in every interactive pwsh:
+    typing `phasekit` there runs whatever the profile points at, usually an old checkout's
+    bin/phasekit.ps1, not this version. The gates are not affected: they run pwsh -NoProfile.
+    """
+    out: list[DoctorFinding] = []
+    for path in pwsh_profiles():
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = _PROFILE_PHASEKIT.search(text)
+        if m is None:
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(DoctorFinding(
+            "warning", "pwsh profile",
+            f"{path}:{line} defines `phasekit`, so in an interactive pwsh `phasekit` runs that and not "
+            "this install (the gates run pwsh -NoProfile and are not affected)",
+            "delete that function or alias from the profile, or type  phasekit.exe  in pwsh"))
+    return out
+
+
 def _agy_models_run(agy_exe: str, args: list[str]) -> tuple[list[str], int]:
     try:
         done = subprocess.run([agy_exe, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -482,6 +535,7 @@ def run_doctor(args: argparse.Namespace) -> int:
     if cfg is None:
         return 1
     findings, agy_models, agy_exe = doctor_findings(cfg)
+    findings += _profile_findings()
     if args.live:
         findings.append(_live_finding(cfg, agy_models, agy_exe))
     errors = sum(1 for f in findings if f.level == "error")
@@ -599,6 +653,8 @@ def run_status(args: argparse.Namespace) -> int:
         where = f" at {paused.target}" if paused.target else ""
         when = f", since {paused.since.strftime('%d/%m %H:%M')}" if paused.since else ""
         out.append(f"  Sequence  : PAUSED{where}{when} - phasekit resume carries on")
+        if paused.reason:
+            out.append(f"              for the owner's check {paused.reason}")
 
     dirty = git_module.dirty_lines(cfg).lines
     if dirty:
@@ -1089,6 +1145,30 @@ def run_spend(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_stats(args: argparse.Namespace) -> int:
+    """
+    `phasekit stats`: tokens, API price, time and code of the sequence (or -Targets), and how the
+    reviews went; -Json for another tool. Reads every log in full, like spend.
+    """
+    from phasekit import stats as stats_module
+
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    try:
+        s = stats_module.collect(cfg, args.targets)
+    except (models_module.SequenceError, git_module.GitError, OSError, ValueError) as exc:
+        throw(str(exc))
+        return 1
+    if args.json:
+        import json
+
+        write_stdout(json.dumps(stats_module.stats_json(s), indent=2, ensure_ascii=False) + "\n")
+    else:
+        write_stdout("\n".join(stats_module.format_stats(s)) + "\n")
+    return 0
+
+
 def _frame_or_throw(cfg: config_module.Config, targets: str | None) -> forecast_module.Frame | None:
     """Get-DashboardFrame; what it throws is pwsh's uncaught throw (the caller exits 1)."""
     try:
@@ -1419,6 +1499,9 @@ def _dashboard_runner(frame: forecast_module.Frame, out: list[str],
         where = f" at {frame.paused.target}" if frame.paused.target else ""
         when = f" since {forecast_module.invariant(frame.paused.since, fmts.stamp)}" if frame.paused.since else ""
         out.append(f"  runner    PAUSED{where}{when} — phasekit resume carries on")
+        reason = getattr(frame.paused, "reason", "")
+        if reason:
+            out.append(f"            for the owner's check {reason}")
     elif frame.live:
         out.append("  runner    unmarked — something is running that did not leave a mark")
     elif frame.remaining > 0 and not frame.finished:
@@ -1590,7 +1673,7 @@ HANDLERS: dict[str, Handler] = {
     HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
     "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,
     "models": run_models, "run": run_agent, "reply": run_agent, "continue": run_agent,
-    "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend,
+    "finish": run_agent, "logs": run_logs, "account": run_account, "spend": run_spend, "stats": run_stats,
     "forecast": run_forecast, "dashboard": run_dashboard, "review": run_review,
     "merge": run_merge, "auto": run_auto, "steps": run_steps, "pause": run_pause,
     "resume": run_resume, "init": run_init, "draft": run_draft,

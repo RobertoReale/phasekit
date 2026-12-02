@@ -183,7 +183,12 @@ without spending any quota, everything a sequence needs:
   login still holds (read from agy's own log of that same free call; a warning, or an error
   when agy is all `limitFallback` has; the fix is `agy` in a terminal, then log in);
 - every gate's `cwd` exists, the plan lints, and the git tree is clean (a dirty tree is a
-  warning: `auto` resumes uncommitted work, and refuses a dirty tree where it has to).
+  warning: `auto` resumes uncommitted work, and refuses a dirty tree where it has to);
+- no PowerShell profile defines a `phasekit` function or alias (a warning, `doctor` only:
+  in an interactive pwsh that name then runs whatever the profile points at, typically an
+  old checkout's `bin/phasekit.ps1`, not this install; the gates run `pwsh -NoProfile` and
+  are not affected). `PHASEKIT_PWSH_PROFILES` (paths separated by `;` on Windows, `:`
+  elsewhere) names the profiles to read instead of the usual places.
 
 Each problem is one line, with how to fix it. The exit code is 1 when there is an error.
 `phasekit doctor -Live` adds one tiny read-only Antigravity run with the reviewer's settings,
@@ -211,6 +216,7 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit dashboard [-Watch]` | How far along, what is running, roughly how much is left |
 | `phasekit steps [<phase>\|<target>]` | What every phase and target is, in the plan's own words |
 | `phasekit spend` | What each target cost: requests, peak context, one weighted number |
+| `phasekit stats [-Json]` | Tokens by kind, API price, time (agent, review, gates and waits), code changed and review rounds, per target and in total; also saved when a sequence ends ([details](#the-whole-run-in-figures-phasekit-stats)) |
 | `phasekit forecast [-Json]` | When the sequence ends, with the five-hour and weekly limits and their resets |
 | `phasekit gates [-All]` | Run the gates yourself, no agent, no cost; on a task branch a gate whose `paths` the branch did not touch is skipped, unless `-All` ([details](#gates-by-path-paths)) |
 | `phasekit auto [-Push]` | Walk `autoSequence` unattended: run, verify, merge, next |
@@ -272,6 +278,29 @@ that is already ticked *and* merged is skipped, so rerunning after a stop picks 
 it left off.
 
 Leave irreversible steps out of the sequence and run them by hand.
+
+### Stopping for a person on purpose: `"pauseAfter"`
+
+The reviewer judges one target against its own spec. Nobody in the loop judges the product
+as a whole: whether what was built so far works on real data, reads well, or is still the
+right thing to build. A sequence that should not spend the rest of the plan before a person
+has looked says where, on the entry:
+
+```json
+"autoSequence": [
+  "5.0",
+  { "target": "5.1", "pauseAfter": "run the skill on a copy of a real course and read the plan it writes" },
+  "5.2"
+]
+```
+
+Once that target has merged and targets are left, the sequence pauses (exactly as
+`phasekit pause` does: nothing restarts it, not the logon task nor the watchdog), says what to
+check in the journal, the notice and `phasekit status`/`dashboard`, and exits 0. After the
+check, `phasekit resume` carries on with the same command line; a target already done is
+skipped and never pauses again. `"pauseAfter": true` pauses with a generic reminder; on the
+last target of the sequence it does nothing, because the sequence is complete. Python
+version only (the legacy pwsh version ignores the key).
 
 One stop is not a question, and that one it answers itself. A task that ends its turn
 while a suite is still running in the background takes the suite down with it and leaves
@@ -1206,6 +1235,47 @@ Two things keep that curve flat, and both are on by default:
 A target that peaks far above the ceiling either ran before it existed or is a task that
 was planned too large. The second is a planning finding, not a runner bug: 374 requests
 is not one unit of work.
+
+### The whole run in figures: `phasekit stats`
+
+`spend` puts targets next to each other; `stats` adds everything up. It is read back from
+the phase, review and arbiter logs and from the merge commits, so it is right about a run
+this process never saw, one that died, and one carried on by hand:
+
+```
+$ phasekit stats
+
+  progress  8 of 32 targets done, 1 started, 23 queued
+  time      elapsed 2h 18m (02/12 16:30 - 02/12 18:48)
+            on targets 2h 18m: agent 2h 3m (2h 2m active), review 13m, arbiter --, gates, merge and waits 2m
+            between targets <1m (stops, pauses, answers, a machine off)
+            a done target takes 10m typically (median), 25m at most (0.3)
+  tokens    75.9M in 535 requests: 1M new input, 72.5M cache read (96%), 1.6M cache write, 750k output
+            agent 69.8M, review 6.1M, arbiter 0
+            ~$33.65 at API prices (agent $33.65; review not priced (Antigravity)); ~$4.21 per done target
+  code      8 merge(s): 8 commit(s), 61 file change(s), +11,013 -33 lines
+  quality   8 of 8 reviewed targets passed on the first round (100%), 0 more review round(s)
+            0 restart(s), 0 arbiter call(s), 10 lesson(s) kept
+  NOTE      every review passed on the first round. A reviewer that never objects may be too ...
+
+  target   state       time   agent  review tries reviews   tokens     API $  lines
+  0.1      done          3m      2m      1m     1       1     921k     $0.81  +113 -2
+  ...
+```
+
+- **tokens** counts every token the model processed, by kind. Cache reads are most of it and
+  the cheapest: the API price and `spend`'s weighted number are the figures to compare cost.
+- **time** splits each target from its first run to its merge into the agent (with the
+  minutes it was actually active), the review, the arbiter and the rest: gates, merge and
+  waits for a usage limit. *Between targets* is what the sequence spent not working on any.
+- **quality** is how the reviews went. When every review over five or more targets passed on
+  the first round it says so: a reviewer that never objects may be too lenient, and a
+  `"pauseAfter"` is the place for a person to look.
+
+`-Json` prints the same figures for another tool, and `-Targets` narrows them. When a
+sequence completes, the report is printed, `stats.json` and `stats.txt` are saved in the log
+folder, and the one-line summary goes into the journal and the completion notice. Python
+version only.
 
 ## What makes it work
 
