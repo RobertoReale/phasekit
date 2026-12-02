@@ -322,6 +322,39 @@ def test_a_run_applies_the_lessons_block_of_its_final_message(empty_repo, phasek
 
 
 @pytest.mark.area(*FROM_A_RUN)
+def test_an_id_after_the_colon_or_several_ids_are_read_as_meant(empty_repo, phasekit, state):
+    # Lines a real agent wrote in a fix round, each refused (and the confirmation lost) by the
+    # strict format. The Python version reads them as meant; a line with no id is still refused.
+    if phasekit.impl != "python":
+        pytest.skip("the legacy pwsh version keeps the strict format")
+    add_plan(empty_repo, {"lessons": True})
+    seed(empty_repo, [lesson(f"L{n}", 2, "owner", "2026-01-01 09:00", f"w{n}", f"l{n}", f"e{n}") for n in range(1, 6)],
+         next_id=6)
+    final = "\n".join([
+        "Done.",
+        "",
+        "LESSONS",
+        "- CONFIRM: L1 (it applied to the fix round too)",
+        "- CONFIRM: L2, L3",
+        "- CONFIRM L4 and L4",
+        "- WRONG: L5 - the gate says otherwise",
+        "- CONFIRM: x",
+    ])
+    r = phasekit("run", "A.1", env={"PK_FINAL": final})
+    assert r.code == 0, r.output
+    assert lesson_lines(r.stdout) == [
+        "  lesson  L1 confirmed (score 3)",
+        "  lesson  L2 confirmed (score 3)",
+        "  lesson  L3 confirmed (score 3)",
+        "  lesson  L4 confirmed (score 3)",
+        "  lesson  L5 retired as wrong",
+        "  lesson refused  'CONFIRM: x': CONFIRM needs a lesson id, such as CONFIRM L3",
+    ], r.output
+    kept = by_id(state.lessons()["lessons"])
+    assert [kept[i]["confirmedBy"] for i in ("L1", "L2", "L3", "L4")] == [["A.1"]] * 4
+
+
+@pytest.mark.area(*FROM_A_RUN)
 def test_only_the_last_lessons_block_counts(empty_repo, phasekit, state):
     add_plan(empty_repo, {"lessons": True})
     final = "\n".join([

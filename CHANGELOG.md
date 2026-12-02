@@ -54,6 +54,10 @@ set when the release is tagged.
   says what to check (journal, notice, `status`, `dashboard`), and `phasekit resume` carries
   on. `true` or the words of the check; anything else is a lint error. The legacy pwsh
   version ignores the key.
+- The LESSONS block takes the id after the colon (`CONFIRM: L2 (why)`, `WRONG: L3 - evidence`)
+  and several ids on one CONFIRM line (`CONFIRM: L4, L10, L11`), as agents write them in real
+  runs, where each such line used to be refused and the confirmation lost (Python version). A
+  line with no id is still refused.
 - `phasekit doctor` warns when a PowerShell profile defines a `phasekit` function or alias,
   which shadows the install in every interactive pwsh (Python version;
   `PHASEKIT_PWSH_PROFILES` names the profiles to read).
