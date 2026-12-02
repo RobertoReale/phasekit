@@ -27,6 +27,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit logs [-Follow] [-Full]  follow the run; -Full adds whole commands, edits and outputs
   phasekit account [<name>|next]   list the Claude accounts here and what each has used, or switch
                                    the one runs use; -Live reads every account now (Python version)
+  phasekit account add [<name>]    a new account: Claude Code opens on .claude-<name> to log in
   phasekit review <target>         an independent, read-only review of a target's branch
   phasekit lessons                 what the agents learned so far, best first
   phasekit lessons add -Text .     add one by hand: "when <cond> | <lesson> | evidence: <...>"

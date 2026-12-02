@@ -553,6 +553,77 @@ PROBE_ARGS = ["--model", "haiku", "--output-format", "stream-json", "--verbose",
               "--no-session-persistence", "--strict-mcp-config"]
 
 
+# `phasekit account add`: a new account directory, logged in by the person at the keyboard.
+
+# The words `phasekit account` reads as commands, and `main`, which is `.claude` itself.
+RESERVED_ACCOUNT_NAMES = ("main", "next", "add")
+
+
+@dataclass
+class AddedAccount:
+    name: str
+    dir: str
+    email: str
+    login: str
+    # Accounts whose directories hold the same login: one allowance, nothing gained.
+    twins: list[str]
+
+
+def next_account_name(home_dir: str | None = None) -> str:
+    """The first of b, c, d, ... that no `.claude-<name>` directory uses yet."""
+    home = accounts_home() if home_dir is None else home_dir
+    for letter in "bcdefghijklmnopqrstuvwxyz":
+        if not os.path.exists(os.path.join(home, f".claude-{letter}")):
+            return letter
+    raise AccountError("Every name from b to z is taken: give one, e.g.  phasekit account add work")
+
+
+def new_account_dir(name: str, home_dir: str | None = None) -> str:
+    """
+    The directory `phasekit account add <name>` logs into, created when missing. Refused: a name
+    that is not a plain word, a reserved one, or a directory that already holds a login.
+    """
+    home = accounts_home() if home_dir is None else home_dir
+    if not re.fullmatch(r"[\w.-]+", name) or name.startswith("."):
+        raise AccountError(f"'{name}' cannot name an account: use letters, digits, '-', '_' or '.'.")
+    if name.lower() == "main":
+        raise AccountError("'main' is the account in .claude itself: choose another name.")
+    if name.lower() in RESERVED_ACCOUNT_NAMES:
+        raise AccountError(f"'{name}' is a word phasekit account reads as a command: choose another name.")
+    directory = os.path.join(home, f".claude-{name}")
+    if os.path.exists(os.path.join(directory, ".credentials.json")) or account_email(directory):
+        who = account_email(directory)
+        raise AccountError(f"Account {name} already holds a login{f' ({who})' if who else ''}: {directory}. "
+                           f"To log it in again:  CLAUDE_CONFIG_DIR={directory} claude  then /login")
+    os.makedirs(directory, exist_ok=True)
+    return directory
+
+
+def login_new_account(name: str, directory: str, home_dir: str | None = None) -> AddedAccount | None:
+    """
+    Claude Code, interactive, on the new directory: the person logs in there (a new directory
+    starts with Claude's own setup, which asks for the login; `/login` does it otherwise), then
+    leaves it. Returns what the directory holds afterwards, None when no login was made.
+    """
+    exe = shutil.which("claude")
+    if not exe:
+        raise AccountError("No claude CLI on PATH: install Claude Code first.")
+    env = dict(os.environ)
+    env["CLAUDE_CONFIG_DIR"] = directory
+    subprocess.run([exe], env=env, check=False)  # the person's own terminal, in and out
+    email = account_email(directory)
+    login = account_login(directory)
+    if not email and not login:
+        return None
+    if not any(os.path.exists(os.path.join(directory, f)) for f in (".credentials.json", "projects")):
+        # A login kept in the system's keychain (macOS) leaves no credentials file: the folder
+        # Claude makes for conversations is what marks the directory as an account.
+        os.makedirs(os.path.join(directory, "projects"), exist_ok=True)
+    others = [a for a in claude_accounts(home_dir) if _trim_dir(a.dir) != _trim_dir(directory)]
+    twins = [a.name for a in others if login and ieq(account_login(a.dir), login)]
+    return AddedAccount(name=name, dir=directory, email=email, login=login, twins=twins)
+
+
 @dataclass
 class ProbeResult:
     account: str

@@ -83,6 +83,9 @@ set when the release is tagged.
 - Accounts are shown by the email of the login they hold (from Claude Code's `.claude.json`):
   the dashboard names them by it, `phasekit account` lists it beside the name, and
   `phasekit account <email>` switches to it (Python version).
+- `phasekit account add [<name>]` adds an account: it creates `.claude-<name>` (the next free
+  letter when no name is given), opens Claude Code on it to log in, then says which email the
+  directory holds and warns when that login is already another account's (Python version).
 - The dashboard says what a live run is waiting for (Python version): **now** reads
   "waiting for you" with the `phasekit reply` command and the deadline while the run waits
   for the owner (`escalationTimeoutHours`), and "waiting for a reset" with the account and

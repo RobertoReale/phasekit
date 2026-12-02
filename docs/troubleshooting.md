@@ -486,6 +486,15 @@ Accounts are shown by the email of the login they hold, as Claude Code keeps it 
 directory's `.claude.json`; `phasekit account ada@example.com` switches to that one, as its
 name does. (Python version.)
 
+**Adding an account.** `phasekit account add` creates the next free directory (`.claude-b`,
+`.claude-c`, ...; or `phasekit account add work` for `.claude-work`) and opens Claude Code on
+it: log in with the account to add (a new directory asks for it during Claude's setup;
+otherwise type `/login`), then leave with `/exit`. phasekit then says which email it holds, and
+warns when that login is already another account's, since two directories with one login share
+one allowance. Runs keep the account they use; with `"switchAccounts": true` they move to the new
+one when another is spent, or `phasekit account <name>` picks it now. As many accounts as you
+like can be added this way. (Python version.)
+
 The choice is stored in `~/.phasekit/account` and concerns phasekit only: interactive
 sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logged in once
 — start `claude` with `CLAUDE_CONFIG_DIR` pointing at it and run `/login`.

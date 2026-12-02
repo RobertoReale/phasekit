@@ -187,6 +187,58 @@ def one_login(home: Path, *dirs: str, login: str = "one-login") -> None:
         write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "%s" } }\n' % login)
 
 
+def python_only(phasekit) -> None:
+    if phasekit.impl != "python":
+        pytest.skip("account add is in the Python version only")
+
+
+def test_account_add_opens_claude_on_a_new_directory_to_log_in(empty_repo, phasekit, state):
+    # No name: the next free letter. The person logs in (the fake's PK_FAKE_LOGIN); the new
+    # account is listed with its email, and runs keep the account they had.
+    python_only(phasekit)
+    home = add_accounts(phasekit)
+    assert phasekit("account", "b").code == 0
+    r = phasekit("account", "add", env={"PK_FAKE_LOGIN": "ada@example.com"})
+    assert r.code == 0, r.output
+    assert "Account c added: ada@example.com" in r.output, r.output
+    assert "phasekit account c" in r.output, r.output
+    assert (home / ".claude-c" / ".credentials.json").exists()
+    assert listed(phasekit)["c"].startswith("c ada@example.com "), listed(phasekit)
+    assert state.account() == "b"
+    assert calls(phasekit) == [], "logging in is no run"
+
+
+def test_account_add_says_when_the_login_is_one_already_there(empty_repo, phasekit):
+    python_only(phasekit)
+    home = add_accounts(phasekit, ".claude")
+    one_login(home, ".claude", login="the-login")
+    r = phasekit("account", "add", "work", env={"PK_FAKE_LOGIN": "ada@example.com/the-login"})
+    assert r.code == 0, r.output
+    assert "Account work added: ada@example.com" in r.output, r.output
+    assert "same login as main: one allowance" in r.output, r.output
+    assert listed(phasekit)["work"].endswith("(same login as main: one allowance)"), listed(phasekit)
+
+
+def test_account_add_with_no_login_adds_nothing(empty_repo, phasekit):
+    python_only(phasekit)
+    add_accounts(phasekit, ".claude")
+    r = phasekit("account", "add", "work")
+    assert r.code == 1, r.output
+    assert "No login was made" in r.output and "phasekit account add work" in r.output, r.output
+    assert "work" not in listed(phasekit)
+
+
+def test_account_add_refuses_a_reserved_name_and_a_directory_with_a_login(empty_repo, phasekit):
+    python_only(phasekit)
+    add_accounts(phasekit)
+    for name, why in (("next", "reads as a command"), ("add", "reads as a command"), ("main", ".claude itself")):
+        r = phasekit("account", "add", name, env={"PK_FAKE_LOGIN": "ada@example.com"})
+        assert r.code == 1 and why in r.output, r.output
+    r = phasekit("account", "add", "b", env={"PK_FAKE_LOGIN": "ada@example.com"})
+    assert r.code == 1 and "already holds a login" in r.output, r.output
+    assert list(listed(phasekit)) == ["main", "b"]
+
+
 def test_directories_logged_in_to_one_subscription_share_its_allowance(empty_repo, phasekit, state):
     # main is spent; b holds the same login, so it is spent too, and says whose login it holds.
     # Choosing b by hand vouches for the login: neither is set aside any more.

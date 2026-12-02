@@ -201,6 +201,21 @@ def main():
         print('{"loggedIn": true, "authMethod": "claude.ai"}')
         return 0
 
+    # `claude` with no argument is the interactive session `phasekit account add` opens for a
+    # person to log in. PK_FAKE_LOGIN=<email>[/<uuid>] is that person: the login is written into
+    # CLAUDE_CONFIG_DIR as Claude Code keeps it. Unset, they leave without logging in. Not a call.
+    if not a:
+        who = env("PK_FAKE_LOGIN")
+        config = env("CLAUDE_CONFIG_DIR")
+        if who and config:
+            email, _, uuid_ = who.partition("/")
+            os.makedirs(config, exist_ok=True)
+            with open(os.path.join(config, ".claude.json"), "w", encoding="utf-8") as f:
+                json.dump({"oauthAccount": {"accountUuid": uuid_ or "u-" + email, "emailAddress": email}}, f)
+            with open(os.path.join(config, ".credentials.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+        return 0
+
     fake = env("PK_FAKE_DIR")
     calls = os.path.join(fake, "calls.txt")
     prompt = read_prompt(a, fake)

@@ -764,6 +764,8 @@ def run_account(args: argparse.Namespace) -> int:
     the one runs use. Needs no phasekit.json: accounts belong to the machine, not to a project.
     """
     write_host = gates_module.write_host
+    if args.phase and args.phase.lower() == "add":
+        return _add_account(args.item)
     if args.phase:
         try:
             picked = accounts_module.set_active_account(args.phase)
@@ -831,6 +833,47 @@ def run_account(args: argparse.Namespace) -> int:
             write_host(line.text.replace("  accounts ", "  usage    ", 1))
     write_host("")
     write_host("  Switch:  phasekit account <name or email>    or    phasekit account next")
+    write_host("  Add:     phasekit account add [<name>]   (Claude Code opens on it to log in)")
+    write_host("")
+    return 0
+
+
+def _add_account(name: str | None) -> int:
+    """
+    `account add [<name>]`: a new account directory (`.claude-<name>`, the next free letter when
+    no name is given), Claude Code opened on it for the person to log in, then what it holds.
+    Runs never switch to it here: `switchAccounts` finds it, or `phasekit account <name>` picks it.
+    """
+    write_host = gates_module.write_host
+    try:
+        name = name or accounts_module.next_account_name()
+        directory = accounts_module.new_account_dir(name)
+        write_host("")
+        write_host(f"  New account {name}: {directory}")
+        write_host("  Claude Code opens on it now. Log in with the account you want to add (a new")
+        write_host("  directory asks for it during Claude's setup; otherwise type /login), then leave")
+        write_host("  Claude with /exit.")
+        write_host("")
+        added = accounts_module.login_new_account(name, directory)
+    except accounts_module.AccountError as exc:
+        throw(str(exc))
+        return 1
+    write_host("")
+    if added is None:
+        write_host(f"  No login was made in {directory}: nothing was added.")
+        write_host(f"  Try again with:  phasekit account add {name}")
+        write_host("")
+        return 1
+    who = added.email or "a login with no email"
+    write_host(f"  Account {added.name} added: {who}  ({added.dir})")
+    if added.twins:
+        write_host(f"  It holds the same login as {', '.join(added.twins)}: one allowance, nothing gained by")
+        write_host("  switching between them. To add another subscription, log in again with")
+        write_host(f"  CLAUDE_CONFIG_DIR={added.dir} claude  then /login with another account.")
+    else:
+        write_host("  With \"switchAccounts\": true a run moves to it when another account is spent;")
+        write_host(f"  to use it now:  phasekit account {added.name}")
+    write_host("  See every account and what each has used:  phasekit account -Live")
     write_host("")
     return 0
 
