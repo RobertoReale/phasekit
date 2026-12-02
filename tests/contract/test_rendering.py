@@ -513,3 +513,22 @@ def test_a_finished_sequence_says_where_it_was_hard(sandbox, phasekit):
     assert "  reviewed  A.2 x2" in lines, out
     assert "  arbiter   asked at A.3" in lines, out
     assert any(line.startswith("  used      ") for line in lines), out
+
+
+@pytest.mark.area("forecast", "runs")
+def test_a_target_stopped_minutes_ago_is_not_running(sandbox, phasekit):
+    # The run stopped at A.2 a minute ago, its log written just before: with no runner left,
+    # nothing runs it, and nothing unmarked is running either.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 28, 0))
+    stop = logs / "auto-stopped.txt"
+    write(stop, "Stopped at A.2.\nWhy: the independent review rejected A.2 (after 2 fix rounds).\n")
+    at = datetime(2026, 6, 10, 10, 29, 0).timestamp()
+    os.utime(stop, (at, at))
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    now = [line for line in out.splitlines() if line.startswith("  now ")]
+    assert len(now) == 1 and now[0].endswith("quiet for 2m"), out
+    assert "unmarked" not in out and "running 2m" not in out, out
+    assert "  STOPPED   10/06 10:29" in out, out

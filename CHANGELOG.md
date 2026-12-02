@@ -103,6 +103,9 @@ set when the release is tagged.
   directory holding the login, a switch passes over them, choosing one by hand clears them
   all, the dashboard shows them on one line, and `phasekit account` marks the twin
   (Python version).
+- Right after a stop, the target the run stopped at no longer shows as "running" (its log was
+  written minutes before), nor the runner as "unmarked - something is running": with no runner
+  left it is quiet, or committed and not merged (Python version).
 - The dashboard's clock no longer runs on after a run ended: a finished or stopped run shows
   `ran <start> to <end> (<duration>)` instead of a `since` whose elapsed time kept growing
   (Python version).

@@ -907,6 +907,9 @@ def _park(rows: list[Row], stop: Stop | None, paused: Any, runner: RunnerState |
         for r in rows:
             if r.state == "merging":
                 r.state = "parked"
+            elif r.state == "running" and (runner is None or runner.here):
+                # Its log was written in the minutes before the stop: nothing runs it now.
+                r.state = "parked" if r.commits > 0 else "stalled"
     if paused is not None:
         for r in rows:
             if _in(r.state, "running", "merging"):
