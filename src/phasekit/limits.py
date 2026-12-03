@@ -218,14 +218,16 @@ def _add_content(path: str, value: str) -> None:
 
 
 def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
-                        switch_accounts: bool = False) -> None:
+                        switch_accounts: bool = False, watch_claude: bool = False) -> None:
     """
     Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
     a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
     does not read as a dead run. With `account`, choosing another one with `phasekit account`
     (or another login appearing in its directory) ends the wait at the next look. With
     `switch_accounts`, every account is looked at: one whose record no longer applies is chosen
-    and the wait ends, said in the log and the journal (2026-11-21).
+    and the wait ends, said in the log and the journal (2026-11-21). With `watch_claude` (a
+    fallback model's wait, Python version only), a Claude account that is usable again ends the
+    wait too: it is made the active one and named in LIMITS.claude_account_back.
     """
     last_note = datetime.now()
     account_dir = None
@@ -237,6 +239,19 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
         left = (deadline - datetime.now()).total_seconds()
         if left <= 0:
             break
+        if watch_claude:
+            usable = accounts.usable_claude_account()
+            if usable is not None:
+                if not ieq(accounts.active_account().name, usable.name):
+                    accounts.set_active_account(usable.name)
+                LIMITS.claude_account_back = usable.name
+                note = (f"{NOTE_MARKER} Claude account {usable.name} is usable again - ending the wait on the "
+                        "fallback model and going back to Claude now.")
+                write_host(note)
+                if log_path:
+                    _add_content(log_path, note)
+                write_auto_progress(f"  Claude account {usable.name} is usable again - the fallback's wait ends")
+                break
         if account:
             switched_to = accounts.chosen_account_name()
             if switched_to and not ieq(switched_to, account):
@@ -527,6 +542,12 @@ class LimitState:
     limit_fallback_pending: bool = False  # $script:LimitFallbackPending
     limit_fallback_list: list[str] | None = field(default=None)  # $script:LimitFallbackList
     last_stop_reason: str = ""  # $script:LastStopReason
+    # Python version only. Set by `phasekit auto` while the last model of limitFallback waits out
+    # its own reset for a target that started on Claude: the wait then watches the Claude
+    # accounts too, and ends as soon as one is usable, so the target goes back to Claude instead
+    # of waiting hours for the fallback's quota (2026-12-03: a 4h50m wait with an account free).
+    watch_claude_accounts: bool = False
+    claude_account_back: str = ""  # the account found usable, which ended that wait
 
 
 LIMITS = LimitState()
@@ -840,10 +861,16 @@ class _Retries:
             return True
         return False
 
-    def _wait_and_resume(self, reason: str, signal: str) -> int:
-        """A dropped connection or a spent allowance: wait, keeping the machine awake, then resume."""
+    def _wait_and_resume(self, reason: str, signal: str) -> int | None:
+        """
+        A dropped connection or a spent allowance: wait, keeping the machine awake, then resume.
+        None when the wait of a fallback model ended because a Claude account is usable again:
+        the run stops here, and `phasekit auto` takes the target back to Claude.
+        """
         cfg = self.cfg
         wait_account = ""
+        watch_claude = (reason != "transient" and LIMITS.watch_claude_accounts
+                        and not ieq(agent.AGENT.backend, "claude"))
         if reason == "transient":
             wait = min(5, self.attempt)
             note = (f"{NOTE_MARKER} Connection dropped. Waiting {wait} min, resuming at "
@@ -876,15 +903,18 @@ class _Retries:
                                     "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
                                     "machine": socket.gethostname()}) + "\n")
         set_machine_awake()
+        LIMITS.claude_account_back = ""
         try:
             wait_until_deadline(deadline, self.log_path,
                                 "" if reason == "transient" else wait_account,
-                                switch_accounts=ps_truthy(cfg.switch_accounts))
+                                switch_accounts=ps_truthy(cfg.switch_accounts), watch_claude=watch_claude)
         finally:
             set_machine_awake(off=True)
             with contextlib.suppress(OSError):
                 os.remove(marker)
 
+        if LIMITS.claude_account_back:
+            return None
         return self.run(_resume(self.live))
 
 

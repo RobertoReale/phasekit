@@ -716,6 +716,32 @@ class _Sequence:
 
     # --- limitFallback -----------------------------------------------------------------------
 
+    def _back_to_claude(self, home_model: Any, home_effort: Any, home_session: str | None, account: str) -> int:
+        """
+        The fallback's wait ended because a Claude account is usable again: the step goes back to
+        the model it started on, in its own conversation when that was a Claude one (else in a
+        fresh session over the branch, told it is a continuation). Python version only.
+        """
+        cfg, state = self.cfg, limits_module.LIMITS
+        phase = ps_str(self.phase)
+        self.model, self.effort = home_model, home_effort
+        home_spec = home_model if ps_truthy(home_model) else cfg.model
+        back = models_module.format_model_label(home_spec, home_effort if ps_truthy(home_effort) else cfg.effort)
+        write_auto_progress(f"{phase} : account {account} is usable again - back to {back}")
+        state.allow_limit_fallback = True
+        state.limit_fallback_pending = False
+        if home_session and not re.match(r"(?i)^agy:", home_session):
+            streams_module.STATE.session_id = home_session
+            with contextlib.suppress(Exception):
+                Path(prompt_module.session_file(cfg, phase)).write_bytes((home_session + os.linesep).encode("utf-8"))
+            return self.run_resuming("continue")
+        self.extra_prompt = ("The session on the fallback model stopped to wait for its quota, in the middle of the "
+                             "task; a Claude account is usable again. You continue it; nothing of its work is lost.")
+        try:
+            return self.run_resuming("finish")
+        finally:
+            self.extra_prompt = ""
+
     def run_with_fallback(self, run_mode: str, note: str = "") -> FallbackResult:
         """
         Invoke-RunWithFallback: one step of a target with limitFallback behind it. When every
@@ -787,7 +813,23 @@ class _Sequence:
                         break
                     write_auto_progress(f"{phase} : limitFallback exhausted - waiting for the reset on {source}")
                     state.allow_limit_fallback = False
-                    code = self.run_resuming("continue")
+                    # A step that started on Claude watches the Claude accounts while the fallback
+                    # waits out its own quota: the first one usable again ends that wait.
+                    home_backend = models_module.agent_backend(ps_str(home_spec))
+                    state.watch_claude_accounts = (ieq(home_backend, "claude")
+                                                   and not ieq(models_module.agent_backend(ps_str(current)), "claude"))
+                    state.claude_account_back = ""
+                    try:
+                        code = self.run_resuming("continue")
+                    finally:
+                        state.watch_claude_accounts = False
+                    if state.claude_account_back:
+                        code = self._back_to_claude(home_model, home_effort, home_session, state.claude_account_back)
+                        state.claude_account_back = ""
+                        handed_over = False
+                        if state.limit_fallback_pending:
+                            continue
+                        break
                     # The last fallback's login can go while it waits for its reset: then the step
                     # goes back to where it started, as above.
                     if code != 0 and state.last_stop_reason == "auth" and gone(ps_str(current)):

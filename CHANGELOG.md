@@ -121,6 +121,12 @@ set when the release is tagged.
 
 ### Fixed
 
+- A run that had handed over to the `limitFallback` model and then met the fallback's own
+  limit waited for the fallback's reset (days, for a weekly limit) even when a Claude account
+  became usable again hours earlier. The wait now polls the Claude accounts and, as soon as one
+  is usable, switches to it and resumes the target on the home model. An account whose weekly
+  window is read as spent (`~/.phasekit/account-readings.json`) also counts as limited until
+  its reset, so it is not switched to (Python version).
 - Two account directories logged in to the same subscription were treated as two
   allowances: `switchAccounts` moved from a spent account to its twin, met the same limit and
   waited anyway, and the dashboard listed the same login twice. A limit now sets aside every

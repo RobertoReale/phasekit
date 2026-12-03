@@ -355,11 +355,42 @@ def read_account_limits(accounts: list[Account] | None = None) -> CaseInsensitiv
         limits[name] = r.until
         if r.login or now:
             spent_logins.append((r.login or now, r.until))
+    # Python version only: a window read as full (the shared readings) is spent until it resets,
+    # whatever a record says. A record holds the 5-hour reset a stop announced; a full weekly
+    # window outlasts it by days, and an account chosen at that 5-hour reset only met the limit
+    # again (2026-12-03).
+    now_unix = datetime.now().timestamp()
+    for name, windows in read_shared_readings(now_unix, accounts).items():
+        full = [r.resets_at for r in windows.values() if r.pct >= 1.0 and r.resets_at > now_unix]
+        if full:
+            spent_logins.append((logins.get(name, ""), datetime.fromtimestamp(max(full))))
+            until = datetime.fromtimestamp(max(full))
+            if name not in limits or limits[name] < until:
+                limits[name] = until
     for login, until in spent_logins:
+        if not login:
+            continue
         for a in accounts:
             if ieq(logins[a.name], login) and (a.name not in limits or limits[a.name] < until):
                 limits[a.name] = until
     return limits
+
+
+def usable_claude_account(home_dir: str | None = None) -> Account | None:
+    """
+    The Claude account a run can use right now: the active one when its allowance is not known
+    to be spent, else the next free one (select_free_account). None when every one is spent.
+    Python version only.
+    """
+    accounts = claude_accounts(home_dir)
+    if not accounts:
+        return None
+    active = active_account(home_dir)
+    limits = read_account_limits(accounts)
+    mine = next((a for a in accounts if ieq(a.name, active.name)), None)
+    if mine is not None and not (mine.name in limits and limits[mine.name] > datetime.now()):
+        return mine
+    return select_free_account(active.name, home_dir)
 
 
 def clear_account_limits(name: str, accounts: list[Account] | None = None) -> None:
