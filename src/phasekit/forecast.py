@@ -21,7 +21,7 @@ from typing import Any
 
 from phasekit import accounts as accounts_module
 from phasekit.auto import RunnerState, _process_start, runner_state
-from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.config import Config, ps_str, ps_truthy, resolve_date_format
 from phasekit.git import RepoSnapshot, repo_snapshot, safe_name, target_done
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import SequenceEntry, agent_backend, auto_sequence, resolve_target_model
@@ -70,6 +70,62 @@ DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 # Every reset shown on screen carries the full date (day/month/year) alongside the weekday and time.
 RESET_FMT = "ddd dd/MM/yyyy HH:mm"
+
+
+@dataclass(frozen=True)
+class DateFormats:
+    """Resolved format strings for every date rendered by dashboard, forecast, and account."""
+
+    stamp: str
+    forecast: str
+    reset: str
+    read_same_day: str
+    read_other_day: str
+    wait_same_day: str
+    wait_other_day: str
+    range_same_day: str
+
+
+DEFAULT_DATE_FORMATS = DateFormats(
+    stamp="dd/MM HH:mm",
+    forecast="ddd dd/MM HH:mm",
+    reset=RESET_FMT,
+    read_same_day="HH:mm",
+    read_other_day="ddd HH:mm",
+    wait_same_day="HH:mm",
+    wait_other_day="dd/MM HH:mm",
+    range_same_day="HH:mm",
+)
+
+
+def date_formats(spec: str = "") -> DateFormats:
+    """Return the DateFormats for a user-supplied preset/pattern, or the defaults when empty."""
+    resolved = resolve_date_format(spec)
+    if not resolved:
+        return DEFAULT_DATE_FORMATS
+    if "HH" in resolved or "mm" in resolved:
+        return DateFormats(
+            stamp=resolved,
+            forecast=resolved,
+            reset=resolved,
+            read_same_day=resolved,
+            read_other_day=resolved,
+            wait_same_day=resolved,
+            wait_other_day=resolved,
+            range_same_day="HH:mm",
+        )
+    with_time = f"{resolved} HH:mm"
+    with_day = with_time if "ddd" in resolved else f"ddd {with_time}"
+    return DateFormats(
+        stamp=with_time,
+        forecast=with_day,
+        reset=with_day,
+        read_same_day=with_time,
+        read_other_day=with_time,
+        wait_same_day=with_time,
+        wait_other_day=with_time,
+        range_same_day="HH:mm",
+    )
 
 
 def invariant(at: datetime, fmt: str) -> str:
@@ -452,26 +508,28 @@ class Line:
     colour: str
 
 
-def _forecast_range(forecast: Forecast) -> str:
+def _forecast_range(forecast: Forecast, fmts: DateFormats = DEFAULT_DATE_FORMATS) -> str:
     """The quickest and the slowest walk, as precise as tells them apart: times on one day."""
     assert forecast.quick is not None and forecast.slow is not None
     quick, slow = to_local(forecast.quick.finish), to_local(forecast.slow.finish)
-    fmt = "HH:mm" if quick.date() == slow.date() else "ddd dd/MM HH:mm"
+    fmt = fmts.range_same_day if quick.date() == slow.date() else fmts.forecast
     first, last = invariant(quick, fmt), invariant(slow, fmt)
     return "" if first == last else f"   (between {first} and {last})"
 
 
-def format_forecast_lines(forecast: Forecast | None, walking: bool = True) -> list[Line]:
+def format_forecast_lines(forecast: Forecast | None, walking: bool = True,
+                          date_format: str = "") -> list[Line]:
     """
     Format-ForecastLines: when it ends, and how full each allowance window is. With nothing
     walking the sequence the date is when it would end if started now, and says so.
     """
     if forecast is None or forecast.typical is None:
         return []
-    when = invariant(to_local(forecast.typical.finish), "ddd dd/MM HH:mm")
+    fmts = date_formats(date_format)
+    when = invariant(to_local(forecast.typical.finish), fmts.forecast)
     head = (f"ends ~{when} at the typical pace" if walking
             else f"would end ~{when} if started now - nothing is running")
-    lines = [Line(f"  forecast  {head}{_forecast_range(forecast)}", "Green")]
+    lines = [Line(f"  forecast  {head}{_forecast_range(forecast, fmts)}", "Green")]
     parts: list[str] = []
     for kind, label in (("five_hour", "5h"), ("seven_day", "week")):
         a = forecast.allowance.get(kind)
@@ -481,7 +539,7 @@ def format_forecast_lines(forecast: Forecast | None, walking: bool = True) -> li
             continue
         reset = ""
         if a.resets_at is not None:
-            reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), RESET_FMT)
+            reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), fmts.reset)
         parts.append(f"{label} {net_percent0(a.used)} used{reset}")
     after = {"fallback": "; when spent, limitFallback takes over, so the forecast waits for no reset",
              "account": "; a free account takes over now"}.get(forecast.elsewhere.lower(), "")
@@ -493,11 +551,13 @@ def format_forecast_lines(forecast: Forecast | None, walking: bool = True) -> li
 def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]],
                          accounts: list[accounts_module.Account] | None = None, active: str = "",
                          limits: CaseInsensitiveDict[datetime] | None = None,
-                         now: datetime | None = None) -> list[Line]:
+                         now: datetime | None = None,
+                         date_format: str = "") -> list[Line]:
     """
     Format-AccountLines: for each account, Claude's own readings - each window's share and reset,
     and when the latest was made - the record of a spent account, and which one runs use.
     """
+    fmts = date_formats(date_format)
     accounts = accounts_module.claude_accounts() if accounts is None else accounts
     limits = accounts_module.read_account_limits() if limits is None else limits
     now = phasekit_now() if now is None else now
@@ -545,7 +605,7 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
         for key, label in windows:
             r = mine.get(key)
             if r:
-                reset = invariant(to_local(from_unix(r.resets_at)), RESET_FMT)
+                reset = invariant(to_local(from_unix(r.resets_at)), fmts.reset)
                 if r.resets_at <= now_unix and last_read is not None and last_read > r.resets_at:
                     # Read again after its reset without it: nothing has been used in it since.
                     texts.append(f"{label:<{label_width}} {usage_bar(0)}   0%  reset {reset}")
@@ -563,7 +623,7 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
             at = to_local(from_unix(latest))
             old = (now - at).total_seconds() > STALE_READING_HOURS * 3600
             stale = stale or old
-            texts[-1] += "   read " + invariant(at, "HH:mm" if at.date() == now.date() else "ddd HH:mm")
+            texts[-1] += "   read " + invariant(at, fmts.read_same_day if at.date() == now.date() else fmts.read_other_day)
             if old:
                 texts[-1] += ", old"
         else:
@@ -571,7 +631,7 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
             texts.append("no reading yet")
         until = max((limits[m] for m in group if m in limits), default=None)
         if until is not None and until > now:
-            texts[-1] += "   set aside until " + invariant(until, RESET_FMT)
+            texts[-1] += "   set aside until " + invariant(until, fmts.reset)
         mark = "*" if any(ieq(m, active) for m in group) else " "
         head = "  accounts " if index == 0 else "           "
         colour = "Yellow" if spent else "DarkGray"

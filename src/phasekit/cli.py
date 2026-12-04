@@ -100,6 +100,7 @@ OPTIONS: tuple[Option, ...] = (
     Option("Force", "switch"),
     Option("Live", "switch"),
     Option("All", "switch"),
+    Option("DateFormat", "string"),
 )
 
 _BY_PWSH_NAME: dict[str, Option] = {o.name.lower(): o for o in OPTIONS}
@@ -787,6 +788,15 @@ def run_account(args: argparse.Namespace) -> int:
         write_host("")
         return 0
 
+    date_fmt = getattr(args, "date_format", None) or ""
+    if not date_fmt and config_module.find_config():
+        with contextlib.suppress(config_module.ConfigError):
+            date_fmt = config_module.load_config(getattr(args, "config", None) or None).date_format
+    try:
+        fmts = forecast_module.date_formats(date_fmt)
+    except config_module.ConfigError as exc:
+        throw(str(exc))
+        return 1
     active = accounts_module.active_account()
     accounts = accounts_module.claude_accounts()
     limits = accounts_module.read_account_limits()
@@ -814,7 +824,7 @@ def run_account(args: argparse.Namespace) -> int:
             how = "   <- runs use this (CLAUDE_CONFIG_DIR)"
         spent = ""
         if a.name in limits and limits[a.name] > now:
-            back = forecast_module.invariant(limits[a.name], forecast_module.RESET_FMT)
+            back = forecast_module.invariant(limits[a.name], fmts.reset)
             spent = f"   (allowance spent, back ~{back})"
         email = f"{emails[a.name]:<{email_width}}  " if email_width else ""
         twin = f"   (same login as {twin_of[a.name]}: one allowance)" if a.name in twin_of else ""
@@ -828,7 +838,8 @@ def run_account(args: argparse.Namespace) -> int:
         except Exception:
             readings = plan_module.CaseInsensitiveDict()
         lines = forecast_module.format_account_lines(readings, accounts=accounts, active=active.name,
-                                                     limits=plan_module.CaseInsensitiveDict(), now=at)
+                                                     limits=plan_module.CaseInsensitiveDict(), now=at,
+                                                     date_format=date_fmt)
         write_host("")
         for line in lines:
             write_host(line.text.replace("  accounts ", "  usage    ", 1))
@@ -1092,6 +1103,12 @@ def run_forecast(args: argparse.Namespace) -> int:
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
+    date_fmt = getattr(args, "date_format", None) or cfg.date_format
+    try:
+        forecast_module.date_formats(date_fmt)
+    except config_module.ConfigError as exc:
+        throw(str(exc))
+        return 1
     frame = _frame_or_throw(cfg, args.targets)
     if frame is None:
         return 1
@@ -1107,7 +1124,7 @@ def run_forecast(args: argparse.Namespace) -> int:
     if frame.remaining == 0:
         out += ["  Nothing left: every target in the sequence has landed.", ""]
     else:
-        lines = forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking)
+        lines = forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking, date_format=date_fmt)
         if not lines:
             out += ["  No estimate yet: no finished target has a priced log to measure.", ""]
         else:
@@ -1130,11 +1147,11 @@ class _NullMethodCall(Exception):
     """pwsh's "You cannot call a method on a null-valued expression.", mid-screen."""
 
 
-def _wall(ticks: int | None) -> str:
-    """`.ToString('dd/MM HH:mm')` of a time kept as ticks."""
+def _wall(ticks: int | None, fmt: str = "dd/MM HH:mm") -> str:
+    """`.ToString(fmt)` of a time kept as ticks."""
     if ticks is None:
         raise _NullMethodCall("You cannot call a method on a null-valued expression.")
-    return forecast_module.invariant(usage_module.from_ticks(ticks), "dd/MM HH:mm")
+    return forecast_module.invariant(usage_module.from_ticks(ticks), fmt)
 
 
 def screen_width() -> int:
@@ -1147,22 +1164,24 @@ def screen_width() -> int:
     return min(max(shutil.get_terminal_size((80, 24)).columns, 60), 160)
 
 
-def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80) -> None:
+def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80,
+                   date_format: str = "") -> None:
     """
     Show-Dashboard: one screen, on purpose - how far, what now, how much longer. The lines go
     into `out`, so a failure half-way still leaves what was drawn before it. `width` is the
     screen's (screen_width): the header's clock sits at its edge, the phases wrap inside it.
     """
+    fmts = forecast_module.date_formats(date_format)
     pct = int(usage_module.round_even(100 * frame.done_count / frame.total)) if frame.total > 0 else 0
-    stamp = forecast_module.invariant(frame.now, "dd/MM HH:mm")
+    stamp = forecast_module.invariant(frame.now, fmts.stamp)
     out += ["", f"  phasekit  {frame.name}" + f"{stamp:>{max(1, width - 18 - len(frame.name))}}", "",
             "  " + progress_bar(frame.done_count, frame.total, 50) + f"   {frame.done_count} / {frame.total}   {pct}%",
             ""]
 
-    _dashboard_now(frame, out)
+    _dashboard_now(frame, out, fmts)
     if frame.spend and frame.spend.requests > 0:
         out.append("  so far    " + usage_module.format_spend_line(frame.spend))
-    _dashboard_runner(frame, out)
+    _dashboard_runner(frame, out, fmts)
 
     queued = [r.target for r in frame.rows if r.state == "queued"][:3]
     if queued:
@@ -1179,16 +1198,18 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
 
     _dashboard_pace(frame, out)
 
-    out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking)]
+    out += [line.text for line in forecast_module.format_forecast_lines(frame.forecast, walking=frame.walking,
+                                                                         date_format=date_format)]
 
     # The run's own clock, then the accounts it runs on: the run first, the machine after.
     if frame.started is not None:
         took = usage_module.format_duration(frame.elapsed)
         if frame.ended is not None:
-            out.append(f"  ran       {_wall(frame.started)} to {_wall(frame.ended)}   ({took})")
+            out.append(f"  ran       {_wall(frame.started, fmts.stamp)} to {_wall(frame.ended, fmts.stamp)}   ({took})")
         else:
-            out.append(f"  since     {_wall(frame.started)}   ({took} elapsed)")
-    accounts = forecast_module.format_account_lines(frame.readings, active=frame.account, now=frame.now)
+            out.append(f"  since     {_wall(frame.started, fmts.stamp)}   ({took} elapsed)")
+    accounts = forecast_module.format_account_lines(frame.readings, active=frame.account, now=frame.now,
+                                                    date_format=date_format)
     if accounts:
         out.append("")
         out += [line.text for line in accounts]
@@ -1210,10 +1231,10 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
         why = [t for t in frame.stop.text if re.match(r"^Why:", t, re.IGNORECASE)][:1]
         text = why[0] if why else "see auto-stopped.txt"
         if frame.stop.stale:
-            out += [f"  note      a stop marker from {_wall(frame.stop.when)} is still lying around, but work has ",
+            out += [f"  note      a stop marker from {_wall(frame.stop.when, fmts.stamp)} is still lying around, but work has ",
                     "            happened since — the next sequence clears it."]
         else:
-            out += [f"  STOPPED   {_wall(frame.stop.when)}  {limit_text(text, 60)}",
+            out += [f"  STOPPED   {_wall(frame.stop.when, fmts.stamp)}  {limit_text(text, 60)}",
                     f"            full reason: {gates_module.join_path(frame.log_dir, 'auto-stopped.txt')}"]
     out.append("")
 
@@ -1301,7 +1322,8 @@ def _dashboard_summary(frame: forecast_module.Frame, out: list[str], width: int 
         out.append("  arbiter   asked at " + _named_list([r.target for r in asked]))
 
 
-def _dashboard_waiting(frame: forecast_module.Frame, out: list[str]) -> bool:
+def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
+                       fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> bool:
     """
     Show-Dashboard's "now" while a live run waits: for the owner's answer, for a usage limit to
     reset, or for a dropped connection. Such a run writes little for a long while and would
@@ -1313,7 +1335,9 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str]) -> bool:
     row = next((r for r in frame.rows if r.target.casefold() == w.target.casefold()), None)
     label = limit_text(row.label, 43) if row else ""
     left = max(0.0, (w.until - frame.now.replace(tzinfo=None)).total_seconds() / 60)
-    until = forecast_module.invariant(w.until, "dd/MM HH:mm" if w.until.date() != frame.now.date() else "HH:mm")
+    until = forecast_module.invariant(
+        w.until, fmts.wait_other_day if w.until.date() != frame.now.date() else fmts.wait_same_day
+    )
     if w.kind == "owner":
         out += [f"  now       {w.target:<6}{label:<44}waiting for you",
                 f'            answer by {until}:  phasekit reply {w.target} -Text "..."',
@@ -1334,9 +1358,10 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str]) -> bool:
     return True
 
 
-def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
+def _dashboard_now(frame: forecast_module.Frame, out: list[str],
+                   fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> None:
     """Show-Dashboard's "now": what is waiting, merging, running or quiet, or nothing."""
-    if _dashboard_waiting(frame, out):
+    if _dashboard_waiting(frame, out, fmts):
         return
     now_ticks = usage_module.ticks_of(frame.now)
     running = [r for r in frame.rows if r.state == "running"]
@@ -1373,7 +1398,8 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str]) -> None:
         out.append("  now       nothing running")
 
 
-def _dashboard_runner(frame: forecast_module.Frame, out: list[str]) -> None:
+def _dashboard_runner(frame: forecast_module.Frame, out: list[str],
+                      fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> None:
     """
     Show-Dashboard's "runner". Everything above it outlives the process that wrote it: this
     line tells a killed run apart.
@@ -1388,10 +1414,10 @@ def _dashboard_runner(frame: forecast_module.Frame, out: list[str]) -> None:
     elif rn and rn.alive:
         if rn.started is None:
             raise _NullMethodCall("You cannot call a method on a null-valued expression.")
-        out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, 'dd/MM HH:mm')}")
+        out.append(f"  runner    process {rn.pid}, since {forecast_module.invariant(rn.started, fmts.stamp)}")
     elif frame.paused is not None:
         where = f" at {frame.paused.target}" if frame.paused.target else ""
-        when = f" since {forecast_module.invariant(frame.paused.since, 'dd/MM HH:mm')}" if frame.paused.since else ""
+        when = f" since {forecast_module.invariant(frame.paused.since, fmts.stamp)}" if frame.paused.since else ""
         out.append(f"  runner    PAUSED{where}{when} — phasekit resume carries on")
     elif frame.live:
         out.append("  runner    unmarked — something is running that did not leave a mark")
@@ -1446,12 +1472,19 @@ def run_dashboard(args: argparse.Namespace) -> int:
         return 1
     # Pin the resolved path: a watch that re-read by name could find a different config.
     config_path = cfg.config_path
+    date_fmt = getattr(args, "date_format", None) or cfg.date_format
+    try:
+        forecast_module.date_formats(date_fmt)
+    except config_module.ConfigError as exc:
+        throw(str(exc))
+        return 1
     drawn = False
     while True:
         if args.watch:
             # A half-written config is normal mid-save: keep the last good one.
             with contextlib.suppress(config_module.ConfigError):
                 cfg = config_module.load_config(config_path)
+            date_fmt = getattr(args, "date_format", None) or cfg.date_format
         frame = _frame_or_throw(cfg, args.targets)
         if frame is None:
             return 1
@@ -1465,7 +1498,7 @@ def run_dashboard(args: argparse.Namespace) -> int:
             drawn = True
         out: list[str] = []
         try:
-            show_dashboard(frame, out, screen_width())
+            show_dashboard(frame, out, screen_width(), date_format=date_fmt)
         except _NullMethodCall as exc:
             write_stdout("".join(f"{line}\n" for line in out))
             throw(str(exc))

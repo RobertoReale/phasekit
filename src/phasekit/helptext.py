@@ -39,6 +39,7 @@ phasekit — plan-driven, unattended agent runs
 Options
   -Detach          run in a process that survives this terminal closing, then follow it
   -Watch           dashboard: redraw every 20s instead of printing once
+  -DateFormat      dashboard, forecast, account: date format ("dmy", "mdy", "iso", or custom)
   -Json            forecast: print the estimate as JSON, for another tool to read
   -Live            doctor: also one tiny read-only agy run (spends a little quota)
                    account: one tiny Haiku call per account, for its usage now

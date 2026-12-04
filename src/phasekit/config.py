@@ -30,6 +30,29 @@ _SPEC = re.compile(r"^(agy:)?[\w.-]+(/[\w-]+)?$")
 _FLOAT = re.compile(r"^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$")
 _INT = re.compile(r"^\s*[+-]?\d+\s*$")
 
+# Named presets for "dateFormat" in phasekit.json and -DateFormat on the CLI.
+DATE_FORMAT_PRESETS: dict[str, str] = {
+    "dmy": "dd/MM/yyyy",
+    "mdy": "MM/dd/yyyy",
+    "iso": "yyyy-MM-dd",
+}
+
+
+def resolve_date_format(value: Any) -> str:
+    """Resolve a preset ("dmy", "mdy", "iso") or validate a custom date format string."""
+    text = ps_str(value).strip()
+    if not text:
+        return ""
+    preset = DATE_FORMAT_PRESETS.get(text.lower())
+    if preset is not None:
+        return preset
+    if not any(tok in text for tok in ("yyyy", "dd", "MM")):
+        raise _fail(
+            f"\"dateFormat\" is '{text}'. Use \"dmy\", \"mdy\", \"iso\", or a format with "
+            'dd, MM, yyyy (for example "dd/MM/yyyy HH:mm").'
+        )
+    return text
+
 
 class ConfigError(Exception):
     """A phasekit.json that cannot be used. str() is the message pwsh throws."""
@@ -55,6 +78,8 @@ class Config:
     branch_prefix: Any = "plan/phase-"
     # Empty on purpose: the main branch is detected from the repository.
     main_branch: Any = ""
+    # Empty keeps the default dashboard formats; "dmy", "mdy", "iso", or a custom pattern.
+    date_format: str = ""
     require_clean_tree: bool = True
     max_retries: int = 6
     wait_minutes: int = 20
@@ -278,6 +303,8 @@ def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
         if mode not in ("full", "fast"):
             raise _fail(f"\"verify\" is '{ps_str(raw['verify'])}'. It must be \"full\" or \"fast\".")
         cfg.verify = mode
+    if "dateFormat" in raw and ps_truthy(raw["dateFormat"]):
+        cfg.date_format = resolve_date_format(raw["dateFormat"])
 
 
 def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:

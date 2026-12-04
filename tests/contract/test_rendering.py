@@ -563,3 +563,68 @@ def test_dashboard_shows_exact_reset_date_for_allowance_and_set_aside(sandbox, p
     assert "5h 25% used, resets Wed 10/06/2026 12:00" in allowance[0], allowance[0]
     assert "week 14% used, resets Sat 13/06/2026 12:00" in allowance[0], allowance[0]
     assert any("set aside until Thu 11/06/2026 04:52" in line for line in out.splitlines()), out
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_user_can_choose_date_format_in_config_and_cli(sandbox, phasekit):
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    for d in (".claude", ".claude-b"):
+        write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
+    a1 = "\n".join([
+        "[phasekit] account main",
+        '{"type":"system","subtype":"init","session_id":"s"}',
+        '{"type":"assistant","request_id":"r1","timestamp":"%s","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":1}}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 20, 0)),
+        '{"type":"assistant","request_id":"r2","timestamp":"%s","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":2000,"output_tokens":1}}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 30, 0)),
+        unified_event(0.25, 0.14),
+        '{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":2.4,"timestamp":"%s","usage":{"input_tokens":20,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":500}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 40, 0)),
+    ]) + "\n"
+    put_log(logs / "phase-A.1-20260610-091500.log", a1, datetime(2026, 6, 10, 9, 40, 0))
+    write(phasekit.home / "account-limits.json",
+          json.dumps({"b": {"until": local_iso(datetime(2026, 6, 11, 4, 52, 0)), "login": None}}))
+    stop = logs / "auto-stopped.txt"
+    write(stop, "Stopped at A.2.\nWhy: gate failed.\n")
+    at = datetime(2026, 6, 10, 10, 0, 0).timestamp()
+    os.utime(stop, (at, at))
+
+    # 1. Preset "iso" in phasekit.json applies to every date on the dashboard.
+    cfg = json.loads((repo / "phasekit.json").read_text(encoding="utf-8"))
+    cfg["dateFormat"] = "iso"
+    write(repo / "phasekit.json", json.dumps(cfg, indent=2) + "\n")
+
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    assert "2026-06-10 10:30" in out, out
+    assert "  ran       2026-06-10 09:15 to 2026-06-10 10:00" in out, out
+    assert "  STOPPED   2026-06-10 10:00" in out, out
+    assert "forecast  would end ~Wed 2026-06-10 11:26" in out, out
+    assert "5h 25% used, resets Wed 2026-06-10 12:00" in out, out
+    assert "week 14% used, resets Sat 2026-06-13 12:00" in out, out
+    assert "resets Wed 2026-06-10 12:00" in out, out
+    assert "read 2026-06-10 09:30" in out, out
+    assert "set aside until Thu 2026-06-11 04:52" in out, out
+
+    # 2. CLI -DateFormat overrides phasekit.json (preset "mdy" on forecast and custom pattern on dashboard/account).
+    code, f_out = render(phasekit, "forecast", "-DateFormat", "mdy", env=frozen())
+    assert code == 0, f_out
+    assert "resets Wed 06/10/2026 12:00" in f_out, f_out
+    assert "resets Sat 06/13/2026 12:00" in f_out, f_out
+
+    code, c_out = render(phasekit, "dashboard", "-DateFormat", "dd.MM.yyyy HH:mm", env=frozen())
+    assert code == 0, c_out
+    assert "10.06.2026 10:30" in c_out, c_out
+    assert "resets 10.06.2026 12:00" in c_out, c_out
+    assert "set aside until 11.06.2026 04:52" in c_out, c_out
+
+    code, a_out = render(phasekit, "account", "-DateFormat", "mdy", env=frozen())
+    assert code == 0, a_out
+    assert "resets Wed 06/10/2026 12:00" in a_out, a_out
+    assert "read 06/10/2026 09:30" in a_out, a_out
+
+    # 3. Invalid -DateFormat fails cleanly.
+    r = phasekit("dashboard", "-DateFormat", "invalid", env=frozen())
+    assert r.code != 0
+    assert "dateFormat" in r.output, r.output
