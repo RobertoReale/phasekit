@@ -17,7 +17,7 @@
             ~2h 30m at the pace so far: 1h 15m per target, sleep, stops and waits included
   since     10/06 09:15   (1h 15m elapsed)
 
-  accounts   main   5h   ███░░░░░░░  31%  resets 12:00   read 10:28
+  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10:28
 
   A █░░ 1/3
 

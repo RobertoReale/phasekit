@@ -316,8 +316,8 @@ def test_dashboard_shows_both_windows_from_the_latest_reading(sandbox, phasekit)
     # The Python dashboard draws each window as a bar, on a line of its own.
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
-    assert lines[at:at + 2] == ["  accounts   main   5h   ██████░░░░  62%  resets 12:00",
-                                "                    week █░░░░░░░░░  14%  resets Sat 12:00   read 10:20"], out
+    assert lines[at:at + 2] == ["  accounts   main   5h   ██████░░░░  62%  resets Wed 10/06/2026 12:00",
+                                "                    week █░░░░░░░░░  14%  resets Sat 13/06/2026 12:00   read 10:20"], out
 
 
 def python_only(phasekit) -> None:
@@ -383,10 +383,10 @@ def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, pha
     assert lines[at - 2:at + 7] == [
         "  since     10/06 09:15   (1h 15m elapsed)",
         "",
-        "  accounts * main   5h   ██████████ 100%  resets 12:00",
-        "                    week ████░░░░░░  40%  resets Sat 12:00   read 10:20",
-        "             b      5h   ░░░░░░░░░░   --  reset 09:00, not read since",
-        "                    week █████████░  89%  resets Thu 05:00   read 06:00, old",
+        "  accounts * main   5h   ██████████ 100%  resets Wed 10/06/2026 12:00",
+        "                    week ████░░░░░░  40%  resets Sat 13/06/2026 12:00   read 10:20",
+        "             b      5h   ░░░░░░░░░░   --  reset Wed 10/06/2026 09:00, not read since",
+        "                    week █████████░  89%  resets Thu 11/06/2026 05:00   read 06:00, old",
         "             c      no reading yet",
         "            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
         "",
@@ -420,10 +420,10 @@ def test_directories_logged_in_to_one_subscription_are_one_allowance(sandbox, ph
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at:at + 4] == [
-        "  accounts * ada@example.com (main, b) 5h   ███░░░░░░░  31%  resets 12:00",
-        "                                       week ███░░░░░░░  30%  resets Sat 12:00   read 10:00",
-        "             c                         5h   ░░░░░░░░░░   0%  reset 09:00",
-        "                                       week █░░░░░░░░░  10%  resets Sat 12:00   read 10:00",
+        "  accounts * ada@example.com (main, b) 5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00",
+        "                                       week ███░░░░░░░  30%  resets Sat 13/06/2026 12:00   read 10:00",
+        "             c                         5h   ░░░░░░░░░░   0%  reset Wed 10/06/2026 09:00",
+        "                                       week █░░░░░░░░░  10%  resets Sat 13/06/2026 12:00   read 10:00",
     ], out
 
 
@@ -532,3 +532,34 @@ def test_a_target_stopped_minutes_ago_is_not_running(sandbox, phasekit):
     assert len(now) == 1 and now[0].endswith("quiet for 2m"), out
     assert "unmarked" not in out and "running 2m" not in out, out
     assert "  STOPPED   10/06 10:29" in out, out
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_dashboard_shows_exact_reset_date_for_allowance_and_set_aside(sandbox, phasekit):
+    # Both the allowance line (5h and week) and a set-aside account show the full day/month/year.
+    python_only(phasekit)
+    repo, logs = dashboard_repo(sandbox)
+    for d in (".claude", ".claude-b"):
+        write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
+    # Priced log for A.1 (already ticked) with timestamps and both windows, so forecast + allowance render.
+    a1 = "\n".join([
+        "[phasekit] account main",
+        '{"type":"system","subtype":"init","session_id":"s"}',
+        '{"type":"assistant","request_id":"r1","timestamp":"%s","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":1}}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 20, 0)),
+        '{"type":"assistant","request_id":"r2","timestamp":"%s","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":2000,"output_tokens":1}}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 30, 0)),
+        unified_event(0.25, 0.14),
+        '{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":2.4,"timestamp":"%s","usage":{"input_tokens":20,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":500}}'
+        % utc_stamp(datetime(2026, 6, 10, 9, 40, 0)),
+    ]) + "\n"
+    put_log(logs / "phase-A.1-20260610-091500.log", a1, datetime(2026, 6, 10, 9, 40, 0))
+    write(phasekit.home / "account-limits.json",
+          json.dumps({"b": {"until": local_iso(datetime(2026, 6, 11, 4, 52, 0)), "login": None}}))
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    allowance = [line for line in out.splitlines() if line.startswith("  allowance ")]
+    assert len(allowance) == 1, out
+    assert "5h 25% used, resets Wed 10/06/2026 12:00" in allowance[0], allowance[0]
+    assert "week 14% used, resets Sat 13/06/2026 12:00" in allowance[0], allowance[0]
+    assert any("set aside until Thu 11/06/2026 04:52" in line for line in out.splitlines()), out

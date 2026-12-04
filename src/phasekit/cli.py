@@ -814,7 +814,8 @@ def run_account(args: argparse.Namespace) -> int:
             how = "   <- runs use this (CLAUDE_CONFIG_DIR)"
         spent = ""
         if a.name in limits and limits[a.name] > now:
-            spent = f"   (allowance spent, back ~{limits[a.name]:%a %H:%M})"
+            back = forecast_module.invariant(limits[a.name], forecast_module.RESET_FMT)
+            spent = f"   (allowance spent, back ~{back})"
         email = f"{emails[a.name]:<{email_width}}  " if email_width else ""
         twin = f"   (same login as {twin_of[a.name]}: one allowance)" if a.name in twin_of else ""
         write_host(f"  {mark} {a.name.ljust(8)} {email}{a.dir}{how}{spent}{twin}")

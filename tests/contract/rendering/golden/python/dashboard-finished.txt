@@ -10,7 +10,7 @@
   left      nothing - every target in the sequence has landed
   ran       10/06 09:15 to 10/06 10:22   (1h 7m)
 
-  accounts   main   5h   ███░░░░░░░  31%  resets 12:00   read 10:06
+  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10:06
 
   A ███ 3/3
 

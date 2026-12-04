@@ -68,6 +68,9 @@ ALLOWANCE_READING_FLOOR = 0.05
 
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
+# Every reset shown on screen carries the full date (day/month/year) alongside the weekday and time.
+RESET_FMT = "ddd dd/MM/yyyy HH:mm"
+
 
 def invariant(at: datetime, fmt: str) -> str:
     """`.ToString(fmt, [cultureinfo]::InvariantCulture)` for the formats used here."""
@@ -478,8 +481,7 @@ def format_forecast_lines(forecast: Forecast | None, walking: bool = True) -> li
             continue
         reset = ""
         if a.resets_at is not None:
-            fmt = "HH:mm" if kind == "five_hour" else "ddd dd/MM HH:mm"
-            reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), fmt)
+            reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), RESET_FMT)
         parts.append(f"{label} {net_percent0(a.used)} used{reset}")
     after = {"fallback": "; when spent, limitFallback takes over, so the forecast waits for no reset",
              "account": "; a free account takes over now"}.get(forecast.elsewhere.lower(), "")
@@ -532,18 +534,18 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
                     accounts_module.merge_readings(merged, one)
             mine = merged.get(n, mine)
         # The two windows Claude has always named first, then any other it names, by name.
-        windows = [("five_hour", "5h", "HH:mm"), ("seven_day", "week", "ddd HH:mm")]
-        windows += [(k, k, "ddd HH:mm") for k in net_sort(list(mine))
+        windows = [("five_hour", "5h"), ("seven_day", "week")]
+        windows += [(k, k) for k in net_sort(list(mine))
                     if not any(ieq(k, w) for w in ("five_hour", "seven_day"))]
-        label_width = max([4] + [len(label) for key, label, _ in windows if mine.get(key)])
+        label_width = max([4] + [len(label) for key, label in windows if mine.get(key)])
         texts: list[str] = []
         latest: float | None = None
         last_read = max((r.t for r in mine.values()), default=None)
         spent = False
-        for key, label, fmt in windows:
+        for key, label in windows:
             r = mine.get(key)
             if r:
-                reset = invariant(to_local(from_unix(r.resets_at)), fmt)
+                reset = invariant(to_local(from_unix(r.resets_at)), RESET_FMT)
                 if r.resets_at <= now_unix and last_read is not None and last_read > r.resets_at:
                     # Read again after its reset without it: nothing has been used in it since.
                     texts.append(f"{label:<{label_width}} {usage_bar(0)}   0%  reset {reset}")
@@ -569,7 +571,7 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
             texts.append("no reading yet")
         until = max((limits[m] for m in group if m in limits), default=None)
         if until is not None and until > now:
-            texts[-1] += "   set aside until " + invariant(until, "ddd HH:mm")
+            texts[-1] += "   set aside until " + invariant(until, RESET_FMT)
         mark = "*" if any(ieq(m, active) for m in group) else " "
         head = "  accounts " if index == 0 else "           "
         colour = "Yellow" if spent else "DarkGray"
