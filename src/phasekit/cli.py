@@ -651,7 +651,7 @@ def run_status(args: argparse.Namespace) -> int:
     paused = pause_state(cfg)
     if paused:
         where = f" at {paused.target}" if paused.target else ""
-        when = f", since {paused.since.strftime('%d/%m %H:%M')}" if paused.since else ""
+        when = f", since {paused.since.strftime('%d/%m/%Y %H:%M')}" if paused.since else ""
         out.append(f"  Sequence  : PAUSED{where}{when} - phasekit resume carries on")
         if paused.reason:
             out.append(f"              for the owner's check {paused.reason}")
@@ -688,7 +688,7 @@ def run_status(args: argparse.Namespace) -> int:
     last = newest_log(cfg.log_dir)
     if last:
         name, mtime = last
-        out += ["", f"  Last log  : {name}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
+        out += ["", f"  Last log  : {name}  ({mtime.strftime('%d/%m/%Y %H:%M:%S')})"]
 
     running = git_module.process_count("claude")
     try:
@@ -703,7 +703,7 @@ def run_status(args: argparse.Namespace) -> int:
         out.append(f'  waiting   : for your answer at {wait.target}:  phasekit reply {wait.target} -Text "..."')
     elif wait is not None:
         why = "a usage limit" if wait.kind == "limit" else "a dropped connection"
-        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{wait.until:%d/%m %H:%M}")
+        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{wait.until:%d/%m/%Y %H:%M}")
     out += ["  How far along, and how much longer:  phasekit dashboard", ""]
     write_stdout("\n".join(out) + "\n")
     return 0
@@ -1227,7 +1227,7 @@ class _NullMethodCall(Exception):
     """pwsh's "You cannot call a method on a null-valued expression.", mid-screen."""
 
 
-def _wall(ticks: int | None, fmt: str = "dd/MM HH:mm") -> str:
+def _wall(ticks: int | None, fmt: str = "dd/MM/yyyy HH:mm") -> str:
     """`.ToString(fmt)` of a time kept as ticks."""
     if ticks is None:
         raise _NullMethodCall("You cannot call a method on a null-valued expression.")

@@ -934,12 +934,12 @@ class _Sequence:
         Path(owner_wait_note(cfg)).write_bytes((note + os.linesep).encode("utf-8", errors="replace"))
         Path(owner_wait_file(cfg)).write_bytes(json.dumps(
             {"target": target, "until": until.isoformat(timespec="seconds"), "pid": os.getpid()}).encode("utf-8"))
-        write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m %H:%M} (auto-waiting.txt)")
+        write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m/%Y %H:%M} (auto-waiting.txt)")
         write_host("")
-        write_host(f"  {target} waits for you until {until:%d/%m %H:%M}: {owner_wait_note(cfg)}")
+        write_host(f"  {target} waits for you until {until:%d/%m/%Y %H:%M}: {owner_wait_note(cfg)}")
         write_host(f'  Answer:  phasekit reply {target} -Text "your answer"')
         limits_module.notify_owner(cfg, f"phasekit needs you at {target}",
-                                   f"Answer by {until:%d/%m %H:%M} with: phasekit reply {target} -Text \"...\". "
+                                   f"Answer by {until:%d/%m/%Y %H:%M} with: phasekit reply {target} -Text \"...\". "
                                    f"Otherwise {then}. The question: auto-waiting.txt.", kind="attention")
         poll = min(30.0, max(0.5, hours * 3600 / 20))
         answer = None
@@ -1112,7 +1112,7 @@ class _Sequence:
                 raise run_module.RunError("You cannot call a method on a null-valued expression.")
             write_host("")
             write_host(f"  A sequence is already running here - process {runner.pid}, started "
-                       f"{runner.started:%d/%m %H:%M}, on {runner.target}.")
+                       f"{runner.started:%d/%m/%Y %H:%M}, on {runner.target}.")
             write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
             write_host("  -Force starts anyway, which is almost never what you want.")
             return True

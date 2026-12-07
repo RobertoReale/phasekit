@@ -398,7 +398,7 @@ def _usd(value: float) -> str:
 
 
 def _when(ticks: int | None) -> str:
-    return "--" if ticks is None else invariant(from_ticks(ticks), "dd/MM HH:mm")
+    return "--" if ticks is None else invariant(from_ticks(ticks), "dd/MM/yyyy HH:mm")
 
 
 def _share(part: int, whole: int) -> str:

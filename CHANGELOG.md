@@ -25,6 +25,11 @@ set when the release is tagged.
   [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
 - The README installs the Python version first; the PowerShell install moved to
   `docs/legacy-pwsh.md`.
+- **Every date reads day/month/year by default** (Python version). With no `dateFormat` in
+  `phasekit.json` the dashboard, forecast, account, stats, status and the runner's wait lines
+  print `dd/MM/yyyy HH:mm` instead of a bare `dd/MM` or an hour alone; `status`'s "Last log" no
+  longer prints month/day/year. `dateFormat` and `-DateFormat` (`dmy`, `mdy`, `iso` or a custom
+  pattern) still override it.
 - The dashboard names what each number counts (Python version). **pace** splits a typical
   target into the agent's time and the gates, review and merge after it, from the same
   targets the forecast uses; **left** gives the time at the typical pace (overhead and
