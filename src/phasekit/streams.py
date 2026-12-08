@@ -457,7 +457,7 @@ def _write_result_event(ev: dict[str, Any], t: str) -> None:
         _say(_s(_prop(ev, "result")))
 
 
-_TARGET_LOG = re.compile(r"^(phase|review)-(?P<target>.+)-\d{8}-\d{6}\.log\Z", re.IGNORECASE)
+_TARGET_LOG = re.compile(r"^(phase|review)-(?P<target>.+)-\d{8}-\d{6}(?:-\d+)?\.log\Z", re.IGNORECASE)
 
 
 def write_target_so_far() -> None:
@@ -591,8 +591,14 @@ def add_log_line(log_path: str, line: str) -> None:
 
 
 def new_log_path(config: Config, phase: str) -> str:
-    """New-LogPath: logDir/phase-<target>-yyyyMMdd-HHmmss.log."""
-    return join_path(config.log_dir, f"phase-{safe_name(phase)}-{datetime.now():%Y%m%d-%H%M%S}.log")
+    """New-LogPath: logDir/phase-<target>-yyyyMMdd-HHmmss[-N].log, disambiguated if existing."""
+    stem = f"phase-{safe_name(phase)}-{datetime.now():%Y%m%d-%H%M%S}"
+    candidate = join_path(config.log_dir, f"{stem}.log")
+    n = 2
+    while os.path.exists(candidate):
+        candidate = join_path(config.log_dir, f"{stem}-{n}.log")
+        n += 1
+    return candidate
 
 
 def auto_journal_file(config: Config) -> str:

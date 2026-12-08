@@ -944,7 +944,7 @@ def _sequence_spend(config: Config, rows: list[Row]) -> TargetSpend:
     return total
 
 
-_SIDE_LOG = re.compile(r"^(review|arbiter)-(.+)-\d{8}-\d{6}\.log$", re.IGNORECASE)
+_SIDE_LOG = re.compile(r"^(review|arbiter)-(.+)-\d{8}-\d{6}(?:-\d+)?\.log$", re.IGNORECASE)
 
 
 def _side_logs(log_dir: str) -> dict[str, tuple[int, int]]:

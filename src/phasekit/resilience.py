@@ -200,17 +200,13 @@ def git_running() -> bool:
 
 def remove_stale_git_lock(repo_dir: str, git_is_running: bool | None = None) -> bool:
     """
-    Remove-StaleGitLock: a process stopped inside a git command leaves .git/index.lock behind,
-    and every later git command refuses to run. Removed only while no git process runs on the
-    machine, since a live one owns its lock. Whether a lock was removed.
+    Remove-StaleGitLock: delegates to `phasekit.git.remove_stale_git_lock`, checking
+    `git_running()` when `git_is_running` is not specified.
     """
-    lock = join_path(join_path(repo_dir, ".git"), "index.lock")
-    if git_is_running is None:
-        git_is_running = git_running()
-    if git_is_running or not os.path.exists(lock):
-        return False
-    os.remove(lock)
-    return True
+    from phasekit import git as git_module
+
+    running = git_running() if git_is_running is None else git_is_running
+    return git_module.remove_stale_git_lock(repo_dir, is_git_running=running)
 
 
 # ---------------------------------------------------------------------------

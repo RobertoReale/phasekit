@@ -411,14 +411,29 @@ def git_running() -> bool:
     return process_count("git") > 0
 
 
+def _index_lock_path(repo_dir: str) -> str:
+    """Resolve `index.lock` via `git rev-parse --git-path index.lock` (worktree/submodule-safe)."""
+    r = git(repo_dir, "rev-parse", "--git-path", "index.lock", quiet=True)
+    if r.code == 0 and r.lines:
+        rel = r.lines[0].strip()
+        if rel:
+            return rel if os.path.isabs(rel) else os.path.normpath(os.path.join(repo_dir, rel))
+    return os.path.join(repo_dir, ".git", "index.lock")
+
+
 def remove_stale_git_lock(repo_dir: str, is_git_running: bool | None = None) -> bool:
-    """Remove-StaleGitLock: drop `.git/index.lock` while no git runs. Whether one was removed."""
-    lock = os.path.join(repo_dir, ".git", "index.lock")
+    """Remove-StaleGitLock: drop `index.lock` while no git runs. Whether one was removed."""
     running = git_running() if is_git_running is None else is_git_running
-    if running or not os.path.exists(lock):
+    if running:
         return False
-    os.remove(lock)
-    return True
+    lock = _index_lock_path(repo_dir)
+    if not os.path.exists(lock):
+        return False
+    try:
+        os.remove(lock)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def process_count(name: str) -> int:

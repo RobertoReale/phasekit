@@ -634,7 +634,7 @@ def utc_ticks(text: str) -> int:
 # The log directory
 # ---------------------------------------------------------------------------
 
-_PHASE_LOG = re.compile(r"^phase-(?P<target>.+)-(?P<stamp>\d{8}-\d{6})\.log$", re.IGNORECASE)
+_PHASE_LOG = re.compile(r"^phase-(?P<target>.+)-(?P<stamp>\d{8}-\d{6})(?:-\d+)?\.log$", re.IGNORECASE)
 
 
 def _log_files(log_dir: str, prefix: str = "") -> list[os.DirEntry[str]]:
@@ -762,8 +762,19 @@ def rate_limit_readings(line: str) -> list[RateReading]:
 
 
 _ACCOUNT_NOTE = re.compile(re.escape(NOTE_MARKER) + r" account (\S+)")
-_TIMESTAMP = re.compile(r'^\{.*?"timestamp":"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
-_RATE_LIMIT_EVENT = '{"type":"rate_limit_event"'
+_TIMESTAMP = re.compile(r'^\{.*?"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
+_TYPE_FIELD = re.compile(r'"type"\s*:\s*"(system|assistant|rate_limit_event|result)"', re.IGNORECASE)
+
+
+def is_rate_limit_line(line: str) -> bool:
+    """Whether `line` is a `rate_limit_event` JSON object regardless of key order."""
+    if not line.lstrip().startswith("{") or "rate_limit_event" not in line:
+        return False
+    try:
+        ev = json.loads(line)
+        return isinstance(ev, dict) and str(ev.get("type", "")).lower() == "rate_limit_event"
+    except ValueError:
+        return bool(re.search(r'"type"\s*:\s*"rate_limit_event"', line))
 
 
 @dataclass
@@ -803,7 +814,7 @@ def read_log_readings(log_path: str) -> list[LogReading]:
                 t = utc_ticks(ts.group(1))
                 if last is None or t > last:
                     last = t
-        if not account or not line.startswith(_RATE_LIMIT_EVENT):
+        if not account or not is_rate_limit_line(line):
             continue
         if last is not None:
             when = unix_from_utc_ticks(last)
@@ -925,13 +936,44 @@ def model_cost_ratio(model: Any) -> float:
 # What the forecast reads: Read-LogUsage, Get-UsageHistory and the spend index
 # ---------------------------------------------------------------------------
 
-_INIT = '{"type":"system","subtype":"init"'
-_ASSISTANT = '{"type":"assistant"'
-_RESULT = '{"type":"result"'
-_RID = re.compile(r'"request_id":"([^"]+)"')
-_READ_TOKENS = re.compile(r'"cache_read_input_tokens":(\d+)')
-_WRITE_TOKENS = re.compile(r'"cache_creation_input_tokens":(\d+)')
-_FRESH_TOKENS = re.compile(r'"input_tokens":(\d+)')
+_RID = re.compile(r'"request_id"\s*:\s*"([^"]+)"')
+_READ_TOKENS = re.compile(r'"cache_read_input_tokens"\s*:\s*(\d+)')
+_WRITE_TOKENS = re.compile(r'"cache_creation_input_tokens"\s*:\s*(\d+)')
+_FRESH_TOKENS = re.compile(r'"input_tokens"\s*:\s*(\d+)')
+
+
+def _parse_usage_event(line: str) -> tuple[str, dict[str, Any] | None]:
+    if not line.lstrip().startswith("{"):
+        return "", None
+    if not any(k in line for k in ('"init"', '"assistant"', '"rate_limit_event"', '"result"')):
+        return "", None
+    try:
+        ev = json.loads(line)
+        if isinstance(ev, dict):
+            return str(ev.get("type", "")).lower(), ev
+    except ValueError:
+        m = _TYPE_FIELD.search(line)
+        if m:
+            return m.group(1).lower(), None
+    return "", None
+
+
+def _weight_from_event(line: str, ev: dict[str, Any] | None) -> tuple[str | None, float]:
+    if ev is not None:
+        rid_val = ev.get("request_id")
+        rid = str(rid_val) if rid_val is not None and rid_val != "" else None
+        msg = ev.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if isinstance(usage, dict):
+            w = (
+                float(usage.get("cache_read_input_tokens") or 0) * 0.1
+                + float(usage.get("cache_creation_input_tokens") or 0) * 1.25
+                + float(usage.get("input_tokens") or 0)
+            )
+            return rid, w
+        return rid, _request_weight(line)
+    m = _RID.search(line)
+    return (m.group(1) if m else None), _request_weight(line)
 
 
 @dataclass
@@ -965,26 +1007,32 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
                 prev = t
             last = t
 
-        if line.startswith(_INIT):
+        if line.startswith(NOTE_MARKER):
+            proc_usd[0] = 0.0
+            continue
+
+        ev_type, ev = _parse_usage_event(line)
+        if ev_type == "system" and (
+            (ev is not None and str(ev.get("subtype", "")).lower() == "init")
+            or (ev is None and '"subtype"' in line and '"init"' in line)
+        ):
             current = _Segment()
             segments.append(current)
             continue
 
-        if line.startswith(_ASSISTANT) and '"request_id"' in line:
+        if ev_type == "assistant" and '"request_id"' in line:
             if current is None:
                 current = _Segment()
                 segments.append(current)
-            rid = _RID.search(line)
+            rid, weight = _weight_from_event(line, ev)
             if not rid or last is None:
                 continue
-            weight = _request_weight(line)
-            # Streamed messages repeat a request; the first sighting dates it.
-            folded = rid.group(1).upper()
+            folded = rid.upper()
             if folded not in current.requests:
                 current.requests[folded] = (unix_from_utc_ticks(last), weight)
             continue
 
-        if line.startswith(_RATE_LIMIT_EVENT):
+        if ev_type == "rate_limit_event":
             found = rate_limit_readings(line)
             if not found:
                 continue
@@ -995,15 +1043,14 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
                                "util": r.util})
             continue
 
-        if line.startswith(NOTE_MARKER):
-            proc_usd[0] = 0.0
-            continue
-
-        if line.startswith(_RESULT) or ('"type":"result"' in line and '"total_cost_usd"' in line):
-            cost = _COST.search(line)
-            if cost and current is not None:
-                # A running total within one process: see cost_increment.
-                current.usd = cost_increment(float(cost.group(1)), proc_usd)
+        if ev_type == "result" and '"total_cost_usd"' in line:
+            raw_usd = ev.get("total_cost_usd") if ev is not None else None
+            cost_val = float(raw_usd) if isinstance(raw_usd, (int, float)) and not isinstance(raw_usd, bool) else None
+            if cost_val is None:
+                cost = _COST.search(line)
+                cost_val = float(cost.group(1)) if cost else None
+            if cost_val is not None and current is not None:
+                current.usd = cost_increment(cost_val, proc_usd)
                 current = None
 
     return _price_segments(segments, limits, active)

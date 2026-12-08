@@ -383,9 +383,27 @@ class CompactionRow:
     looping: bool = False
 
 
-_MARK = re.compile(r'^\{"type":"(system","subtype":"compact_boundary"'
-                   r'|phasekit","subtype":"loop_guard","state":"(?P<s>\w+)")', re.IGNORECASE)
-_LOG_NAME = re.compile(r"^phase-(?P<t>.+)-\d{8}-\d{6}\.log$", re.IGNORECASE)
+_LOG_NAME = re.compile(r"^phase-(?P<t>.+)-\d{8}-\d{6}(?:-\d+)?\.log$", re.IGNORECASE)
+
+
+def _compaction_mark(line: str) -> tuple[bool, str | None]:
+    """Return `(is_compaction, loop_guard_state)` for a log line regardless of JSON key order."""
+    if not line.lstrip().startswith("{") or ("compact_boundary" not in line and "loop_guard" not in line):
+        return False, None
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return False, None
+    if not isinstance(ev, dict):
+        return False, None
+    ev_type = str(ev.get("type", "")).lower()
+    subtype = str(ev.get("subtype", "")).lower()
+    if ev_type == "system" and subtype == "compact_boundary":
+        return True, None
+    if ev_type == "phasekit" and subtype == "loop_guard":
+        state = ev.get("state")
+        return False, str(state) if state is not None else ""
+    return False, None
 
 
 def compaction_summary(log_dir: str, target: str = "") -> dict[str, CompactionRow]:
@@ -413,13 +431,11 @@ def compaction_summary(log_dir: str, target: str = "") -> dict[str, CompactionRo
         try:
             with open(os.path.join(log_dir, name), encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    hit = _MARK.match(line)
-                    if not hit:
-                        continue
-                    if hit.group("s") is not None:
-                        state = hit.group("s")
-                    else:
+                    compacted, guard_state = _compaction_mark(line)
+                    if compacted:
                         n += 1
+                    elif guard_state is not None:
+                        state = guard_state
         except OSError:
             continue
         key = next((k for k in rows if k.lower() == t.lower()), t)  # an ordered hashtable's keys ignore case

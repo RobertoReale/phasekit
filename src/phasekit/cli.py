@@ -318,8 +318,10 @@ def _same_login_findings() -> list[DoctorFinding]:
 def _agy_models_run(agy_exe: str, args: list[str]) -> tuple[list[str], int]:
     try:
         done = subprocess.run([agy_exe, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, check=False)
+                              stdin=subprocess.DEVNULL, timeout=60, check=False)
         return done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
+    except subprocess.TimeoutExpired:
+        return ["agy models timed out after 60s"], 1
     except OSError as exc:
         return [str(exc)], 1
 
@@ -451,8 +453,11 @@ def _live_finding(cfg: config_module.Config, agy_models: list[NamedModel], agy_e
     try:
         cmd = models_module.convert_to_agent_command(claude_args, config_module.ps_truthy(cfg.agy_credits))
         done = subprocess.run(models_module.command_line(cmd.exe, cmd.args), cwd=cfg.code_dir,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              timeout=120, check=False)
         lines, code = done.stdout.decode("utf-8", errors="replace").splitlines(), done.returncode
+    except subprocess.TimeoutExpired:
+        lines, code = ["agy live check timed out after 120s"], 1
     except (OSError, RuntimeError) as exc:
         lines, code = [str(exc)], 1
     tail = "\n".join(lines)

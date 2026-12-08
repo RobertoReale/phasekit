@@ -106,8 +106,8 @@ def claude_logged_in(config_dir: str = "") -> bool:
         env["CLAUDE_CONFIG_DIR"] = config_dir
     try:
         done = subprocess.run([exe, "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,
-                              env=env, check=False)
-    except OSError:
+                              env=env, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode == 0
 
@@ -661,7 +661,7 @@ def probe_account(a: Account, timeout: float = 120) -> ProbeResult:
     import tempfile
     import time
 
-    from phasekit.usage import rate_limit_readings
+    from phasekit.usage import is_rate_limit_line, rate_limit_readings
 
     holder: Readings = CaseInsensitiveDict()
     holder[a.name] = CaseInsensitiveDict()
@@ -682,7 +682,7 @@ def probe_account(a: Account, timeout: float = 120) -> ProbeResult:
         (done.stderr or b"").decode("utf-8", errors="replace")
     now = time.time()
     for line in text.splitlines():
-        if not line.startswith('{"type":"rate_limit_event"'):
+        if not is_rate_limit_line(line):
             continue
         for r in rate_limit_readings(line):
             pct = 1.0 if r.status.lower() == "rejected" else r.util
