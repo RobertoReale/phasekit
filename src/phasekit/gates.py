@@ -439,8 +439,12 @@ class SuspendWatch:
         self.slept = 0.0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, name="phasekit-suspend-watch", daemon=True)
+        self._wall_last: float | None = None
+        self._mono_last: float | None = None
 
     def __enter__(self) -> SuspendWatch:
+        self._wall_last = time.time()
+        self._mono_last = time.monotonic()
         self._thread.start()
         return self
 
@@ -453,13 +457,19 @@ class SuspendWatch:
                 self.slept += float(fake)
 
     def _watch(self) -> None:
-        last = time.time()
-        while not self._stop.wait(self.TICK):
-            now = time.time()
-            gap = now - last - self.TICK
+        wall_last = self._wall_last if self._wall_last is not None else time.time()
+        mono_last = self._mono_last if self._mono_last is not None else time.monotonic()
+        while True:
+            stopped = self._stop.wait(self.TICK)
+            wall_now = time.time()
+            mono_now = time.monotonic()
+            gap = (wall_now - wall_last) - (mono_now - mono_last)
             if gap >= SUSPEND_MIN_SECONDS:
                 self.slept += gap
-            last = now
+            wall_last = wall_now
+            mono_last = mono_now
+            if stopped:
+                break
 
 
 def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = False) -> int:
