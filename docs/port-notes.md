@@ -532,17 +532,10 @@ newest comes last.
   foreground, as it should inside a detached runner. Run by the 2.6 sequence itself, the gate
   failed the five `-Detach` tests ("Detached: pid" never printed). stall.tests.ps1 already
   cleared the variable for its own detached runs.
-- **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
-  - **The watchdog cannot restart a runner.**
-    - Cause: tools/watchdog.ps1 calls `& $phasekit @argv` with an array, and splatting an array
-      into a script binds its items by position. bin/phasekit.ps1 then fails with "A positional
-      parameter cannot be found that accepts argument '-Config'".
-    - Effect: the watchdog prints and logs "restarting", counts the restart, exits 1, and no
-      runner starts. Once enough restarts are counted it gives up, though none of them ran.
-    - Pinned by `test_resilience.py::test_the_watchdog_restarts_a_killed_runner`.
+- **Watchdog relaunch and quiet-notice bugs (fixed in 0.2):**
+  - Previously, `tools/watchdog.ps1` called `& $phasekit @argv` with an array (binding positional parameters only) and failed with `"A positional parameter cannot be found that accepts argument '-Config'"`. Fixed via hashtable splatting (`@params`) in `tools/watchdog.ps1` and direct `cli.main(argv)` invocation in `src/phasekit/resilience.py`, with saved `auto-targets.txt` forwarded as `-Targets` in both.
+  - Previously, the watchdog's `"gave up"` notice ignored `"notify": false`. Both `tools/watchdog.ps1` (`$cfg.notify`) and `src/phasekit/resilience.py` (`limits.notify_owner`) now honor `"notify": false` (and `notifyUrl` in Python).
 - **Noticed, not acted on:**
-  - The watchdog's "gave up" notice is sent even with `"notify": false`. Send-PhaseKitNotice
-    does not read the setting, and the watchdog does not check it.
   - Remove-StaleGitLock's machine-wide check means that one hung `git` anywhere (an editor's,
     say) keeps every stale lock in place.
   - `resume` reports failure (exit 1) when the relaunched runner is slow to announce itself,
@@ -2059,16 +2052,13 @@ the parts that live in the areas it already has.
   `Exec` action's arguments, checked for the config path, as pwsh checks them. Starting the task
   is `schtasks /Run`. `-Status` reads `schtasks /Query /V /FO CSV /NH` by column position,
   because the headers are in the system's language.
-- **Bugs reproduced as they are (rule 5):**
-  - **The watchdog cannot restart a runner (2.6).** `_relaunch_as_pwsh_binds_it` binds the
-    restart's arguments by position, as splatting an array into bin/phasekit.ps1 binds them,
-    into its three positional parameters. The fourth argument finds no parameter, so the restart
-    fails with pwsh's message, "A positional parameter cannot be found that accepts argument
-    '-Config'.", and exits 1, and nothing starts. pwsh prefixes the message with
-    `watchdog.ps1: `; Python prints the bare message, as the other ports print an uncaught
-    throw. Pinned by `test_the_watchdog_restarts_a_killed_runner`, now under both
-    implementations.
-  - The watchdog's "gave up" notice is still sent with `"notify": false`.
+- **Resolved in 0.2 (previously reproduced from 2.6):**
+  - Removed `_relaunch_as_pwsh_binds_it` in `src/phasekit/resilience.py` and switched
+    `tools/watchdog.ps1` to hashtable splatting (`@params`), forwarding `auto-targets.txt`
+    as `-Targets` in both implementations.
+  - Replaced the unconditional `limits.send_notice` on `"given-up"` with
+    `limits.notify_owner(cfg, ...)` in Python and guarded `Send-PhaseKitNotice` with
+    `$cfg.notify` in `tools/watchdog.ps1`.
 - **Differences that only a byte comparison sees:**
   - `auto-watchdog.json` is rewritten from Python datetimes, which keep microseconds, so the
     seventh digit of each kept restart's fraction becomes 0. pwsh keeps the 100 ns tick it read.

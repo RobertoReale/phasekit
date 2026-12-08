@@ -296,7 +296,7 @@ def test_resume_leaves_a_git_lock_alone_while_a_git_runs(repo, phasekit, state):
 # The watchdog (resilience.tests.ps1)
 # ===========================================================================
 
-def watchdog(phasekit, repo: Path, *extra: str):
+def watchdog(phasekit, repo: Path, *extra: str, **env: object):
     """
     One check of the implementation's watchdog: tools/watchdog.ps1 for pwsh, and for Python the
     same parameters through `python -m phasekit.resilience watchdog` (PLAN.md 3.15).
@@ -306,7 +306,8 @@ def watchdog(phasekit, repo: Path, *extra: str):
     else:
         argv = [sys.executable, "-m", "phasekit.resilience", "watchdog"]
     argv += ["-Once", "-Config", str(repo / "phasekit.json"), *extra]
-    code, out, err = run_bounded(argv, cwd=repo, env=phasekit.environment(), timeout=600)
+    extra_env = {k: str(v) for k, v in env.items()} if env else None
+    code, out, err = run_bounded(argv, cwd=repo, env=phasekit.environment(extra_env), timeout=600)
     return code, (out + err).decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
@@ -358,19 +359,102 @@ def test_the_watchdog_restarts_a_killed_runner(empty_repo, phasekit, state, befo
     set_mark(state)
     if before:
         write(state.log_dir / "auto-watchdog.json", json.dumps({"restarts": recent(*before)}) + "\n")
+    runner = None
+    try:
+        code, out = watchdog(phasekit, empty_repo, **ALIVE_PAST_THE_START_CHECK)
+        assert code == 0, out
+        assert "Detached:" in out, out
+        runner = detached_pid(out)
+        assert re.search(rf"^{STAMP}  restarting: process 999999 was killed while on A\.1$", out, re.MULTILINE), out
+        assert len(state.watchdog()["restarts"]) == count, state.watchdog()
+        assert re.fullmatch(rf"{STAMP}  restart   process 999999 was killed while on A\.1\n",
+                            (state.log_dir / "watchdog.log").read_text(encoding="utf-8-sig")), out
+        wait_for("the relaunched runner to end", lambda: not alive(runner))
+        assert state.finished() is not None, state.stopped()
+        assert state.runner() is None
+        assert merged(empty_repo)
+    finally:
+        mark = state.runner()
+        mark_pid = int(mark["pid"]) if mark and isinstance(mark.get("pid"), int) and mark["pid"] != 999999 else None
+        kill([runner, mark_pid])
+
+
+def test_the_watchdog_forwards_saved_targets(empty_repo, phasekit, state):
+    two = "\n\n".join(
+        f"### A.{n} - Task {n}\n\n**Problem.** Problem {n}.\n\n**Done when.** done {n}."
+        for n in (1, 2)
+    )
+    add_plan(empty_repo, {"autoSequence": ["A.1", "A.2"]}, section=two, good=True)
+    plan = empty_repo / "PLAN.md"
+    write(plan, plan.read_text(encoding="utf-8").replace(
+        "- [ ] A.1 the only task", "- [ ] A.1 first\n- [ ] A.2 second"))
+    git(empty_repo, "commit", "-q", "-am", "two targets")
+    write(state.log_dir / "auto-targets.txt", "A.1\n")
+    set_mark(state, target="A.1")
+    runner = None
+    try:
+        code, out = watchdog(phasekit, empty_repo, **ALIVE_PAST_THE_START_CHECK)
+        assert code == 0, out
+        assert "Detached:" in out, out
+        runner = detached_pid(out)
+        wait_for("the targeted relaunch to end", lambda: not alive(runner))
+        assert state.finished() is not None, state.stopped()
+        assert state.ledger() == {"A.1": True, "A.2": False}, state.ledger()
+        assert calls(phasekit) == ["run sonnet medium"]
+    finally:
+        mark = state.runner()
+        mark_pid = int(mark["pid"]) if mark and isinstance(mark.get("pid"), int) and mark["pid"] != 999999 else None
+        kill([runner, mark_pid])
+
+
+def test_the_watchdog_honors_notify_false_when_giving_up(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"notify": False})
+    set_mark(state)
+    write(state.log_dir / "auto-watchdog.json", json.dumps({"restarts": recent(10, 40, 90)}) + "\n")
     code, out = watchdog(phasekit, empty_repo)
-    assert re.search(rf"^{STAMP}  restarting: process 999999 was killed while on A\.1$", out, re.MULTILINE), out
-    assert len(state.watchdog()["restarts"]) == count, state.watchdog()
-    assert re.fullmatch(rf"{STAMP}  restart   process 999999 was killed while on A\.1\n",
-                        (state.log_dir / "watchdog.log").read_text(encoding="utf-8-sig")), out
-    # Pinned as it is (docs/port-notes.md, 2.6): the relaunch splats an array into the
-    # script, which binds every element by position, so '-Config' finds no parameter and
-    # nothing starts. The restart is recorded all the same.
-    assert code == 1, out
-    assert "A positional parameter cannot be found that accepts argument '-Config'" in out, out
-    assert "Detached:" not in out
-    assert calls(phasekit) == []
-    assert not merged(empty_repo)
+    assert code == 0, out
+    assert re.search(rf"^{STAMP}  given up: restarted 3 times in the last 180 minutes and it keeps dying$",
+                     out, re.MULTILINE), out
+    note = state.log_dir / "watchdog-gave-up.txt"
+    assert note.exists()
+    assert "Last target: A.1" in note.read_text(encoding="utf-8")
+    assert "\a" not in out
+
+
+def test_the_watchdog_pushes_notify_url_when_giving_up_with_notify_false(empty_repo, phasekit, state):
+    python_only(phasekit)
+    import http.server
+    import threading
+
+    received: list[dict[str, str]] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8")
+            received.append({"title": self.headers.get("Title", ""), "priority": self.headers.get("Priority", ""),
+                             "body": body})
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/watchdog"
+        add_plan(empty_repo, {"notify": False, "notifyUrl": url})
+        set_mark(state)
+        write(state.log_dir / "auto-watchdog.json", json.dumps({"restarts": recent(10, 40, 90)}) + "\n")
+        code, out = watchdog(phasekit, empty_repo)
+        assert code == 0, out
+        assert len(received) == 1, received
+        assert received[0]["title"] == "phasekit: the watchdog gave up"
+        assert received[0]["priority"] == "high"
+        assert "watchdog-gave-up.txt" in received[0]["body"]
+    finally:
+        server.shutdown()
 
 
 def test_the_watchdog_gives_up_on_a_run_that_keeps_dying(repo, phasekit, state):

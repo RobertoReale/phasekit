@@ -875,21 +875,6 @@ WATCHDOG_DESCRIPTION = ("Restarts a phasekit sequence whose runner was killed. I
                         "stopped on purpose.")
 
 
-def _relaunch_as_pwsh_binds_it(argv: list[str]) -> int:
-    """
-    tools/watchdog.ps1's restart, `& $phasekit @argv`, as it behaves: splatting an array into a
-    script binds every element by position, and bin/phasekit.ps1 has three positional parameters
-    (Command, Phase, Item). The fourth element finds none, so pwsh throws and nothing starts.
-    Reproduced as it is (rule 5); docs/port-notes.md 2.6 records the bug, and
-    test_resilience.py::test_the_watchdog_restarts_a_killed_runner pins it.
-    """
-    if len(argv) > 3:
-        raise ToolError(f"A positional parameter cannot be found that accepts argument '{argv[3]}'.")
-    from phasekit import cli
-
-    return cli.main(argv)
-
-
 def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: int) -> int:
     """`watchdog.ps1 -Once`: one check now, what the scheduled task runs."""
     verdict = watchdog_check(cfg, max_restarts, window_minutes)
@@ -906,8 +891,19 @@ def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: in
         argv = ["auto"]
         if push:
             argv.append("-Push")
+        targets = last_targets(cfg.log_dir)
+        if targets:
+            argv += ["-Targets", targets]
         argv += ["-Detach", "-NoFollow", "-Config", cfg.config_path]
-        _relaunch_as_pwsh_binds_it(argv)
+        from phasekit import cli
+
+        code = cli.main(argv)
+        if code != 0:
+            err_line = f"{stamp}  restart failed (exit {code})"
+            write_host(err_line)
+            with open(join_path(cfg.log_dir, "watchdog.log"), "a", encoding="utf-8", newline="") as f:
+                f.write(err_line + os.linesep)
+            return code
     elif verdict.action == "given-up":
         # Written once, next to the stop note a runner would have left.
         note = join_path(cfg.log_dir, "watchdog-gave-up.txt")
@@ -931,11 +927,8 @@ def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: in
                 f.write(os.linesep.join(body) + os.linesep)
             from phasekit import limits
 
-            # Always on the desktop, as before; to notifyUrl as well when one is set.
             gave_up = f"The runner keeps being killed on {verdict.target}. See watchdog-gave-up.txt."
-            limits.send_notice("phasekit: the watchdog gave up", gave_up, kind="attention")
-            if cfg.notify_url:
-                limits.push_notice(cfg.notify_url, "phasekit: the watchdog gave up", gave_up, kind="attention")
+            limits.notify_owner(cfg, "phasekit: the watchdog gave up", gave_up, kind="attention")
         write_host(f"{stamp}  given up: {verdict.why}")
     else:
         write_host(f"{stamp}  {verdict.action}: {verdict.why}")

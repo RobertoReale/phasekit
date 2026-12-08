@@ -96,10 +96,29 @@ if ($Once) {
     switch ($verdict.action) {
         'restart' {
             Write-Host "$stamp  restarting: $($verdict.why)" -ForegroundColor Yellow
-            $argv = @('auto')
-            if ($Push) { $argv += '-Push' }
-            $argv += @('-Detach', '-NoFollow', '-Config', $cfg.configPath)
-            & $phasekit @argv
+            $params = @{
+                Command  = 'auto'
+                Detach   = $true
+                NoFollow = $true
+                Config   = $cfg.configPath
+            }
+            if ($Push) { $params.Push = $true }
+            $targetsFile = Join-Path $cfg.logDir 'auto-targets.txt'
+            if (Test-Path -LiteralPath $targetsFile) {
+                $targetsRaw = Get-Content -LiteralPath $targetsFile -Raw -ErrorAction SilentlyContinue
+                if ($targetsRaw -and $targetsRaw.Trim()) {
+                    $targets = @($targetsRaw.Trim() -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    if ($targets.Count -gt 0) { $params.Targets = $targets }
+                }
+            }
+            $global:LASTEXITCODE = 0
+            & $phasekit @params
+            if ($LASTEXITCODE -ne 0) {
+                $errLine = "$stamp  restart failed (exit $LASTEXITCODE)"
+                Write-Host $errLine -ForegroundColor Red
+                Add-Content -LiteralPath (Join-Path $cfg.logDir 'watchdog.log') -Value $errLine
+                exit $LASTEXITCODE
+            }
         }
         'given-up' {
             # Written once, next to the stop note a runner would have left, so whoever
@@ -121,7 +140,7 @@ fix what it names, then:
 
 Delete this file to let the watchdog try again.
 "@
-                if (Get-Command Send-PhaseKitNotice -ErrorAction SilentlyContinue) {
+                if ($cfg.notify -and (Get-Command Send-PhaseKitNotice -ErrorAction SilentlyContinue)) {
                     Send-PhaseKitNotice -Kind 'attention' -Title 'phasekit: the watchdog gave up' `
                         -Message "The runner keeps being killed on $($verdict.target). See watchdog-gave-up.txt."
                 }
