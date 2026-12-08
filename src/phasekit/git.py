@@ -303,6 +303,18 @@ class PhaseBranch:
     base: str
 
 
+def _git_checked(repo: str, *args: str) -> GitResult:
+    """Run git with merged output and raise GitError if it exits non-zero."""
+    r = git(repo, *args, merge_stderr=True)
+    if r.code != 0:
+        detail = r.text.strip()
+        msg = f"git {' '.join(args)} failed (exit {r.code})"
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise GitError(msg)
+    return r
+
+
 def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = False) -> PhaseBranch | None:
     """
     Assert-CleanTreeAndBranch of bin/phasekit.ps1: refuse a dirty tree (requireCleanTree), put
@@ -329,11 +341,11 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
         if own == 0 and behind > 0:
             print(f"  {branch} carried no commits and was {behind} behind {main}; re-pointing it at {main}.",
                   flush=True)
-            git(repo, "checkout", main)
-            git(repo, "branch", "-f", branch, main)
-        git(repo, "checkout", branch)
+            _git_checked(repo, "checkout", main)
+            _git_checked(repo, "branch", "-f", branch, main)
+        _git_checked(repo, "checkout", branch)
     else:
-        git(repo, "checkout", "-b", branch)
+        _git_checked(repo, "checkout", "-b", branch)
 
     base = git(repo, "rev-parse", "HEAD").text.strip()
     lines = [base]

@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     phasekit — run a long refactor as a series of reviewable, unattended agent sessions.
@@ -426,12 +426,12 @@ function Assert-CleanTreeAndBranch {
         if ($own -eq 0 -and $behind -gt 0) {
             Write-Host ("  {0} carried no commits and was {1} behind {2}; re-pointing it at {2}." `
                         -f $branch, $behind, $main) -ForegroundColor DarkGray
-            git -C $Config.codeDir checkout $main | Out-Null
-            git -C $Config.codeDir branch -f $branch $main | Out-Null
+            Invoke-GitChecked -RepoDir $Config.codeDir -GitArgs @('checkout', $main)
+            Invoke-GitChecked -RepoDir $Config.codeDir -GitArgs @('branch', '-f', $branch, $main)
         }
-        git -C $Config.codeDir checkout $branch | Out-Null
+        Invoke-GitChecked -RepoDir $Config.codeDir -GitArgs @('checkout', $branch)
     }
-    else { git -C $Config.codeDir checkout -b $branch | Out-Null }
+    else { Invoke-GitChecked -RepoDir $Config.codeDir -GitArgs @('checkout', '-b', $branch) }
 
     $base = (git -C $Config.codeDir rev-parse HEAD).Trim()
 
@@ -681,6 +681,12 @@ function Invoke-Merge {
     }
 
     git -C $cfg.codeDir checkout $main | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        Write-Host ''
+        Write-Host "Failed to check out $main (exit $code) — resolve it by hand. Not merging." -ForegroundColor Red
+        return $code
+    }
     git -C $cfg.codeDir merge --no-ff --no-edit $report.branch | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Write-Host ''

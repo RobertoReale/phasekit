@@ -375,3 +375,49 @@ def test_reply_needs_something_to_say(repo, phasekit):
     assert r.code != 0
     assert 'Nothing to say. Pass -Text "..." or -File path.' in r.output
     assert phasekit.fake_file("calls.txt") == ""
+
+
+def test_merge_exits_nonzero_when_git_checkout_main_fails(empty_repo, phasekit):
+    # A gate leaves an untracked file that collides with a file tracked on main: checkout
+    # main exits non-zero, merge must refuse and leave main untouched.
+    add_plan(
+        empty_repo,
+        {
+            "gates": [
+                {
+                    "name": "make_conflict",
+                    "cwd": ".",
+                    "run": "Set-Content -LiteralPath 'conflict.txt' -Value 'from-gate'; $global:LASTEXITCODE = 0",
+                }
+            ]
+        },
+    )
+    work_branch(empty_repo)
+    git(empty_repo, "checkout", "-q", "main")
+    write(empty_repo / "conflict.txt", "tracked-on-main\n")
+    git(empty_repo, "add", "-A")
+    git(empty_repo, "commit", "-q", "-m", "main adds conflict.txt")
+    main_tip = git(empty_repo, "rev-parse", "main").strip()
+    git(empty_repo, "checkout", "-q", BRANCH)
+
+    r = phasekit("merge", "A.1", "-Force")
+    assert r.code != 0, r.output
+    assert "Merged into main." not in r.output, r.output
+    assert f"Failed to check out main (exit {r.code})" in r.output, r.output
+    assert git(empty_repo, "rev-parse", "main").strip() == main_tip
+    assert not merged(empty_repo)
+
+
+def test_run_fails_when_branch_checkout_fails_during_stale_repoint(empty_repo, phasekit):
+    add_plan(empty_repo, {"requireCleanTree": False})
+    git(empty_repo, "branch", BRANCH)
+    write(empty_repo / "conflict.txt", "tracked-on-main\n")
+    git(empty_repo, "add", "-A")
+    git(empty_repo, "commit", "-q", "-m", "main adds conflict.txt")
+    git(empty_repo, "checkout", "-q", BRANCH)
+    write(empty_repo / "conflict.txt", "untracked-on-branch\n")
+
+    r = phasekit("run", "A.1")
+    assert r.code != 0, r.output
+    assert "git checkout main failed" in r.output, r.output
+    assert phasekit.fake_file("calls.txt") == ""

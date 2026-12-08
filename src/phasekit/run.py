@@ -409,7 +409,13 @@ def invoke_merge(phase: str | None, opts: RunOptions, quiet: bool = False, allow
             write_host("Left alone.")
             return 1
 
-    _out_host(git_module.git(repo, "checkout", main).lines)
+    checkout = git_module.git(repo, "checkout", main)
+    _out_host(checkout.lines)
+    if checkout.code != 0:
+        write_host("")
+        write_host(f"Failed to check out {main} (exit {checkout.code}) — resolve it by hand. Not merging.")
+        return checkout.code
+
     merge = git_module.git(repo, "merge", "--no-ff", "--no-edit", report.branch)
     _out_host(merge.lines)
     if merge.code != 0:

@@ -3935,6 +3935,23 @@ function Invoke-GitPushWithRetry {
     return 1
 }
 
+function Invoke-GitChecked {
+    <#
+        Run git with merged output and throw if it exits non-zero.
+    #>
+    param(
+        [Parameter(Mandatory)] [string] $RepoDir,
+        [Parameter(Mandatory)] [string[]] $GitArgs
+    )
+    $out = @(& git -C $RepoDir @GitArgs 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) {
+        $detail = ($out -join "`n").Trim()
+        $msg = "git $($GitArgs -join ' ') failed (exit $LASTEXITCODE)"
+        if ($detail) { $msg = "$msg`: $detail" }
+        throw $msg
+    }
+}
+
 function Get-NotesRepo {
     <#
         The working repository, when it is a different one from the code repository — the
