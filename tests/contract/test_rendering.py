@@ -468,7 +468,7 @@ def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit)
     assert lines[at + 1] == "            usage limit on ada@example.com: resumes ~11:15 (in 45m)", out
     code, status = render(phasekit, "status", env=frozen())
     assert code == 0, status
-    assert "the run at A.2 waits out a usage limit, resuming ~10/06 11:15" in status, status
+    assert "the run at A.2 waits out a usage limit, resuming ~10/06/2026 11:15" in status, status
 
 
 @pytest.mark.area("forecast", "runs")

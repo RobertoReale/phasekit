@@ -285,7 +285,7 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
                     break
         if (datetime.now() - last_note).total_seconds() / 60 >= 15:
             note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
-                    f"(resuming ~{deadline:%H:%M})")
+                    f"(resuming ~{deadline:%d/%m/%Y %H:%M})")
             write_host(note)
             if log_path:
                 _add_content(log_path, note)
@@ -802,7 +802,7 @@ class _Retries:
         if reason == "auth":
             what = f"The login of account {spent.name} has expired (log in again to use it)."
         else:
-            what = f"Usage limit reached on account {spent.name} (back ~{until:%H:%M})."
+            what = f"Usage limit reached on account {spent.name} (back ~{until:%d/%m/%Y %H:%M})."
         _note(self.log_path, f"{NOTE_MARKER} {what} Carrying on now under account {free.name}, "
                              "in the same conversation.")
         return self.run(_resume(self.live))
@@ -874,14 +874,14 @@ class _Retries:
         if reason == "transient":
             wait = min(5, self.attempt)
             note = (f"{NOTE_MARKER} Connection dropped. Waiting {wait} min, resuming at "
-                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} "
+                    f"~{datetime.now() + timedelta(minutes=wait):%d/%m/%Y %H:%M} "
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
         else:
             announced = reset_wait_minutes(signal)
             wait = announced if announced else cfg.wait_minutes
             source = "until the announced reset" if announced else "fixed interval"
             note = (f"{NOTE_MARKER} Usage limit reached. Waiting {wait} min ({source}), resuming at "
-                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} "
+                    f"~{datetime.now() + timedelta(minutes=wait):%d/%m/%Y %H:%M} "
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
             # Only a spent Claude allowance is worth leaving for another account; agy's quota
             # is not a Claude account's.

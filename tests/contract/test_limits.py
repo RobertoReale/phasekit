@@ -287,7 +287,7 @@ def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo,
     assert (source == "fixed interval" and minutes == 45) or (source != "fixed interval" and 0 < minutes <= 722), note.group(0)
     assert "Or carry on now under another account:  phasekit account next" in note.group(0)
     # In the journal too (PLAN.md 1.14): a wait with no line there reads as a stopped runner.
-    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting \d+ min .*resuming at ~\d\d:\d\d", line)
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting \d+ min .*resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d", line)
                for line in state.journal()), state.journal()
 
     switched = time.monotonic()
@@ -441,7 +441,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         proc.wait(timeout=60)
     assert waiting, "the runner ended instead of waiting"
     assert calls(phasekit)[:2] == ["run sonnet medium", "agy-fresh claude-opus-fake "], calls(phasekit)
-    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~\d\d:\d\d",
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d",
                          line) for line in state.journal()), state.journal()
     assert "[phasekit] Usage limit reached. Waiting 277 min (until the announced reset)" in phase_logs(state)
     if dashboard is not None:

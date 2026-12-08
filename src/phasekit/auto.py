@@ -1380,7 +1380,7 @@ class _Sequence:
             else:
                 write_host("")
                 write_host(f"  {target} hit a network error — resuming in 2 min (attempt {tries + 1} of 5).")
-                note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%H:%M} "
+                note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%d/%m/%Y %H:%M} "
                         f"(attempt {tries + 1} of 5).")
                 write_auto_progress(f"{target} : {note}")
                 if log_now:

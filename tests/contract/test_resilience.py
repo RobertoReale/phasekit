@@ -787,7 +787,7 @@ def test_a_dropped_connection_is_waited_out_and_resumed(empty_repo, phasekit, st
     add_plan(empty_repo, good=True)
     r = auto(phasekit, PK_TRANSIENT="API Error: Connection error.")
     assert r.code == 0, r.output
-    assert any(re.search(r"Connection dropped\. Waiting 1 min, resuming at ~\d\d:\d\d \(attempt 1 of \d+\)\.", line)
+    assert any(re.search(r"Connection dropped\. Waiting 1 min, resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d \(attempt 1 of \d+\)\.", line)
                for line in r.lines), r.output
     assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
     assert merged(empty_repo)
