@@ -403,6 +403,17 @@ Test-Case 'a ledger that disagrees is a question' `
         '2 uncommitted change(s) - a task ended without committing',
         '1 task(s) in this phase not ticked: G.10 confirm the search'))) $false
 
+Test-Case 'an unticked box with no commits yet and work on disk still triggers recovery' `
+    (Test-UnfinishedWorkStop -Report (New-Report $false @(
+        '2 uncommitted change(s) - a task ended without committing',
+        'the branch has no commits on it',
+        '1 task(s) in this phase not ticked: G.10 confirm the search'))) $true
+
+Test-Case 'an unticked box with no commits and a clean tree is still a question' `
+    (Test-UnfinishedWorkStop -Report (New-Report $false @(
+        'the branch has no commits on it',
+        '1 task(s) in this phase not ticked: G.10 confirm the search'))) $false
+
 $answer = Get-UnfinishedWorkAnswer -Target 'G.10'
 Test-Case 'the answer names the target it is for' ($answer -match 'G\.10') $true
 Test-Case 'it says to run the gates in the foreground' ($answer -match 'FOREGROUND') $true

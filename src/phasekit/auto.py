@@ -285,19 +285,27 @@ def test_transient_failure(log_tail: str) -> bool:
 def test_unfinished_work_stop(report: git_module.PhaseReport) -> bool:
     """
     Test-UnfinishedWorkStop: did this phase stop with its work on disk and no commit behind it?
-    Every other problem disqualifies it, since each says something nobody has understood yet.
+    Every other problem disqualifies it, since each says something nobody has understood yet,
+    except an unticked ledger row when the branch still has no commits on it (the task died
+    before ticking and committing).
     """
     if report.ok:
         return False
     dirty = False
+    no_commits = False
+    unticked = False
     for problem in report.problems:
         if ieq(problem, "the branch has no commits on it"):
+            no_commits = True
             continue
         if "uncommitted change(s)" in problem:
             dirty = True
             continue
+        if "task(s) in this phase not ticked:" in problem:
+            unticked = True
+            continue
         return False
-    return dirty
+    return dirty and (not unticked or no_commits)
 
 
 def test_native_command(timeout: float = 30) -> bool:

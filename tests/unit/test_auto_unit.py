@@ -133,3 +133,43 @@ def test_invoke_auto_closes_journal_and_handles_sigterm_cleanup(tmp_path: Path, 
         gates_module.AUTO_JOURNAL = None
         if hasattr(signal, "SIGTERM") and before_handler is not None:
             signal.signal(signal.SIGTERM, before_handler)
+
+
+def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
+    from phasekit import git as git_module
+
+    def report(ok: bool, problems: list[str]) -> git_module.PhaseReport:
+        return git_module.PhaseReport(ok=ok, branch="plan/phase-A.1", commits=[], notes_commits=[], problems=problems)
+
+    assert not auto_module.test_unfinished_work_stop(report(True, []))
+    assert auto_module.test_unfinished_work_stop(
+        report(False, ["3 uncommitted change(s) - a task ended without committing"])
+    )
+    assert auto_module.test_unfinished_work_stop(
+        report(
+            False,
+            [
+                "1 uncommitted change(s) - a task ended without committing",
+                "the branch has no commits on it",
+                "1 task(s) in this phase not ticked: A.1 the only task",
+            ],
+        )
+    )
+    assert not auto_module.test_unfinished_work_stop(
+        report(
+            False,
+            [
+                "20 uncommitted change(s) - a task ended without committing",
+                "1 task(s) in this phase not ticked: G.10 confirm the search",
+            ],
+        )
+    )
+    assert not auto_module.test_unfinished_work_stop(
+        report(
+            False,
+            [
+                "the branch has no commits on it",
+                "1 task(s) in this phase not ticked: G.10 confirm the search",
+            ],
+        )
+    )

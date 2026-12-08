@@ -5539,12 +5539,15 @@ function Test-UnfinishedWorkStop {
     if ($Report.ok) { return $false }
 
     $dirty = $false
+    $noCommits = $false
+    $unticked = $false
     foreach ($problem in $Report.problems) {
-        if ([string] $problem -eq 'the branch has no commits on it') { continue }
+        if ([string] $problem -eq 'the branch has no commits on it') { $noCommits = $true; continue }
         if (([string] $problem).Contains('uncommitted change(s)')) { $dirty = $true; continue }
+        if (([string] $problem).Contains('task(s) in this phase not ticked:')) { $unticked = $true; continue }
         return $false
     }
-    return $dirty
+    return ($dirty -and (-not $unticked -or $noCommits))
 }
 
 function Get-OrphanedWorkPrompt {
