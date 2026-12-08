@@ -136,15 +136,7 @@ def tail_lines(path: str | os.PathLike[str], count: int) -> list[str]:
 # Prompts
 # ---------------------------------------------------------------------------
 
-def read_phase_prompt(prompts_file: str, phase: str) -> str | None:
-    """
-    Read-PhasePrompt: the first fenced block after `## Phase <phase>` (or `## <phase>`),
-    trimmed; None when there is no heading or no block before the next `##` heading.
-    """
-    if not os.path.exists(prompts_file):
-        raise FileNotFoundError(f"Prompts file not found: {prompts_file}")
-    lines = read_lines(prompts_file)
-
+def _read_phase_prompt_lines(lines: list[str], phase: str) -> str | None:
     heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"(?=$|\s|[:\u2014\u2013-])", _I)
     start = next((i for i, line in enumerate(lines) if heading.search(line)), -1)
     if start < 0:
@@ -165,6 +157,16 @@ def read_phase_prompt(prompts_file: str, phase: str) -> str | None:
     if not body:
         return None
     return "\n".join(body).strip()
+
+
+def read_phase_prompt(prompts_file: str, phase: str) -> str | None:
+    """
+    Read-PhasePrompt: the first fenced block after `## Phase <phase>` (or `## <phase>`),
+    trimmed; None when there is no heading or no block before the next `##` heading.
+    """
+    if not os.path.exists(prompts_file):
+        raise FileNotFoundError(f"Prompts file not found: {prompts_file}")
+    return _read_phase_prompt_lines(read_lines(prompts_file), phase)
 
 
 # ---------------------------------------------------------------------------
@@ -555,6 +557,9 @@ def _sequence_findings(config: Config, ledger: CaseInsensitiveDict[bool],
     else:
         out.append(_warning(CONFIG_WHERE, "no autoSequence: `phasekit auto` has nothing to walk unless given -Targets"))
 
+    prompts_lines = read_lines(config.prompts) if seq and os.path.exists(config.prompts) else None
+    task_block_loaded = False
+    task_block: str | None = None
     prompts_name = os.path.basename(config.prompts)
     seen: CaseInsensitiveDict[bool] = CaseInsensitiveDict()
     for s in seq:
@@ -566,10 +571,13 @@ def _sequence_findings(config: Config, ledger: CaseInsensitiveDict[bool],
         folded = t.upper()
         if not any(k.upper() == folded or k.upper().startswith(folded + ".") for k in ledger):
             out.append(_error(CONFIG_WHERE, f"autoSequence names {t}, which has no ledger row in {plan_name}"))
-        if os.path.exists(config.prompts):
-            block = read_phase_prompt(config.prompts, t)
+        if prompts_lines is not None:
+            block = _read_phase_prompt_lines(prompts_lines, t)
             if not block and "." in t:
-                block = read_phase_prompt(config.prompts, "task")
+                if not task_block_loaded:
+                    task_block = _read_phase_prompt_lines(prompts_lines, "task")
+                    task_block_loaded = True
+                block = task_block
             if not block:
                 out.append(_warning(prompts_name, f"no prompt block for {t} (neither '## Phase {t}' nor a generic "
                                                   "'## task'): it would get a bare pointer prompt"))

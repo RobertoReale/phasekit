@@ -210,7 +210,7 @@ class RepoSnapshot:
 
     main: str
     main_tip: str
-    main_line: CaseInsensitiveDict[bool]
+    main_line: set[str]
     branches: CaseInsensitiveDict[bool]
     tips: CaseInsensitiveDict[str]
     merged: CaseInsensitiveDict[bool]
@@ -261,11 +261,12 @@ def repo_snapshot(config: Config) -> RepoSnapshot:
     has_plan = os.path.exists(config.plan)
     plan_lines = read_lines(config.plan) if has_plan else []
 
-    main_line: CaseInsensitiveDict[bool] = CaseInsensitiveDict()
-    if main_tip:
+    main_line: set[str] = set()
+    if main_tip and any(b in merged for b in branches):
         for c in git(repo, "rev-list", "--first-parent", main, quiet=True).lines:
-            if c:
-                main_line[c.strip()] = True
+            sha = c.strip().lower()
+            if sha:
+                main_line.add(sha)
 
     return RepoSnapshot(main=main, main_tip=main_tip, main_line=main_line, branches=branches, tips=tips,
                         merged=merged, ahead=ahead, has_plan=has_plan, plan_lines=plan_lines)
@@ -288,7 +289,7 @@ def target_done(config: Config, target: str, snapshot: RepoSnapshot | None = Non
     tip = snapshot.tips.get(branch)
     if not allow_no_commits and snapshot.main_tip and tip is not None and same(tip, snapshot.main_tip):
         return False
-    if not allow_no_commits and snapshot.main_line and tip is not None and tip in snapshot.main_line:
+    if not allow_no_commits and snapshot.main_line and tip is not None and tip.lower() in snapshot.main_line:
         return False
     return branch in snapshot.merged
 

@@ -1172,6 +1172,22 @@ def show_spend(cfg: config_module.Config, targets: str | None) -> list[str]:
     from phasekit import usage as usage_module
 
     stats = usage_module.target_log_stats(cfg.log_dir)
+    by_target: dict[str, list[os.DirEntry[str]]] = {}
+    extra: list[os.DirEntry[str]] = []
+    if stats:
+        try:
+            with os.scandir(cfg.log_dir) as it:
+                for e in it:
+                    low = e.name.lower()
+                    if not low.startswith("phase-") or not low.endswith(".log") or not e.is_file():
+                        continue
+                    m = usage_module._PHASE_LOG.match(e.name)
+                    if m:
+                        by_target.setdefault(m.group("target").casefold(), []).append(e)
+                    else:
+                        extra.append(e)
+        except OSError:
+            pass
     out = ["", f"  phasekit  {os.path.basename(cfg.code_dir.rstrip(chr(92) + '/'))} - what the sequence has spent", "",
            "  target   attempts  requests   peak ctx    weighted   API price"]
     total = 0
@@ -1184,11 +1200,10 @@ def show_spend(cfg: config_module.Config, targets: str | None) -> list[str]:
         # Every attempt, not just the last: a target restarted three times was paid for three times.
         requests = peak = weighted = 0
         usd = 0.0
-        pattern = f"phase-{name}-*.log".lower()
-        try:
-            files = [e for e in os.scandir(cfg.log_dir) if e.is_file() and fnmatch.fnmatchcase(e.name.lower(), pattern)]
-        except OSError:
-            files = []
+        files = list(by_target.get(name.casefold(), ()))
+        if extra:
+            pattern = f"phase-{name}-*.log".lower()
+            files.extend(e for e in extra if fnmatch.fnmatchcase(e.name.lower(), pattern))
         for f in files:
             one = usage_module.log_spend(f.path)
             requests += one.requests

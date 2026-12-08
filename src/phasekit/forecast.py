@@ -15,7 +15,7 @@ import json
 import os
 import re
 import socket
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -49,6 +49,7 @@ from phasekit.usage import (
     ps_double,
     round_even,
     run_pace,
+    sequence_spend,
     shared_account_readings,
     spend_between,
     target_log_stats,
@@ -932,16 +933,7 @@ def _frame_forecast(config: Config, rows: list[Row]) -> Forecast | None:
 
 def _sequence_spend(config: Config, rows: list[Row]) -> TargetSpend:
     """What every target of the sequence used, every attempt and review included."""
-    total = TargetSpend()
-    for r in rows:
-        try:
-            one = target_spend(config.log_dir, r.target)
-        except Exception:
-            continue
-        for f in fields(TargetSpend):
-            if f.name != "context":
-                setattr(total, f.name, getattr(total, f.name) + getattr(one, f.name))
-    return total
+    return sequence_spend(config.log_dir, (r.target for r in rows))
 
 
 _SIDE_LOG = re.compile(r"^(review|arbiter)-(.+)-\d{8}-\d{6}(?:-\d+)?\.log$", re.IGNORECASE)

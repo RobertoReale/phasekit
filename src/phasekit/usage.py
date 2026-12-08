@@ -311,29 +311,50 @@ def _prune_dir_cache(cache: dict[str, Any], norm_dir: str, live_paths: set[str])
 
 # A finished log never changes; parsing it again after every turn of a long run would.
 _LOG_SPEND_CACHE: dict[str, tuple[int, int, LogSpend]] = {}
+_SPEND_LOG = re.compile(r"^(?:phase|review)-(?P<target>.+)-\d{8}-\d{6}(?:-\d+)?\.log$", re.IGNORECASE)
 
 
-def target_spend(log_dir: str, target: str) -> TargetSpend:
-    """Get-TargetSpend: what one target has used so far, every attempt and every review included."""
-    name = safe_name(target)
-    total = TargetSpend()
+def _index_spend_logs(log_dir: str) -> tuple[dict[str, list[os.DirEntry[str]]], list[os.DirEntry[str]]]:
+    """Scan `log_dir` once, prune vanished entries from `_LOG_SPEND_CACHE`, and index spend logs."""
+    by_target: dict[str, list[os.DirEntry[str]]] = {}
+    extra: list[os.DirEntry[str]] = []
     norm_dir = _norm_cache_path(log_dir)
     if not os.path.exists(log_dir):
         _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, set())
-        return total
-    wanted = re.compile("^(phase|review)-" + re.escape(name) + "-.*\\.log$", re.IGNORECASE | re.DOTALL)
+        return by_target, extra
     try:
         with os.scandir(log_dir) as it:
             all_files = [e for e in it if e.is_file()]
     except OSError:
         _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, set())
-        return total
+        return by_target, extra
     live_paths = {_norm_cache_path(e.path) for e in all_files}
     _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, live_paths)
-    matched: list[tuple[os.DirEntry[str], os.stat_result]] = []
     for e in all_files:
-        if not wanted.match(e.name):
+        low = e.name.lower()
+        if not low.endswith(".log") or not low.startswith(("phase-", "review-")):
             continue
+        m = _SPEND_LOG.match(e.name)
+        if m:
+            by_target.setdefault(m.group("target").casefold(), []).append(e)
+        else:
+            extra.append(e)
+    return by_target, extra
+
+
+def _target_spend_from_entries(
+    target: str,
+    by_target: dict[str, list[os.DirEntry[str]]],
+    extra: list[os.DirEntry[str]],
+) -> TargetSpend:
+    name = safe_name(target)
+    total = TargetSpend()
+    candidates = list(by_target.get(name.casefold(), ()))
+    if extra:
+        wanted = re.compile("^(phase|review)-" + re.escape(name) + "-.*\\.log$", re.IGNORECASE | re.DOTALL)
+        candidates.extend(e for e in extra if wanted.match(e.name))
+    matched: list[tuple[os.DirEntry[str], os.stat_result]] = []
+    for e in candidates:
         try:
             st = e.stat()
         except OSError:
@@ -361,6 +382,33 @@ def target_spend(log_dir: str, target: str) -> TargetSpend:
         total.output += one.output
         total.weighted += one.weighted
         total.usd += one.usd
+    return total
+
+
+def target_spend(log_dir: str, target: str) -> TargetSpend:
+    """Get-TargetSpend: what one target has used so far, every attempt and every review included."""
+    by_target, extra = _index_spend_logs(log_dir)
+    return _target_spend_from_entries(target, by_target, extra)
+
+
+def sequence_spend(log_dir: str, targets: Iterable[str]) -> TargetSpend:
+    """Total spend across all `targets` using a single `os.scandir` of `log_dir`."""
+    total = TargetSpend()
+    by_target, extra = _index_spend_logs(log_dir)
+    for target in targets:
+        try:
+            one = _target_spend_from_entries(target, by_target, extra)
+        except Exception:
+            continue
+        total.requests += one.requests
+        total.fresh += one.fresh
+        total.read += one.read
+        total.write += one.write
+        total.output += one.output
+        total.weighted += one.weighted
+        total.usd += one.usd
+        total.review_usd += one.review_usd
+        total.review_requests += one.review_requests
     return total
 
 
