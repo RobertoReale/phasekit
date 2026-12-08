@@ -21,8 +21,9 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from typing import Literal
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from phasekit import accounts, agent, loopguard, models, streams
 from phasekit import prompt as prompt_module
@@ -162,16 +163,29 @@ def stop_reason(log_tail: str) -> StopReason:
     return "stop"
 
 
+def _resolve_tz(name: str) -> Any:
+    key = name.strip()
+    if not key:
+        return None
+    if key.upper() in ("UTC", "GMT", "Z", "ETC/UTC", "ETC/GMT"):
+        return timezone.utc
+    try:
+        return ZoneInfo(key)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return None
+
+
 def reset_wait_minutes(log_tail: str) -> int | None:
     """
     Get-ResetWaitMinutes: the minutes until the reset the limit message announces ("resets
-    10:50pm"), two of margin included. None when no time can be read, or the answer is
-    implausible (more than 12 hours). Antigravity's "Resets in 4h34m50s" (agy 1.5.12) is a
-    duration, read with the same margin and no such limit; the later of the two forms wins.
+    10:50pm" or "resets 5pm (UTC)"), two of margin included. None when no time can be read, or
+    the answer is implausible (more than 12 hours). Antigravity's "Resets in 4h34m50s" (agy
+    1.5.12) is a duration, read with the same margin and no such limit; the later of the two
+    forms wins.
     """
     # The LAST match that has minutes or a meridiem: "resets 23 minutes from now" is no time.
     found = None
-    for m in re.finditer(r"(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", log_tail):
+    for m in re.finditer(r"(?i)resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?", log_tail):
         if m.group(2) is not None or m.group(3) is not None:
             found = m
     durations = list(re.finditer(r"(?i)resets\s+in\s+((?:\d+[dhms])+)(?![a-z])", log_tail))
@@ -193,11 +207,21 @@ def reset_wait_minutes(log_tail: str) -> int | None:
         hour = 0
     if hour > 23 or minute > 59:
         return None
-    now = datetime.now()
-    target = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour, minutes=minute)
-    if target <= now:  # a reset time already past is tomorrow's
-        target += timedelta(days=1)
-    wait = math.ceil((target - now).total_seconds() / 60) + 2
+    tz = _resolve_tz(found.group(4) or "")
+    if tz is not None:
+        now_in_tz = datetime.now().astimezone().astimezone(tz)
+        target_in_tz = now_in_tz.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+            hours=hour, minutes=minute
+        )
+        if target_in_tz <= now_in_tz:
+            target_in_tz += timedelta(days=1)
+        wait = math.ceil((target_in_tz - now_in_tz).total_seconds() / 60) + 2
+    else:
+        now = datetime.now()
+        target = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour, minutes=minute)
+        if target <= now:  # a reset time already past is tomorrow's
+            target += timedelta(days=1)
+        wait = math.ceil((target - now).total_seconds() / 60) + 2
     if wait <= 0 or wait > 720:
         return None
     return int(wait)
@@ -217,57 +241,80 @@ def _add_content(path: str, value: str) -> None:
         f.write(value + os.linesep)
 
 
+def _announce_wait_break(log_path: str, note: str, journal: str) -> None:
+    write_host(note)
+    if log_path:
+        _add_content(log_path, note)
+    write_auto_progress(journal)
+
+
+def _check_wait_break(account: str, account_dir: str | None, login_at_start: str, log_path: str,
+                      switch_accounts: bool, had_active_limit: bool) -> bool:
+    switched_to = accounts.chosen_account_name()
+    if switched_to and not ieq(switched_to, account):
+        _announce_wait_break(
+            log_path,
+            f"{NOTE_MARKER} Account switched to {switched_to} - resuming now instead of waiting "
+            f"out the limit on {account}.",
+            f"  account switched to {switched_to} - the wait on {account} ends",
+        )
+        return True
+    login_now = accounts.account_login(account_dir)
+    if login_at_start and login_now and not ieq(login_now, login_at_start):
+        _announce_wait_break(
+            log_path,
+            f"{NOTE_MARKER} Account {account} now holds another login - resuming now instead of "
+            "waiting out the old one's limit.",
+            f"  account {account} holds another login - the wait ends",
+        )
+        return True
+    if had_active_limit:
+        until_now = accounts.read_account_limits().get(account)
+        if until_now is None or until_now <= datetime.now():
+            _announce_wait_break(
+                log_path,
+                f"{NOTE_MARKER} Limit for {account} was cleared - resuming now instead of waiting out the deadline.",
+                f"  limit cleared for {account} - the wait ends",
+            )
+            return True
+    if switch_accounts:
+        free = accounts.select_free_account(account)
+        if free:
+            accounts.set_active_account(free.name)
+            _announce_wait_break(
+                log_path,
+                f"{NOTE_MARKER} Account {free.name} is usable again (its limit no longer applies) - "
+                f"switching to it and resuming now instead of waiting out the limit on {account}.",
+                f"  account {free.name} is usable again - switched to it, the wait on {account} ends",
+            )
+            return True
+    return False
+
+
 def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
                         switch_accounts: bool = False) -> None:
     """
     Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
     a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
-    does not read as a dead run. With `account`, choosing another one with `phasekit account`
-    (or another login appearing in its directory) ends the wait at the next look. With
-    `switch_accounts`, every account is looked at: one whose record no longer applies is chosen
-    and the wait ends, said in the log and the journal (2026-11-21).
+    does not read as a dead run. With `account`, choosing another one with `phasekit account`,
+    changing its login, or clearing its limit record ends the wait at the next look.
     """
     last_note = datetime.now()
     account_dir = None
+    had_active_limit = False
     if account:
         a = next((a for a in accounts.claude_accounts() if ieq(a.name, account)), None)
         account_dir = a.dir if a else None
+        initial_until = accounts.read_account_limits().get(account)
+        had_active_limit = initial_until is not None and initial_until > last_note
     login_at_start = accounts.account_login(account_dir)
     while True:
         left = (deadline - datetime.now()).total_seconds()
         if left <= 0:
             break
-        if account:
-            switched_to = accounts.chosen_account_name()
-            if switched_to and not ieq(switched_to, account):
-                note = (f"{NOTE_MARKER} Account switched to {switched_to} - resuming now instead of waiting "
-                        f"out the limit on {account}.")
-                write_host(note)
-                if log_path:
-                    _add_content(log_path, note)
-                write_auto_progress(f"  account switched to {switched_to} - the wait on {account} ends")
-                break
-            login_now = accounts.account_login(account_dir)
-            if login_at_start and login_now and not ieq(login_now, login_at_start):
-                note = (f"{NOTE_MARKER} Account {account} now holds another login - resuming now instead of "
-                        "waiting out the old one's limit.")
-                write_host(note)
-                if log_path:
-                    _add_content(log_path, note)
-                write_auto_progress(f"  account {account} holds another login - the wait ends")
-                break
-            if switch_accounts:
-                free = accounts.select_free_account(account)
-                if free:
-                    accounts.set_active_account(free.name)
-                    note = (f"{NOTE_MARKER} Account {free.name} is usable again (its limit no longer applies) - "
-                            f"switching to it and resuming now instead of waiting out the limit on {account}.")
-                    write_host(note)
-                    if log_path:
-                        _add_content(log_path, note)
-                    write_auto_progress(f"  account {free.name} is usable again - switched to it, the wait on "
-                                        f"{account} ends")
-                    break
+        if account and _check_wait_break(account, account_dir, login_at_start, log_path,
+                                         switch_accounts, had_active_limit):
+            break
         if (datetime.now() - last_note).total_seconds() / 60 >= 15:
             note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
                     f"(resuming ~{deadline:%H:%M})")
@@ -325,7 +372,8 @@ def send_notice(title: str, message: str, kind: Literal["done", "attention"] = "
         elif sys.platform == "darwin" and shutil.which("afplay"):
             sound = "/System/Library/Sounds/Sosumi.aiff" if attention else "/System/Library/Sounds/Glass.aiff"
             for _ in range(3):
-                subprocess.run(["afplay", sound], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["afplay", sound], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=15, check=False)
                 time.sleep(0.2)
         else:
             _bell()
@@ -339,20 +387,26 @@ def send_notice(title: str, message: str, kind: Literal["done", "attention"] = "
             if exe:
                 env = dict(os.environ, PHASEKIT_NOTICE_TITLE=title, PHASEKIT_NOTICE_TEXT=message,
                            PHASEKIT_NOTICE_ICON="Warning" if attention else "Info")
-                subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", _BALLOON], env=env,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               check=False)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen(
+                    [exe, "-NoProfile", "-NonInteractive", "-Command", _BALLOON],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
         elif sys.platform == "darwin" and shutil.which("osascript"):
             # Both strings reach AppleScript as source: an unescaped quote would end the literal.
             script = (f'display notification "{apple_script_literal(message)}" '
                       f'with title "{apple_script_literal(title)}"')
             subprocess.run(["osascript", "-e", script], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           check=False)
+                           timeout=15, check=False)
         elif shutil.which("notify-send"):
             # Arguments, not source: nothing to escape, but a leading dash would be an option.
             urgency = "critical" if attention else "normal"
             subprocess.run(["notify-send", f"--urgency={urgency}", "--expire-time=30000", "--", title, message],
-                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
     except Exception:  # pwsh's bare catch
         pass
 
@@ -367,8 +421,9 @@ def push_notice(url: str, title: str, message: str, kind: Literal["done", "atten
     import urllib.request
 
     def header(value: str) -> str:
-        # HTTP headers are Latin-1; a title in another script still arrives, with ?s.
-        return value.encode("latin-1", errors="replace").decode("latin-1")
+        # HTTP headers are Latin-1 and single-line; strip CR/LF before encoding.
+        cleaned = re.sub(r"[\r\n]+", " ", value).strip()
+        return cleaned.encode("latin-1", errors="replace").decode("latin-1")
 
     attention = ieq(kind, "attention")
     request = urllib.request.Request(url, data=message.encode("utf-8"), method="POST", headers={
