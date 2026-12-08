@@ -1,4 +1,4 @@
-﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
@@ -1141,7 +1141,7 @@ function Get-ResumeArgs {
     param([string] $SessionId)
     if ($SessionId) { return @('--resume', $SessionId) }
     Write-Host 'No pinned session id — falling back to -c, which may resume the wrong conversation.' -ForegroundColor Yellow
-    return @('-c')
+    return ,@('-c')
 }
 
 # ---------------------------------------------------------------------------

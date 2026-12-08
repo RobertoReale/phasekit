@@ -515,14 +515,7 @@ def resume_args(session_id: str | None) -> list[str]:
 
 
 def resumed_command(resume: list[str], prompt: str, common: list[str]) -> list[str]:
-    """
-    `(Get-ResumeArgs ...) + @('-p', $prompt) + $common`, as pwsh evaluates it. A function that
-    returns a one-element array returns its element, so `-c` arrives as a string and `+` then
-    concatenates strings: each array is joined with spaces and appended with none, giving the
-    one argument `-c-p <prompt>--permission-mode ...`. Kept as pwsh does it (docs/port-notes.md, 3.7).
-    """
-    if len(resume) == 1:
-        return [resume[0] + " ".join(["-p", prompt]) + " ".join(common)]
+    """`(Get-ResumeArgs ...) + @('-p', $prompt) + $common`, keeping `-c` as a separate arg."""
     return [*resume, "-p", prompt, *common]
 
 

@@ -1012,11 +1012,11 @@ newest comes last.
 - **Lone surrogates** in a log or plan become U+FFFD on output, as pwsh's encoder does.
 - **Output encoding.** As in "Encoding" above: a redirected pwsh writes the OEM code page,
   Python writes UTF-8, so the dry run is byte-identical only for ASCII prompts.
-- **Noticed, not changed: `-c` sticks to `-p`.** With no pinned session, `Get-ResumeArgs` returns
-  `@('-c')`, which pwsh unrolls to the string `-c`; `"-c" + @('-p', $prompt) + $common` then
-  concatenates strings, so `continue` and `reply` build one argument, `-c-p <prompt>--permission-mode
-  ...`, instead of five. The dry run shows it and Python reproduces it (`resumed_command`); a real
-  run would hand claude that single argument. It is left for a fix with its own test.
+- **Resolved in 1.5: `-c` no longer sticks to `-p`.** Previously, with no pinned session,
+  `Get-ResumeArgs` returned `@('-c')`, which pwsh unrolled to `[string]` `-c` and caused
+  `"-c" + @('-p', $prompt) + $common` to build one concatenated argument (`-c-p <prompt>--permission-mode ...`),
+  reproduced by `resumed_command` in Python. `Get-ResumeArgs` now returns `,@('-c')` so pwsh
+  preserves the 1-element array, and `resumed_command` always returns `[*resume, "-p", prompt, *common]`.
 - **Test setup.** `test_prompt.py`'s `second_target` merges `A.1` through pwsh under either
   `--impl`, because `merge` is ported in 3.13; the test then exercises Python on the merged
   state.

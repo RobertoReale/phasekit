@@ -390,3 +390,24 @@ def test_a_question_asked_under_one_is_answered_and_merged_under_the_other(empty
     assert r.code == 0, r.output
     finished_cleanly(state, empty_repo)
     assert contains_in_order(state.journal(), ["A.1 starting", "A.1 : merged"]), state.journal()
+
+
+def test_continue_and_reply_without_pinned_session_keep_c_flag_separate(empty_repo, phasekit):
+    add_plan(empty_repo, good=True)
+
+    dry_cont = phasekit("continue", "A.1", "-DryRun")
+    assert dry_cont.code == 0, dry_cont.output
+    assert "-c-p" not in dry_cont.output, dry_cont.output
+    assert "claude -c -p " in dry_cont.output, dry_cont.output
+
+    dry_reply = phasekit("reply", "A.1", "-Text", "hello fallback", "-DryRun")
+    assert dry_reply.code == 0, dry_reply.output
+    assert "-c-p" not in dry_reply.output, dry_reply.output
+    assert "claude -c -p hello fallback --permission-mode" in dry_reply.output, dry_reply.output
+
+    live = phasekit("reply", "A.1", "-Text", "hello fallback")
+    assert live.code == 0, live.output
+    assert "No pinned session id" in live.output, live.output
+    assert calls(phasekit) == ["run sonnet medium"], calls(phasekit)
+    assert prompt_of(phasekit, "run").strip() == "hello fallback"
+    assert made_by(phasekit) == [phasekit.impl], phasekit.fake_file("flags.txt")
