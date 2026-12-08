@@ -560,6 +560,8 @@ class _Sequence:
     arbitrated: set[str] = field(default_factory=set)
     # Targets this walk found already done: landing them was not this walk's, nor is their pauseAfter.
     skipped: set[str] = field(default_factory=set)
+    # The target `phasekit pause` stopped, when this walk is its resume: its conversation is kept.
+    paused_target: str = ""
     run_errors: dict[str, int] = field(default_factory=dict)
     run_gave_up: BaseException | None = None  # $script:RunGaveUp
     run_error_journaled: BaseException | None = None  # $script:RunErrorJournaled
@@ -1049,7 +1051,7 @@ class _Sequence:
 
     def _start_walk(self) -> list[models_module.SequenceEntry] | int:
         """Everything before the first target: the pause, the other runner, the listing, the checks."""
-        from phasekit.resilience import pause_state
+        from phasekit.resilience import pause_state, take_resumed_target
 
         cfg, opts = self.cfg, self.opts
 
@@ -1062,8 +1064,10 @@ class _Sequence:
             write_host(f"  This sequence is paused{where}. Nothing starts it until:  phasekit resume")
             return 0
         if paused is not None:
+            self.paused_target = paused.target or ""
             with contextlib.suppress(OSError):
                 os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
+        self.paused_target = take_resumed_target(cfg) or self.paused_target
 
         sequence = models_module.auto_sequence(cfg, opts.targets)
         # Both markers are how a follower knows the sequence ended, and why.
@@ -1308,6 +1312,12 @@ class _Sequence:
         tree_dirty = bool(git_module.git(cfg.code_dir, "status", "--porcelain").lines)
         has_work = branch_exists and (own_commits > 0 or tree_dirty)
         has_session = os.path.exists(session_file)
+        # A pause stops an agent at work, and its work need not show on the branch: a target that
+        # writes only to ignored folders (an acceptance run under .experiments/) looked like an
+        # empty attempt, and its resume threw the conversation away (2026-12-07).
+        if not has_work and has_session and branch_exists and ieq(self.paused_target, target):
+            write_host(f"  {target} was paused at work - resuming that session.")
+            return "continue"
         mode = "continue" if has_work and has_session else "finish" if has_work else "run"
 
         if has_work:

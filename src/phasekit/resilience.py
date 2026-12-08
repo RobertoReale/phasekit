@@ -56,6 +56,24 @@ from phasekit.gates import join_path, write_host
 # throws away was progress: the branch, the files on disk and the transcript all stay.
 
 
+def resumed_target_file(config: Config) -> str:
+    """`auto-resumed.txt`: the target `phasekit resume` lifted a pause on, read once by the runner it starts."""
+    return join_path(config.log_dir, "auto-resumed.txt")
+
+
+def take_resumed_target(config: Config) -> str:
+    """The target a resume lifted a pause on, and the marker gone; "" when there is none."""
+    path = resumed_target_file(config)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            target = f.read().strip()
+    except OSError:
+        return ""
+    with contextlib.suppress(OSError):
+        os.remove(path)
+    return target
+
+
 def pause_file(config: Config) -> str:
     """Get-PauseFile."""
     return join_path(config.log_dir, "auto-paused.json")
@@ -561,6 +579,12 @@ def invoke_resume(cfg: Config) -> int:
     pause = pause_state(cfg)
     if remove_stale_git_lock(cfg.code_dir):
         write_host("  Removed a .git/index.lock left by the stopped run.")
+    # The runner this starts reads which target the pause stopped at work, so that target's
+    # conversation is resumed even when nothing it did shows on the branch.
+    if pause is not None and pause.target:
+        with contextlib.suppress(OSError):
+            with open(resumed_target_file(cfg), "w", encoding="utf-8") as f:
+                f.write(pause.target + "\n")
     _remove(pause_file(cfg))
 
     # Through the logon task when there is one for this sequence: it parents the runner to the

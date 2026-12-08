@@ -198,11 +198,12 @@ def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_r
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
     leftovers: list[int] = []
     try:
-        r = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="hang", PK_ORPHAN=1)
+        r = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="hang", PK_STALL_INIT=1, PK_ORPHAN=1)
         assert r.code == 0, r.output
         runner = detached_pid(r.output)
         leftovers.append(runner)
         wait_for("the orphan to start", lambda: "orphan " in phasekit.fake_file("pids.txt"), 120)
+        wait_for("the conversation to be pinned", lambda: bool(list(state.log_dir.glob("phase-A.1.session"))), 60)
         leftovers += fake_pids(phasekit)
         wait_for("the runner's mark", lambda: (state.runner() or {}).get("pid") == runner, 60)
 
@@ -241,6 +242,11 @@ def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_r
         wait_for("the resumed runner to exit", lambda: not any(alive(p) for p in leftovers), 60)
         assert state.finished() is not None, state.stopped()
         assert merged(empty_repo)
+        if phasekit.impl == "python":
+            # Stopped before it committed or changed a tracked file, the target still carries on in
+            # the conversation the pause stopped (2026-12-07), not in a fresh one.
+            assert calls(phasekit)[0].startswith("run ") and calls(phasekit)[1].startswith("resume "), \
+                calls(phasekit)
     finally:
         kill(leftovers + fake_pids(phasekit))
 
