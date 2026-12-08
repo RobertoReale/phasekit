@@ -7,6 +7,7 @@ of the account functions of lib/PhaseKit.ps1 (PLAN.md 3.4 for the readers, 3.10 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -225,27 +226,60 @@ def account_limits_file() -> str:
     return os.path.join(os.path.dirname(account_state_file()), "account-limits.json")
 
 
+_ACCOUNT_UUID = re.compile(r'"accountUuid"\s*:\s*"([^"]+)"')
+_EMAIL = re.compile(r'"emailAddress"\s*:\s*"([^"]+)"')
+_CLAUDE_IDENTITY_CACHE: dict[str, tuple[int, int, str, str]] = {}
+
+
+def _read_claude_identity(directory: str | None) -> tuple[str, str]:
+    """Read `(accountUuid, emailAddress)` from `.claude.json`, caching by `(path, size, mtime_ns)`."""
+    if not directory:
+        return "", ""
+    f = os.path.join(directory, ".claude.json")
+    key = os.path.normcase(os.path.abspath(f))
+    try:
+        st = os.stat(f)
+    except OSError:
+        _CLAUDE_IDENTITY_CACHE.pop(key, None)
+        return "", ""
+    cached = _CLAUDE_IDENTITY_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+        return cached[2], cached[3]
+    try:
+        with open(f, encoding="utf-8-sig", errors="replace") as handle:
+            raw = handle.read()
+    except OSError:
+        _CLAUDE_IDENTITY_CACHE.pop(key, None)
+        return "", ""
+    login = ""
+    email = ""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        m_login = _ACCOUNT_UUID.search(raw)
+        m_email = _EMAIL.search(raw)
+        login = m_login.group(1) if m_login else ""
+        email = m_email.group(1) if m_email else ""
+    else:
+        if isinstance(data, dict):
+            oauth = data.get("oauthAccount")
+            if isinstance(oauth, dict):
+                uid = oauth.get("accountUuid")
+                addr = oauth.get("emailAddress")
+                if isinstance(uid, str):
+                    login = uid
+                if isinstance(addr, str):
+                    email = addr
+    _CLAUDE_IDENTITY_CACHE[key] = (st.st_size, st.st_mtime_ns, login, email)
+    return login, email
+
+
 def account_login(directory: str | None) -> str:
     """
     Get-AccountLogin: which Claude login an account directory holds now, the `accountUuid`
     Claude Code keeps in its .claude.json. "" when it cannot be read.
     """
-    if not directory:
-        return ""
-    f = os.path.join(directory, ".claude.json")
-    if not os.path.exists(f):
-        return ""
-    try:
-        with open(f, encoding="utf-8-sig", errors="replace") as handle:
-            m = re.search(r'"accountUuid"\s*:\s*"([^"]+)"', handle.read())
-        if m:
-            return m.group(1)
-    except OSError:
-        pass
-    return ""
-
-
-_EMAIL = re.compile(r'"emailAddress"\s*:\s*"([^"]+)"')
+    return _read_claude_identity(directory)[0]
 
 
 def account_email(directory: str | None) -> str:
@@ -253,15 +287,7 @@ def account_email(directory: str | None) -> str:
     The email of the Claude login an account directory holds, as Claude Code keeps it in its
     .claude.json (`oauthAccount.emailAddress`). "" when there is none or it cannot be read.
     """
-    if not directory:
-        return ""
-    f = os.path.join(directory, ".claude.json")
-    try:
-        with open(f, encoding="utf-8-sig", errors="replace") as handle:
-            m = _EMAIL.search(handle.read())
-    except OSError:
-        return ""
-    return m.group(1) if m else ""
+    return _read_claude_identity(directory)[1]
 
 
 def account_labels(accounts: list[Account]) -> CaseInsensitiveDict[str]:
@@ -608,6 +634,28 @@ def next_account_name(home_dir: str | None = None) -> str:
     raise AccountError("Every name from b to z is taken: give one, e.g.  phasekit account add work")
 
 
+_CREATED_ACCOUNT_DIRS: set[str] = set()
+
+
+def _cleanup_unauthenticated_account_dir(directory: str) -> None:
+    """Remove a freshly created or empty account directory if no login credentials were written."""
+    key = _trim_dir(directory)
+    created = key in _CREATED_ACCOUNT_DIRS
+    _CREATED_ACCOUNT_DIRS.discard(key)
+    if not os.path.isdir(directory):
+        return
+    if os.path.exists(os.path.join(directory, ".credentials.json")) or account_email(directory) or account_login(
+        directory
+    ):
+        return
+    if created:
+        shutil.rmtree(directory, ignore_errors=True)
+        return
+    with contextlib.suppress(OSError), os.scandir(directory) as entries:
+        if next(entries, None) is None:
+            os.rmdir(directory)
+
+
 def new_account_dir(name: str, home_dir: str | None = None) -> str:
     """
     The directory `phasekit account add <name>` logs into, created when missing. Refused: a name
@@ -625,7 +673,12 @@ def new_account_dir(name: str, home_dir: str | None = None) -> str:
         who = account_email(directory)
         raise AccountError(f"Account {name} already holds a login{f' ({who})' if who else ''}: {directory}. "
                            f"To log it in again:  CLAUDE_CONFIG_DIR={directory} claude  then /login")
-    os.makedirs(directory, exist_ok=True)
+    existed = os.path.exists(directory)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(directory, 0o700)
+    if not existed:
+        _CREATED_ACCOUNT_DIRS.add(_trim_dir(directory))
     return directory
 
 
@@ -635,23 +688,29 @@ def login_new_account(name: str, directory: str, home_dir: str | None = None) ->
     starts with Claude's own setup, which asks for the login; `/login` does it otherwise), then
     leaves it. Returns what the directory holds afterwards, None when no login was made.
     """
-    exe = shutil.which("claude")
-    if not exe:
-        raise AccountError("No claude CLI on PATH: install Claude Code first.")
-    env = dict(os.environ)
-    env["CLAUDE_CONFIG_DIR"] = directory
-    subprocess.run([exe], env=env, check=False)  # the person's own terminal, in and out
-    email = account_email(directory)
-    login = account_login(directory)
-    if not email and not login:
-        return None
-    if not any(os.path.exists(os.path.join(directory, f)) for f in (".credentials.json", "projects")):
-        # A login kept in the system's keychain (macOS) leaves no credentials file: the folder
-        # Claude makes for conversations is what marks the directory as an account.
-        os.makedirs(os.path.join(directory, "projects"), exist_ok=True)
-    others = [a for a in claude_accounts(home_dir) if _trim_dir(a.dir) != _trim_dir(directory)]
-    twins = [a.name for a in others if login and ieq(account_login(a.dir), login)]
-    return AddedAccount(name=name, dir=directory, email=email, login=login, twins=twins)
+    try:
+        exe = shutil.which("claude")
+        if not exe:
+            raise AccountError("No claude CLI on PATH: install Claude Code first.")
+        env = dict(os.environ)
+        env["CLAUDE_CONFIG_DIR"] = directory
+        subprocess.run([exe], env=env, check=False)  # the person's own terminal, in and out
+        email = account_email(directory)
+        login = account_login(directory)
+        if not email and not login:
+            _cleanup_unauthenticated_account_dir(directory)
+            return None
+        _CREATED_ACCOUNT_DIRS.discard(_trim_dir(directory))
+        if not any(os.path.exists(os.path.join(directory, f)) for f in (".credentials.json", "projects")):
+            # A login kept in the system's keychain (macOS) leaves no credentials file: the folder
+            # Claude makes for conversations is what marks the directory as an account.
+            os.makedirs(os.path.join(directory, "projects"), mode=0o700, exist_ok=True)
+        others = [a for a in claude_accounts(home_dir) if _trim_dir(a.dir) != _trim_dir(directory)]
+        twins = [a.name for a in others if login and ieq(account_login(a.dir), login)]
+        return AddedAccount(name=name, dir=directory, email=email, login=login, twins=twins)
+    except BaseException:
+        _cleanup_unauthenticated_account_dir(directory)
+        raise
 
 
 @dataclass
