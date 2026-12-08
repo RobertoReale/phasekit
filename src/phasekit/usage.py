@@ -291,29 +291,56 @@ class TargetSpend:
     review_requests: int = 0
 
 
+def _norm_cache_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _prune_dir_cache(cache: dict[str, Any], norm_dir: str, live_paths: set[str]) -> None:
+    stale = [k for k in cache if os.path.dirname(k) == norm_dir and k not in live_paths]
+    for k in stale:
+        del cache[k]
+
+
 # A finished log never changes; parsing it again after every turn of a long run would.
-_LOG_SPEND_CACHE: dict[str, LogSpend] = {}
+_LOG_SPEND_CACHE: dict[str, tuple[int, int, LogSpend]] = {}
 
 
 def target_spend(log_dir: str, target: str) -> TargetSpend:
     """Get-TargetSpend: what one target has used so far, every attempt and every review included."""
     name = safe_name(target)
     total = TargetSpend()
+    norm_dir = _norm_cache_path(log_dir)
     if not os.path.exists(log_dir):
+        _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, set())
         return total
     wanted = re.compile("^(phase|review)-" + re.escape(name) + "-.*\\.log$", re.IGNORECASE | re.DOTALL)
     try:
-        files = [e for e in os.scandir(log_dir) if e.is_file() and wanted.match(e.name)]
+        with os.scandir(log_dir) as it:
+            all_files = [e for e in it if e.is_file()]
     except OSError:
+        _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, set())
         return total
-    files.sort(key=lambda e: e.stat().st_mtime_ns)
-    for f in files:
-        st = f.stat()
-        key = f"{f.path}|{st.st_size}|{st.st_mtime_ns}"
-        one = _LOG_SPEND_CACHE.get(key)
-        if one is None:
+    live_paths = {_norm_cache_path(e.path) for e in all_files}
+    _prune_dir_cache(_LOG_SPEND_CACHE, norm_dir, live_paths)
+    matched: list[tuple[os.DirEntry[str], os.stat_result]] = []
+    for e in all_files:
+        if not wanted.match(e.name):
+            continue
+        try:
+            st = e.stat()
+        except OSError:
+            _LOG_SPEND_CACHE.pop(_norm_cache_path(e.path), None)
+            continue
+        matched.append((e, st))
+    matched.sort(key=lambda pair: pair[1].st_mtime_ns)
+    for f, st in matched:
+        key = _norm_cache_path(f.path)
+        cached = _LOG_SPEND_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+            one = cached[2]
+        else:
             one = log_spend(f.path)
-            _LOG_SPEND_CACHE[key] = one
+            _LOG_SPEND_CACHE[key] = (st.st_size, st.st_mtime_ns, one)
         if f.name.casefold().startswith("review-"):
             total.review_usd += one.usd
             total.review_requests += one.requests
@@ -843,8 +870,8 @@ class AccountReading:
     t: float
 
 
-# Parsed logs, by path, size and write time, as pwsh's $script:ReadingsCache.
-_READINGS_CACHE: dict[str, list[LogReading]] = {}
+# Parsed logs, keyed by normalized path -> (size, mtime_ns, readings), as pwsh's $script:ReadingsCache.
+_READINGS_CACHE: dict[str, tuple[int, int, list[LogReading]]] = {}
 
 
 Readings = CaseInsensitiveDict[CaseInsensitiveDict["AccountReading"]]
@@ -857,19 +884,28 @@ def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
     the window reset, instead of the window vanishing as if it had never been read.
     """
     out: Readings = CaseInsensitiveDict()
+    norm_dir = _norm_cache_path(log_dir)
     if not os.path.exists(log_dir):
+        _prune_dir_cache(_READINGS_CACHE, norm_dir, set())
         return out
     since = ticks_of(now) - days * TICKS_PER_DAY
+    live_paths: set[str] = set()
     for f in _log_files(log_dir):
-        st = f.stat()
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        key = _norm_cache_path(f.path)
+        live_paths.add(key)
         wall, _ = file_ticks(st)
         if wall < since:
             continue
-        key = f"{f.path}|{st.st_size}|{wall}"
-        found = _READINGS_CACHE.get(key)
-        if found is None:
+        cached = _READINGS_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+            found = cached[2]
+        else:
             found = read_log_readings(f.path)
-            _READINGS_CACHE[key] = found
+            _READINGS_CACHE[key] = (st.st_size, st.st_mtime_ns, found)
         for r in found:
             if r.account not in out:
                 out[r.account] = CaseInsensitiveDict()
@@ -880,6 +916,7 @@ def account_readings(log_dir: str, now: datetime, days: int = 8) -> Readings:
                     or (r.resets_at == prev.resets_at
                         and (r.pct > prev.pct or (r.pct == prev.pct and r.t > prev.t)))):
                 mine[r.window] = AccountReading(r.pct, r.resets_at, r.t)
+    _prune_dir_cache(_READINGS_CACHE, norm_dir, live_paths)
     return out
 
 
