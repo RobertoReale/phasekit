@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from phasekit.config import Config, parse_datetime, ps_str, ps_truthy
+from phasekit.config import Config, _is_rooted, parse_datetime, ps_str, ps_truthy
 from phasekit.git import git, main_branch
 from phasekit.models import SequenceError, auto_sequence
 from phasekit.plan import gate_fingerprint, gates_fingerprint
@@ -172,18 +172,7 @@ def _signed(code: int) -> int:
     return code - 2**32 if code >= 2**31 else code
 
 
-def run_command(run: Any, cwd: str) -> tuple[int, list[str]]:
-    """
-    One attempt of a gate: (exit code, output items). Through pwsh, as Invoke-Expression runs
-    it, when pwsh is on PATH; through the platform shell otherwise.
-    """
-    sys.stdout.flush()
-    pwsh = pwsh_executable()
-    if pwsh is None:
-        unbound = _unbindable(run)
-        if unbound:
-            return 1, [unbound]
-        return _run_in_shell(ps_str(run), cwd)
+def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
     fd, result = tempfile.mkstemp(prefix="phasekit-gate-", suffix=".txt")
     os.close(fd)
     try:
@@ -217,6 +206,70 @@ def run_command(run: Any, cwd: str) -> tuple[int, list[str]]:
     finally:
         with contextlib.suppress(OSError):
             os.remove(result)
+
+
+def _run_sh(run: Any, cwd: str) -> tuple[int, list[str]]:
+    unbound = _unbindable(run)
+    if unbound:
+        return 1, [unbound]
+    sh = "/bin/sh" if os.path.exists("/bin/sh") else shutil.which("sh")
+    if not sh:
+        return 1, ["sh is not installed (required by gate shell='sh')."]
+    try:
+        done = subprocess.run([sh, "-c", ps_str(run)], cwd=cwd, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    except OSError as exc:
+        return 1, [str(exc)]
+    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+
+
+def _run_cmd(run: Any, cwd: str) -> tuple[int, list[str]]:
+    unbound = _unbindable(run)
+    if unbound:
+        return 1, [unbound]
+    if sys.platform == "win32":
+        return _run_in_shell(ps_str(run), cwd)
+    cmd = shutil.which("cmd") or shutil.which("cmd.exe")
+    if not cmd:
+        return 1, ["cmd is not installed (required by gate shell='cmd')."]
+    try:
+        done = subprocess.run([cmd, "/d", "/c", ps_str(run)], cwd=cwd, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    except OSError as exc:
+        return 1, [str(exc)]
+    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+
+
+def run_command(run: Any, cwd: str, shell: str = "auto") -> tuple[int, list[str]]:
+    """
+    One attempt of a gate: (exit code, output items), dispatched according to `shell`
+    ("auto", "native", "pwsh", "sh", or "cmd").
+    """
+    sys.stdout.flush()
+    mode = (shell or "auto").strip().lower()
+    if mode == "pwsh":
+        pwsh = pwsh_executable()
+        if pwsh is None:
+            return 1, ["pwsh is not installed (required by gate shell='pwsh')."]
+        return _run_pwsh(pwsh, run, cwd)
+    if mode == "sh":
+        return _run_sh(run, cwd)
+    if mode == "cmd":
+        return _run_cmd(run, cwd)
+    if mode == "native":
+        if sys.platform != "win32":
+            return _run_sh(run, cwd)
+        pwsh = pwsh_executable()
+        return _run_pwsh(pwsh, run, cwd) if pwsh is not None else _run_cmd(run, cwd)
+    if mode == "auto":
+        pwsh = pwsh_executable()
+        if pwsh is not None:
+            return _run_pwsh(pwsh, run, cwd)
+        unbound = _unbindable(run)
+        if unbound:
+            return 1, [unbound]
+        return _run_in_shell(ps_str(run), cwd)
+    return 1, [f"Unsupported gate shell: '{shell}'."]
 
 
 def _unbindable(run: Any) -> str | None:
@@ -270,12 +323,24 @@ def join_path(parent: str, child: str) -> str:
     return parent.rstrip(seps) + os.sep + child.lstrip(seps)
 
 
+def resolve_gate_cwd(config: Config, cwd_given: Any) -> str:
+    """Resolve a gate's `cwd` relative to `config_dir` unless it is already rooted."""
+    if not ps_truthy(cwd_given):
+        return config.working_dir
+    raw_cwd = ps_str(cwd_given)
+    if os.path.isabs(raw_cwd) or _is_rooted(raw_cwd):
+        return os.path.normpath(raw_cwd)
+    return join_path(config.config_dir, raw_cwd)
+
+
 def _test_path(path: str) -> str | None:
-    """`Test-Path $path` (wildcards honoured): the folder it names, or None when there is none."""
+    """`Test-Path $path`: literal path first, then glob wildcards."""
+    if os.path.exists(path):
+        return path
     if any(c in path for c in "*?["):
         hits = sorted(glob.glob(path))
         return hits[0] if hits else None
-    return path if os.path.exists(path) else None
+    return None
 
 
 def _retries(gate: Any) -> int:
@@ -525,8 +590,13 @@ def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = Fa
                 write_auto_progress(f"  SKIP  {name} (nothing changed under its paths)")
                 continue
         run = _field(g, "run")
-        cwd_given = _field(g, "cwd")
-        cwd = join_path(config.config_dir, ps_str(cwd_given)) if ps_truthy(cwd_given) else config.working_dir
+        gate_shell = _field(g, "shell")
+        shell = (
+            ps_str(gate_shell).strip().lower()
+            if ps_truthy(gate_shell)
+            else (ps_str(config.shell).strip().lower() or "auto")
+        )
+        cwd = resolve_gate_cwd(config, _field(g, "cwd"))
         where = _test_path(cwd)
         if where is None:
             write_host(f"  FAIL  {name:<22} directory not found: {cwd}")
@@ -541,7 +611,7 @@ def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = Fa
         code, out = 0, list[str]()
         while attempt <= attempts:
             with SuspendWatch() as watch:
-                code, out = run_command(run, where)
+                code, out = run_command(run, where, shell=shell)
             if code == 0:
                 break
             # A suite that measures real time cannot pass across a suspension, and its failure

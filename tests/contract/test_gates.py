@@ -325,3 +325,48 @@ def test_a_checkpoint_of_fast_verify_mode_runs_every_gate(repo, sandbox, phaseki
     assert r.code == 0, r.output
     assert not any(line.startswith("  SKIP") for line in r.lines), r.output
     assert ran(sandbox) == ["docs", "work"]
+
+
+def test_absolute_cwd_and_bracket_directory_gates_run(repo, sandbox, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("absolute gate cwd and literal bracket directories are Python-only fixes")
+    abs_dir = sandbox / "external-gate-dir"
+    write(abs_dir / "ext.txt", "ok\n")
+    bracket_dir = repo / "app" / "[id]"
+    write(bracket_dir / "item.txt", "ok\n")
+    write(repo / "app" / "i" / "wrong.txt", "nope\n")
+    set_config(
+        repo,
+        gates=[
+            {
+                "name": "abs",
+                "cwd": str(abs_dir),
+                "run": "if (Test-Path ext.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }",
+            },
+            {
+                "name": "bracket",
+                "cwd": "app/[id]",
+                "run": "if (Test-Path item.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }",
+            },
+        ],
+    )
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert "All gates green." in r.lines, r.output
+
+
+def test_configurable_gate_shell_runs_sh_and_native(repo, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("configurable gate shell is Python-only")
+    import os
+    import shutil
+
+    gates_cfg: list[dict[str, str]] = [{"name": "nat", "cwd": ".", "run": "echo ok"}]
+    if os.name != "nt" or shutil.which("sh"):
+        gates_cfg.append({"name": "posixsh", "cwd": ".", "shell": "sh", "run": 'FOO=bar; test "$FOO" = bar'})
+    if os.name == "nt":
+        gates_cfg.append({"name": "wincmd", "cwd": ".", "shell": "cmd", "run": "if 1==1 exit 0"})
+    set_config(repo, shell="native", gates=gates_cfg)
+    r = phasekit("gates")
+    assert r.code == 0, r.output
+    assert "All gates green." in r.lines, r.output

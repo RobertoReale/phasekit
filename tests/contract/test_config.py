@@ -282,3 +282,18 @@ def test_lint_warns_when_date_format_uses_lowercase_mm_without_hh_or_mm(repo, ph
     r_ok = phasekit("lint")
     assert r_ok.code == 0, r_ok.output
     assert "did you mean 'MM' for month?" not in r_ok.output, r_ok.output
+
+
+@pytest.mark.area("config", "gates")
+def test_shell_setting_validates_top_level_and_per_gate(repo, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("gate shell configuration is Python-only")
+    configure(repo, shell="bogus")
+    r = phasekit("lint")
+    assert r.code == 1, r.output
+    assert '"shell"' in r.output, r.output
+
+    configure(repo, shell="native", gates=[dict(GOOD_GATE, shell="badsh")])
+    r2 = phasekit("lint")
+    assert r2.code == 1, r2.output
+    assert 'gate \'good\' "shell"' in r2.output, r2.output

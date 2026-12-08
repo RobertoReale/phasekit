@@ -54,6 +54,18 @@ def resolve_date_format(value: Any) -> str:
     return text
 
 
+GATE_SHELLS = ("auto", "native", "pwsh", "sh", "cmd")
+
+
+def validate_gate_shell(value: Any, where: str = '"shell"') -> str:
+    """Validate and normalize a gate shell mode."""
+    text = ps_str(value).strip().lower()
+    if text not in GATE_SHELLS:
+        allowed = ", ".join(f'"{s}"' for s in GATE_SHELLS)
+        raise _fail(f"{where} is '{ps_str(value)}'. It must be one of {allowed}.")
+    return text
+
+
 class ConfigError(Exception):
     """A phasekit.json that cannot be used. str() is the message pwsh throws."""
 
@@ -80,6 +92,8 @@ class Config:
     main_branch: Any = ""
     # Empty keeps the default dashboard formats; "dmy", "mdy", "iso", or a custom pattern.
     date_format: str = ""
+    # Default shell for gates ("auto", "native", "pwsh", "sh", "cmd").
+    shell: str = "auto"
     require_clean_tree: bool = True
     max_retries: int = 6
     wait_minutes: int = 20
@@ -305,6 +319,8 @@ def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
         cfg.verify = mode
     if "dateFormat" in raw and ps_truthy(raw["dateFormat"]):
         cfg.date_format = resolve_date_format(raw["dateFormat"])
+    if "shell" in raw and ps_truthy(raw["shell"]):
+        cfg.shell = validate_gate_shell(raw["shell"])
 
 
 def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:
@@ -419,6 +435,10 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
         cfg.auto_compact = raw["autoCompact"]
     if ps_truthy(raw.get("gates")):
         cfg.gates = _as_list(raw["gates"])
+        for g in cfg.gates:
+            if isinstance(g, dict) and "shell" in g and ps_truthy(g["shell"]):
+                gate_name = ps_str(g.get("name")) or "<unnamed>"
+                validate_gate_shell(g["shell"], where=f'gate \'{gate_name}\' "shell"')
     if ps_truthy(raw.get("autoSequence")):
         cfg.auto_sequence = _as_list(raw["autoSequence"])
 
