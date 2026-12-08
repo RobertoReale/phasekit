@@ -19,7 +19,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable, Iterator, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -34,19 +34,25 @@ _I = re.IGNORECASE
 class CaseInsensitiveDict(MutableMapping[str, V]):
     """A PowerShell hashtable with string keys: case-insensitive, the first spelling kept."""
 
-    def __init__(self) -> None:
+    def __init__(self, initial: Mapping[str, V] | Iterable[tuple[str, V]] | None = None) -> None:
         self._data: dict[str, tuple[str, V]] = {}
+        if initial is not None:
+            self.update(initial)
+
+    @staticmethod
+    def _fold(key: str) -> str:
+        return key.casefold()
 
     def __getitem__(self, key: str) -> V:
-        return self._data[key.upper()][1]
+        return self._data[self._fold(key)][1]
 
     def __setitem__(self, key: str, value: V) -> None:
-        folded = key.upper()
+        folded = self._fold(key)
         old = self._data.get(folded)
         self._data[folded] = (old[0] if old else key, value)
 
     def __delitem__(self, key: str) -> None:
-        del self._data[key.upper()]
+        del self._data[self._fold(key)]
 
     def __iter__(self) -> Iterator[str]:
         return (spelled for spelled, _ in self._data.values())
@@ -55,7 +61,15 @@ class CaseInsensitiveDict(MutableMapping[str, V]):
         return len(self._data)
 
     def __contains__(self, key: object) -> bool:
-        return isinstance(key, str) and key.upper() in self._data
+        return isinstance(key, str) and self._fold(key) in self._data
+
+    def copy(self) -> CaseInsensitiveDict[V]:
+        out: CaseInsensitiveDict[V] = CaseInsensitiveDict()
+        out._data = dict(self._data)
+        return out
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({dict(self.items())!r})"
 
 
 # ---------------------------------------------------------------------------
@@ -568,8 +582,8 @@ def _sequence_findings(config: Config, ledger: CaseInsensitiveDict[bool],
             out.append(_error(CONFIG_WHERE, f"autoSequence lists {t} twice"))
             continue
         seen[t] = True
-        folded = t.upper()
-        if not any(k.upper() == folded or k.upper().startswith(folded + ".") for k in ledger):
+        folded = t.casefold()
+        if not any(k.casefold() == folded or k.casefold().startswith(folded + ".") for k in ledger):
             out.append(_error(CONFIG_WHERE, f"autoSequence names {t}, which has no ledger row in {plan_name}"))
         if prompts_lines is not None:
             block = _read_phase_prompt_lines(prompts_lines, t)
@@ -735,8 +749,8 @@ def show_steps(frame: StepsFrame, only: str | None = None) -> str:
     """Show-Steps: the sequence written out, or one phase of it, or one target in full."""
     rows = list(frame.rows)
     if only:
-        wanted = only.upper()
-        rows = [r for r in rows if r.target.upper() == wanted or _phase_of(r.target).upper() == wanted]
+        wanted = only.casefold()
+        rows = [r for r in rows if r.target.casefold() == wanted or _phase_of(r.target).casefold() == wanted]
         if not rows:
             return (f"\n  Nothing in the sequence matches '{only}'.\n"
                     "  Try a phase (G) or a target (G.2), or run  phasekit steps  for all of them.\n\n")
@@ -761,9 +775,10 @@ def show_steps(frame: StepsFrame, only: str | None = None) -> str:
     seen: set[str] = set()
     for row in rows:
         key = _phase_of(row.target)
-        if key.upper() not in seen:
-            seen.add(key.upper())
-            ph = next((p for p in frame.phases if p.phase.upper() == key.upper()), None)
+        folded_key = key.casefold()
+        if folded_key not in seen:
+            seen.add(folded_key)
+            ph = next((p for p in frame.phases if p.phase.casefold() == folded_key), None)
             title = ph.title if ph and ph.title else ""
             out.append("")
             head = f"  PHASE {key}  {title}"

@@ -47,7 +47,7 @@ from phasekit import agent as agent_module
 from phasekit import auto as auto_module
 from phasekit import config as config_module
 from phasekit.config import Config
-from phasekit.gates import join_path, write_host
+from phasekit.gates import join_path, round_trip_now, write_host
 
 # ---------------------------------------------------------------------------
 # Pausing
@@ -103,7 +103,7 @@ def set_pause_state(config: Config, target: str, command: str, argv: list[str] |
 
     file = pause_file(config)
     os.makedirs(os.path.dirname(file), exist_ok=True)
-    state: dict[str, Any] = {"since": auto_module._round_trip(datetime.now()), "target": target, "command": command}
+    state: dict[str, Any] = {"since": round_trip_now(), "target": target, "command": command}
     if argv:
         state["argv"] = list(argv)
     with open(file, "wb") as f:
@@ -282,7 +282,7 @@ def watchdog_check(config: Config, max_restarts: int = 3, window_minutes: int = 
     recent.append(now)
     os.makedirs(os.path.dirname(file), exist_ok=True)
     with open(file, "wb") as f:
-        f.write(to_json({"restarts": [auto_module._round_trip(r) for r in recent]}).encode("utf-8"))
+        f.write(to_json({"restarts": [round_trip_now(r) for r in recent]}).encode("utf-8"))
     return WatchdogVerdict("restart", f"process {state.pid} was killed while on {state.target}", len(recent),
                            state.target)
 

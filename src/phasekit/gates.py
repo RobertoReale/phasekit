@@ -57,6 +57,12 @@ def close_auto_journal() -> None:
     AUTO_JOURNAL = None
 
 
+def reset_gate_state() -> None:
+    """Reset the active auto-progress journal and stored gate failures."""
+    close_auto_journal()
+    LAST_GATE_FAILURES.clear()
+
+
 def write_auto_progress(message: str) -> None:
     """Write-AutoProgress: one `HH:mm:ss  message` line into the journal, silent without one."""
     if not AUTO_JOURNAL:
@@ -749,11 +755,11 @@ def _dirty(config: Config) -> bool:
     return any(line for line in git(config.code_dir, "status", "--porcelain", quiet=True).lines)
 
 
-def round_trip_now() -> str:
+def round_trip_now(at: datetime | None = None) -> str:
     """`(Get-Date).ToString('o')`: local time, seven fractional digits and the offset."""
-    now = datetime.now().astimezone()
-    offset = now.strftime("%z")
-    return f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond:06d}0{offset[:3]}:{offset[3:]}"
+    local = (datetime.now() if at is None else at).astimezone()
+    offset = local.strftime("%z")
+    return f"{local:%Y-%m-%dT%H:%M:%S}.{local.microsecond:06d}0{offset[:3]}:{offset[3:]}"
 
 
 def save_green_gates(config: Config, gates: list[Any] | None = None) -> None:

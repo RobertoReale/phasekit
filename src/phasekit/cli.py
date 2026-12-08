@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from phasekit import plan as plan_module
     from phasekit import run as run_module
     from phasekit import usage as usage_module
+    from phasekit.plan import limit_text as limit_text
 
 _LAZY_SUBMODULES: dict[str, str] = {
     "accounts_module": "phasekit.accounts",
@@ -76,6 +77,11 @@ if not TYPE_CHECKING:
         if name == "HELP_TEXT":
             mod = importlib.import_module("phasekit.helptext")
             val = mod.HELP_TEXT
+            globals()[name] = val
+            return val
+        if name == "limit_text":
+            mod = importlib.import_module("phasekit.plan")
+            val = mod.limit_text
             globals()[name] = val
             return val
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -1140,15 +1146,6 @@ def progress_bar(done: int, total: int, width: int) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def limit_text(text: str | None, width: int) -> str:
-    """Limit-Text: the text, cut to `width` with an ellipsis."""
-    if not text:
-        return ""
-    if len(text) <= width:
-        return text
-    return text[:max(1, width - 1)] + "…"
-
-
 def _sequence_or_logs(cfg: config_module.Config, targets: str | None,
                       stats: plan_module.CaseInsensitiveDict[usage_module.LogStats]) -> list[str]:
     """Show-Spend's targets: the sequence, else whatever the log folder holds, by first attempt."""
@@ -1345,6 +1342,7 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
     from phasekit import forecast as forecast_module
     from phasekit import gates as gates_module
     from phasekit import models as models_module
+    from phasekit import plan as plan_module
     from phasekit import usage as usage_module
 
     fmts = forecast_module.date_formats(date_format)
@@ -1411,7 +1409,7 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
             out += [f"  note      a stop marker from {stamp} is still lying around, but work has ",
                     "            happened since — the next sequence clears it."]
         else:
-            out += [f"  STOPPED   {_wall(frame.stop.when, fmts.stamp)}  {limit_text(text, 60)}",
+            out += [f"  STOPPED   {_wall(frame.stop.when, fmts.stamp)}  {plan_module.limit_text(text, 60)}",
                     f"            full reason: {gates_module.join_path(frame.log_dir, 'auto-stopped.txt')}"]
     out.append("")
 
@@ -1523,7 +1521,7 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
     if w is None:
         return False
     row = next((r for r in frame.rows if r.target.casefold() == w.target.casefold()), None)
-    label = limit_text(row.label, 43) if row else ""
+    label = plan_module.limit_text(row.label, 43) if row else ""
     left = max(0.0, (w.until - frame.now.replace(tzinfo=None)).total_seconds() / 60)
     until = forecast_module.invariant(
         w.until, fmts.wait_other_day if w.until.date() != frame.now.date() else fmts.wait_same_day
@@ -1553,6 +1551,7 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str],
     """Show-Dashboard's "now": what is waiting, merging, running or quiet, or nothing."""
     from phasekit import forecast as forecast_module
     from phasekit import loopguard as loopguard_module
+    from phasekit import plan as plan_module
     from phasekit import usage as usage_module
 
     if fmts is None:
@@ -1567,7 +1566,7 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str],
     if merging and not running:
         # Committed, gates running, no log growing: not a stall.
         for r in merging:
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, merging")
+            out.append(f"  now       {r.target:<6}{plan_module.limit_text(r.label, 43):<44}committed, merging")
             out.append(_dashboard_on_line(r))
     elif running:
         for r in running:
@@ -1577,18 +1576,18 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str],
             rows = loopguard_module.compaction_summary(frame.log_dir, str(r.target))
             row = loopguard_module.lookup(rows, str(r.target))
             state = f"looping, running {since}" if row is not None and row.looping else f"running {since}"
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}{state}")
+            out.append(f"  now       {r.target:<6}{plan_module.limit_text(r.label, 43):<44}{state}")
             out.append(_dashboard_on_line(r) + loopguard_module.format_compaction_note(row))
     elif stalled:
         for r in stalled:
             assert r.last is not None
             quiet = usage_module.format_duration(usage_module.total_minutes(now_ticks - r.last))
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}quiet for {quiet}")
+            out.append(f"  now       {r.target:<6}{plan_module.limit_text(r.label, 43):<44}quiet for {quiet}")
             out.append(_dashboard_on_line(r))
     elif parked:
         # The sequence stopped with this branch committed and not merged: STOPPED below says why.
         for r in parked:
-            out.append(f"  now       {r.target:<6}{limit_text(r.label, 43):<44}committed, not merged")
+            out.append(f"  now       {r.target:<6}{plan_module.limit_text(r.label, 43):<44}committed, not merged")
             out.append(_dashboard_on_line(r))
     elif frame.remaining > 0:
         out.append("  now       nothing running")
@@ -1827,8 +1826,25 @@ HANDLERS["context-notice"] = run_context_notice
 
 _GUARDED_RUN_COMMANDS = ("run", "reply", "continue", "finish", "auto")
 
+_STATEFUL_MODULES = (
+    "phasekit.streams",
+    "phasekit.agent",
+    "phasekit.limits",
+    "phasekit.loopguard",
+    "phasekit.gates",
+    "phasekit.runtime",
+)
+
+
+def _reset_loaded_runtime() -> None:
+    if any(name in sys.modules for name in _STATEFUL_MODULES):
+        from phasekit import runtime as runtime_module
+
+        runtime_module.reset_runtime_state()
+
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _reset_loaded_runtime()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     word = args.command  # as typed: a detached child is handed the same word
     args.command = resolve_command(args.command)

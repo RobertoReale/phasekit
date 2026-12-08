@@ -522,6 +522,12 @@ class LimitState:
     limit_fallback_list: list[str] | None = field(default=None)  # $script:LimitFallbackList
     last_stop_reason: str = ""  # $script:LastStopReason
 
+    def reset(self) -> None:
+        self.allow_limit_fallback = False
+        self.limit_fallback_pending = False
+        self.limit_fallback_list = None
+        self.last_stop_reason = ""
+
 
 LIMITS = LimitState()
 

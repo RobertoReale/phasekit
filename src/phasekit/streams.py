@@ -48,6 +48,13 @@ class StreamState:
     session_id: str | None = None  # $script:SessionId
     log_lines_lost: int = 0  # $script:LogLinesLost
 
+    def reset(self) -> None:
+        self.last_time = None
+        self.full = False
+        self.log_path = None
+        self.session_id = None
+        self.log_lines_lost = 0
+
 
 STATE = StreamState()
 

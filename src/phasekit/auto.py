@@ -194,13 +194,6 @@ def runner_state(config: Config) -> RunnerState | None:
                        machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv)
 
 
-def _round_trip(at: datetime) -> str:
-    """DateTime.ToString('o') of a local time: seven digits of fraction, then the offset."""
-    local = at.astimezone()
-    offset = local.strftime("%z")
-    return f"{local:%Y-%m-%dT%H:%M:%S}.{local.microsecond:06d}0{offset[:3]}:{offset[3:]}"
-
-
 def set_runner_mark(config: Config, target: str) -> None:
     """
     Set-RunnerMark: records this process as the runner, and which target it is on. Called again
@@ -213,8 +206,10 @@ def set_runner_mark(config: Config, target: str) -> None:
     _, start = _process_start(pid)
     mark = {
         "pid": pid,
-        "pidStart": _round_trip(datetime.fromtimestamp(start if start is not None else time.time())),
-        "started": _round_trip(datetime.now()),
+        "pidStart": gates_module.round_trip_now(
+            datetime.fromtimestamp(start if start is not None else time.time())
+        ),
+        "started": gates_module.round_trip_now(),
         "target": target,
         "machine": socket.gethostname(),
         "config": config.config_path,

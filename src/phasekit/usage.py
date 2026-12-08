@@ -827,12 +827,17 @@ def rate_limit_readings(line: str) -> list[RateReading]:
             for name, w in unified.items():
                 if not isinstance(w, dict) or _prop(w, "resetsAt") is None:
                     continue
-                named.add(name.upper())
+                named.add(name.casefold())
                 util = _prop(w, "utilization")
                 out.append(RateReading(name, _text(_prop(w, "status")), None if util is None else ps_double(util),
                                        ps_double(_prop(w, "resetsAt"))))
         kind = _text(_prop(info, "rateLimitType"))
-        if kind and kind.upper() not in named and _prop(info, "resetsAt") is not None and _text(_prop(info, "status")):
+        if (
+            kind
+            and kind.casefold() not in named
+            and _prop(info, "resetsAt") is not None
+            and _text(_prop(info, "status"))
+        ):
             util = _prop(info, "utilization")
             out.append(RateReading(kind, _text(_prop(info, "status")), None if util is None else ps_double(util),
                                    ps_double(_prop(info, "resetsAt"))))
@@ -1120,7 +1125,7 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
                 rid, weight = _weight_from_event(line, ev)
                 if not rid or last is None:
                     continue
-                folded = rid.upper()
+                folded = rid.casefold()
                 if folded not in current.requests:
                     current.requests[folded] = (unix_from_utc_ticks(last), weight)
                 continue
@@ -1334,7 +1339,7 @@ def usage_history(log_dir: str) -> SpendIndex:
         key = f"v3|{f.name}|{st.st_size}|{file_ticks(st)[1]}"
         entry = cache.get(f.name)
         cached_key = _prop(entry, "key") if isinstance(entry, dict) else None
-        if isinstance(cached_key, str) and cached_key.upper() == key.upper():
+        if isinstance(cached_key, str) and cached_key.casefold() == key.casefold():
             usage = _prop(entry, "usage")
         else:
             usage = read_log_usage(f.path)

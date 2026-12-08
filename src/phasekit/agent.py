@@ -43,6 +43,13 @@ class AgentState:
     error_logged: BaseException | None = None  # $script:RunErrorLogged: the error already in the log
     active_pid: int | None = None  # currently running agent subprocess PID for signal cleanup
 
+    def reset(self) -> None:
+        self.backend = ""
+        self.stalled = False
+        self.launched = False
+        self.error_logged = None
+        self.active_pid = None
+
 
 AGENT = AgentState()
 
