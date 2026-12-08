@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from phasekit import agent, limits, streams
+from phasekit import agent, limits, loopguard, streams
 from phasekit import git as git_module
 from phasekit import prompt as prompt_module
 from phasekit.config import Config, ps_str, ps_truthy
@@ -461,13 +461,6 @@ def _numbered_log(log_dir: str, kind: str, safe: str) -> str:
     return log
 
 
-def _head_and_tree(config: Config) -> tuple[str, str]:
-    """`git rev-parse HEAD` and `git status --porcelain`, as the tamper check compares them."""
-    head = "\n".join(_native_lines(config.code_dir, "rev-parse", "HEAD")).strip()
-    tree = "\n".join(_native_lines(config.code_dir, "status", "--porcelain"))
-    return head, tree
-
-
 def resume_refused_read_only_run(config: Config, target: str, role: str, finish: str, log_path: str,
                                  session_file: str, common: list[str]) -> int | None:
     """
@@ -518,7 +511,7 @@ def one_review(config: Config, target: str, previous: PreviousReview | None = No
     report = git_module.phase_ready(config, target, allow_no_commits=True)
     base = report.base if report.base else git_module.main_branch(config)
     branch = f"{ps_str(config.branch_prefix)}{target}"
-    head_before, tree_before = _head_and_tree(config)
+    tree_before = loopguard.tree_fingerprint(config.code_dir)
 
     safe = safe_name(target)
     # Not phase-<target>-*.log: those are the target's own runs, and the handoff, the stop notes
@@ -574,8 +567,7 @@ def one_review(config: Config, target: str, previous: PreviousReview | None = No
     finally:
         streams.STATE.session_id = saved_session
 
-    head_after, tree_after = _head_and_tree(config)
-    if head_after != head_before or tree_after != tree_before:
+    if loopguard.tree_fingerprint(config.code_dir) != tree_before:
         return ReviewResult("TAMPERED", "the repository changed while the read-only reviewer ran", log)
     if failure is not None:
         note = f"{NOTE_MARKER} The reviewer failed: {failure}"
@@ -643,7 +635,7 @@ def arbiter(config: Config, target: str, problems: str = "", question: str = "")
     session_file = join_path(config.log_dir, f"arbiter-{safe}.session")
     _remove(session_file)
 
-    head_before, tree_before = _head_and_tree(config)
+    tree_before = loopguard.tree_fingerprint(config.code_dir)
 
     prompt = arbiter_prompt(config, target, problems, question)
     common = _read_only_common(ps_str(config.arbiter_model), ps_str(config.arbiter_effort))
@@ -663,19 +655,27 @@ def arbiter(config: Config, target: str, problems: str = "", question: str = "")
         words = prompt_module.agent_last_words(_log_text(log), max_chars=12000) if os.path.exists(log) else ""
         return arbiter_decision(words)
 
+    failure: str | None = None
     try:
         limits.invoke_agent_with_limit_retry(rc, target, ["-p", prompt, *common], log, session_file, common)
         if read_decision().decision == "NONE":
             resume_refused_read_only_run(
                 rc, target, "arbiter", "Finish and give your decision, ending your message with DECISION: ANSWER "
                 "or DECISION: ESCALATE in the form you were given.", log, session_file, common)
+    except Exception as exc:
+        failure = str(exc)
     finally:
         streams.STATE.session_id = saved_session
 
-    head_after, tree_after = _head_and_tree(config)
-    if head_after != head_before or tree_after != tree_before:
+    if loopguard.tree_fingerprint(config.code_dir) != tree_before:
         write_host("  The repository changed while the read-only arbiter ran - its decision is void.")
         return ArbiterResult("NONE", "the repository changed while the arbiter ran", log)
+    if failure is not None:
+        note = f"{NOTE_MARKER} The arbiter failed: {failure}"
+        write_host(f"  {note}")
+        with contextlib.suppress(OSError):
+            _add_content(log, note)
+        return ArbiterResult("NONE", f"the arbiter failed: {failure}", log)
     d = read_decision()
     write_host(f"  The arbiter: {d.decision}")
     return ArbiterResult(d.decision, d.text, log)

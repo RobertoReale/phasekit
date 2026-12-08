@@ -117,11 +117,51 @@ AGY_INSTALL = ("The Antigravity CLI (agy) is not installed or not on PATH: "
 
 # The commands an Antigravity read-only run (the reviewer, the arbiter) may run: the git
 # commands that only read, alone or chained with ; or &&, and nothing else. Anchored at both
-# ends, and with no character in the arguments that could start another command, a pipe, a
-# redirection or a substitution. Byte for byte $script:AgyReadOnlyRegex of lib/PhaseKit.ps1.
-AGY_READ_ONLY_SEGMENT = (r"git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)"
-                         r"( [^;&|<>$()`{}\r\n]*)?")
-AGY_READ_ONLY_REGEX = "^" + AGY_READ_ONLY_SEGMENT + "( *(;|&&) *" + AGY_READ_ONLY_SEGMENT + ")*$"
+# ends, with no character in the arguments that could start another command, a pipe, a
+# redirection or a substitution, and with a finite-automaton (RE2-safe, no lookahead) token
+# grammar rejecting `--output` / `--output=...` (while allowing `--output-indicator-*` and
+# quoted flag values like `--format="%h %s"`). Byte for byte $script:AgyReadOnlyRegex of
+# lib/PhaseKit.ps1.
+_AGY_BAD = r";&|<>$()`{}\r\n"
+_AGY_DQ = '"'
+_AGY_SQ = "'"
+_AGY_TAIL = (
+    rf"([^ \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}]"
+    rf"|{_AGY_DQ}[^{_AGY_BAD}{_AGY_DQ}]*{_AGY_DQ}"
+    rf"|{_AGY_SQ}[^{_AGY_BAD}{_AGY_SQ}]*{_AGY_SQ})*"
+)
+_AGY_AFTER_OUTPUT = rf"[^= \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]"
+
+
+def _agy_not(ch: str) -> str:
+    return rf"[^{ch} \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]"
+
+
+_AGY_DD_BODY = (
+    "(" + _agy_not("o")
+    + "|o(" + _agy_not("u")
+    + "|u(" + _agy_not("t")
+    + "|t(" + _agy_not("p")
+    + "|p(" + _agy_not("u")
+    + "|u(" + _agy_not("t")
+    + "|t" + _AGY_AFTER_OUTPUT + "))))))"
+)
+_AGY_DQ_TOK = (
+    rf"{_AGY_DQ}([^-{_AGY_BAD}{_AGY_DQ}][^{_AGY_BAD}{_AGY_DQ}]*"
+    rf"|-[^-{_AGY_BAD}{_AGY_DQ}\\][^{_AGY_BAD}{_AGY_DQ}]*)?{_AGY_DQ}"
+)
+_AGY_SQ_TOK = (
+    rf"{_AGY_SQ}([^-{_AGY_BAD}{_AGY_SQ}][^{_AGY_BAD}{_AGY_SQ}]*"
+    rf"|-[^-{_AGY_BAD}{_AGY_SQ}\\][^{_AGY_BAD}{_AGY_SQ}]*)?{_AGY_SQ}"
+)
+_AGY_TOKEN = (
+    rf"(([^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}]|-[^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]|--{_AGY_DD_BODY}){_AGY_TAIL}"
+    rf"|-|--(o|ou|out|outp|outpu)?|{_AGY_DQ_TOK}|{_AGY_SQ_TOK})"
+)
+AGY_READ_ONLY_SEGMENT = (
+    rf"git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)( +{_AGY_TOKEN})*"
+)
+AGY_READ_ONLY_REGEX = "^" + AGY_READ_ONLY_SEGMENT + "( *(;|&&) *" + AGY_READ_ONLY_SEGMENT + ")* *$"
 
 
 def agy_read_only_note() -> str:

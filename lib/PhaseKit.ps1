@@ -1,4 +1,4 @@
-﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
@@ -2298,8 +2298,43 @@ $script:AgyLimitPattern = 'quota|RESOURCE_EXHAUSTED|rate.?limit|usage limit|\b42
 # `git log -1; Get-Date` run. Anchored at both ends, and with no character in the arguments
 # that could start another command, a pipe, a redirection or a substitution. The
 # characters are literal in a single-quoted string; agy and .NET read the same regex.
-$script:AgyReadOnlySegment = 'git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)( [^;&|<>$()`{}\r\n]*)?'
-$script:AgyReadOnlyRegex = '^' + $script:AgyReadOnlySegment + '( *(;|&&) *' + $script:AgyReadOnlySegment + ')*$'
+$script:_AgyBad = ';&|<>$()`{}\r\n'
+$script:_AgyDq = '"'
+$script:_AgySq = "'"
+$script:_AgyTail = (
+    '([^ \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + ']' +
+    '|' + $script:_AgyDq + '[^' + $script:_AgyBad + $script:_AgyDq + ']*' + $script:_AgyDq +
+    '|' + $script:_AgySq + '[^' + $script:_AgyBad + $script:_AgySq + ']*' + $script:_AgySq + ')*'
+)
+$script:_AgyAfterOutput = '[^= \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + '\\]'
+function script:_AgyNot([string] $ch) {
+    return '[^' + $ch + ' \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + '\\]'
+}
+$script:_AgyDdBody = (
+    '(' + (_AgyNot 'o') +
+    '|o(' + (_AgyNot 'u') +
+    '|u(' + (_AgyNot 't') +
+    '|t(' + (_AgyNot 'p') +
+    '|p(' + (_AgyNot 'u') +
+    '|u(' + (_AgyNot 't') +
+    '|t' + $script:_AgyAfterOutput + '))))))'
+)
+$script:_AgyDqTok = (
+    $script:_AgyDq + '([^-'+ $script:_AgyBad + $script:_AgyDq + '][^' + $script:_AgyBad + $script:_AgyDq + ']*' +
+    '|-[^-' + $script:_AgyBad + $script:_AgyDq + '\\][^' + $script:_AgyBad + $script:_AgyDq + ']*)?' + $script:_AgyDq
+)
+$script:_AgySqTok = (
+    $script:_AgySq + '([^-'+ $script:_AgyBad + $script:_AgySq + '][^' + $script:_AgyBad + $script:_AgySq + ']*' +
+    '|-[^-' + $script:_AgyBad + $script:_AgySq + '\\][^' + $script:_AgyBad + $script:_AgySq + ']*)?' + $script:_AgySq
+)
+$script:_AgyToken = (
+    '(([^- \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + ']' +
+    '|-[^- \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + '\\]' +
+    '|--' + $script:_AgyDdBody + ')' + $script:_AgyTail +
+    '|-|--(o|ou|out|outp|outpu)?|' + $script:_AgyDqTok + '|' + $script:_AgySqTok + ')'
+)
+$script:AgyReadOnlySegment = 'git (diff|log|show|status|blame|ls-files|rev-parse|merge-base|cat-file)( +' + $script:_AgyToken + ')*'
+$script:AgyReadOnlyRegex = '^' + $script:AgyReadOnlySegment + '( *(;|&&) *' + $script:AgyReadOnlySegment + ')* *$'
 
 function Get-AgyReadOnlyNote {
     <#

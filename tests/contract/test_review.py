@@ -202,6 +202,9 @@ MEASURED = {
     "git status; git log --stat -1": True,
     "git status && git log --oneline -1": True,
     'git log -1 --format="%h %s"': True,
+    "git diff --output-indicator-new=+": True,
+    "git diff --output-indicator-old=-": True,
+    "git diff -- main.py": True,
     "git log --oneline -1; Get-Date -Format yyyy": False,
     "git log --oneline -1 | Select-Object -First 1": False,
     "git commit -m x": False,
@@ -211,6 +214,12 @@ MEASURED = {
     "git log; git push": False,
     "Remove-Item -Recurse .; git status": False,
     "git status\ngit push": False,
+    "git diff --output=x": False,
+    "git diff --output x": False,
+    "git log --output=x": False,
+    "git show --output=x": False,
+    'git diff "--output=x"': False,
+    'git diff --"output"=x': False,
 }
 
 

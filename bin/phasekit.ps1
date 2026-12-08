@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.0
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     phasekit — run a long refactor as a series of reviewable, unattended agent sessions.
@@ -807,8 +807,7 @@ function Invoke-OneReview {
     $report = Test-PhaseReady -Config $Config -Phase $Target -AllowNoCommits
     $base = if ($report.base) { $report.base } else { Get-MainBranch -Config $Config }
     $branch = "$($Config.branchPrefix)$Target"
-    $headBefore = ([string] (git -C $Config.codeDir rev-parse HEAD 2>$null)).Trim()
-    $treeBefore = (@(git -C $Config.codeDir status --porcelain 2>$null) -join "`n")
+    $treeBefore = Get-TreeFingerprint -Dir $Config.codeDir
 
     $safe = $Target -replace '[^\w.-]', '_'
     # Not phase-<target>-*.log: those are the target's own runs, and the handoff, the stop
@@ -875,9 +874,8 @@ function Invoke-OneReview {
     }
     finally { $script:SessionId = $savedSession }
 
-    $headAfter = ([string] (git -C $Config.codeDir rev-parse HEAD 2>$null)).Trim()
-    $treeAfter = (@(git -C $Config.codeDir status --porcelain 2>$null) -join "`n")
-    if ($headAfter -ne $headBefore -or $treeAfter -ne $treeBefore) {
+    $treeAfter = Get-TreeFingerprint -Dir $Config.codeDir
+    if ($treeAfter -ne $treeBefore) {
         return [pscustomobject]@{ verdict = 'TAMPERED'; findings = 'the repository changed while the read-only reviewer ran'; log = $log }
     }
     if ($null -ne $failure) {
@@ -917,8 +915,7 @@ function Invoke-Arbiter {
     $sessionFile = Join-Path $Config.logDir "arbiter-$safe.session"
     Remove-Item -LiteralPath $sessionFile -Force -ErrorAction SilentlyContinue
 
-    $headBefore = ([string] (git -C $Config.codeDir rev-parse HEAD 2>$null)).Trim()
-    $treeBefore = (@(git -C $Config.codeDir status --porcelain 2>$null) -join "`n")
+    $treeBefore = Get-TreeFingerprint -Dir $Config.codeDir
 
     $prompt = Get-ArbiterPrompt -Config $Config -Target $Target -Problems $Problems -Question $Question
     $common = @(
@@ -944,6 +941,7 @@ function Invoke-Arbiter {
         $w = if (Test-Path -LiteralPath $log) { Get-AgentLastWords -LogTail ((Get-Content -LiteralPath $log -Tail 400) -join "`n") -MaxChars 12000 } else { '' }
         ConvertFrom-ArbiterDecision -Text $w
     }
+    $failure = $null
     try {
         $exit = Invoke-AgentWithLimitRetry -Config $rc -Phase $Target -FirstArgs (@('-p', $prompt) + $common) `
             -LogPath $log -SessionFile $sessionFile -Common $common
@@ -953,13 +951,21 @@ function Invoke-Arbiter {
                 -Finish 'Finish and give your decision, ending your message with DECISION: ANSWER or DECISION: ESCALATE in the form you were given.'
         }
     }
+    catch {
+        $failure = $_.Exception.Message
+    }
     finally { $script:SessionId = $savedSession }
 
-    $headAfter = ([string] (git -C $Config.codeDir rev-parse HEAD 2>$null)).Trim()
-    $treeAfter = (@(git -C $Config.codeDir status --porcelain 2>$null) -join "`n")
-    if ($headAfter -ne $headBefore -or $treeAfter -ne $treeBefore) {
+    $treeAfter = Get-TreeFingerprint -Dir $Config.codeDir
+    if ($treeAfter -ne $treeBefore) {
         Write-Host '  The repository changed while the read-only arbiter ran - its decision is void.' -ForegroundColor Red
         return [pscustomobject]@{ decision = 'NONE'; text = 'the repository changed while the arbiter ran'; log = $log }
+    }
+    if ($null -ne $failure) {
+        $note = "$script:NoteMarker The arbiter failed: $failure"
+        Write-Host "  $note" -ForegroundColor DarkYellow
+        try { Add-Content -LiteralPath $log -Value $note } catch { }
+        return [pscustomobject]@{ decision = 'NONE'; text = "the arbiter failed: $failure"; log = $log }
     }
     $d = & $readDecision
     Write-Host ("  The arbiter: {0}" -f $d.decision) -ForegroundColor $(switch ($d.decision) { 'ANSWER' { 'Green' } 'ESCALATE' { 'Yellow' } default { 'DarkYellow' } })

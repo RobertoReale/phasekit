@@ -41,8 +41,14 @@ try {
     }
     # And what the rule is for: nothing that writes, runs another program, or substitutes.
     foreach ($k in @('git commit -m x', 'git status > out.txt', 'git log $(Remove-Item x)', 'git show `whoami`',
-                     'git log; git push', 'Remove-Item -Recurse .; git status', "git status`ngit push")) {
+                     'git log; git push', 'Remove-Item -Recurse .; git status', "git status`ngit push",
+                     'git diff --output=x', 'git diff --output x', 'git log --output=x', 'git show --output=x',
+                     'git diff "--output=x"', 'git diff --"output"=x')) {
         Test-Case "refused : $($k -replace "`n", '\n')" ([regex]::IsMatch($k, $rule)) 'False'
+    }
+    foreach ($k in @('git diff --output-indicator-new=+', 'git diff --output-indicator-old=-',
+                     'git diff -- main.py', 'git diff --stat --cached')) {
+        Test-Case "allowed : $k" ([regex]::IsMatch($k, $rule)) 'True'
     }
 
     Write-Host 'telling the agent the rule'
