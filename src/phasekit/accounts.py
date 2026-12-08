@@ -7,7 +7,6 @@ of the account functions of lib/PhaseKit.ps1 (PLAN.md 3.4 for the readers, 3.10 
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -17,11 +16,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from phasekit.config import ps_str
+from phasekit.config import atomic_write_bytes, file_lock, ps_str
 from phasekit.lessons import ieq, lower_invariant, to_json
 from phasekit.plan import CaseInsensitiveDict, read_lines
 from phasekit.prompt import _prop
-from phasekit.streams import _set_content, local, parse_instant
+from phasekit.streams import local, parse_instant
 from phasekit.usage import AccountReading, Readings
 
 
@@ -131,22 +130,22 @@ def set_active_account(name: str, home_dir: str | None = None) -> Account:
     if not accounts:
         raise AccountError(f"No Claude account found in {home} (looked for .claude and .claude-<name>).")
     names = [a.name for a in accounts]
-    if ieq(name, "next"):
-        current = active_account(home).name
-        # [array]::IndexOf is case-sensitive: an active account it cannot find starts at the first.
-        i = names.index(current) if current in names else -1
-        pick = accounts[(i + 1) % len(accounts)]
-    else:
-        # By name, or by the email of the login it holds.
-        found = next((a for a in accounts if ieq(a.name, name)), None)
-        if found is None and "@" in name:
-            found = next((a for a in accounts if ieq(account_email(a.dir), name)), None)
-        if found is None:
-            raise AccountError(f"No account called '{name}'. Known: {', '.join(names)}")
-        pick = found
     f = account_state_file()
-    os.makedirs(os.path.dirname(f), exist_ok=True)
-    _set_content(f, pick.name)
+    with file_lock(f"{f}.lock"):
+        if ieq(name, "next"):
+            current = active_account(home).name
+            # [array]::IndexOf is case-sensitive: an active account it cannot find starts at the first.
+            i = names.index(current) if current in names else -1
+            pick = accounts[(i + 1) % len(accounts)]
+        else:
+            # By name, or by the email of the login it holds.
+            found = next((a for a in accounts if ieq(a.name, name)), None)
+            if found is None and "@" in name:
+                found = next((a for a in accounts if ieq(account_email(a.dir), name)), None)
+            if found is None:
+                raise AccountError(f"No account called '{name}'. Known: {', '.join(names)}")
+            pick = found
+        atomic_write_bytes(f, (pick.name + os.linesep).encode("utf-8", errors="replace"))
     return pick
 
 
@@ -421,15 +420,14 @@ def _culture_key(name: str) -> str:
 def set_account_limited(name: str, until: datetime, accounts: list[Account] | None = None) -> None:
     """Set-AccountLimited: records that `name` is spent until `until`, under the login it holds now."""
     accounts = claude_accounts() if accounts is None else accounts
-    records = read_account_limit_records()
-    a = next((a for a in accounts if ieq(a.name, name)), None)
-    records[name] = LimitRecord(until=until, login=account_login(a.dir if a else None))
-    out = {k: {"until": _utc_round_trip(records[k].until), "login": records[k].login}
-           for k in sorted(records, key=_culture_key)}
     f = account_limits_file()
-    os.makedirs(os.path.dirname(f), exist_ok=True)
-    with open(f, "w", encoding="utf-8", newline="") as handle:  # ConvertTo-Json | Set-Content
-        handle.write(to_json(out))
+    with file_lock(f"{f}.lock"):
+        records = read_account_limit_records()
+        a = next((a for a in accounts if ieq(a.name, name)), None)
+        records[name] = LimitRecord(until=until, login=account_login(a.dir if a else None))
+        out = {k: {"until": _utc_round_trip(records[k].until), "login": records[k].login}
+               for k in sorted(records, key=_culture_key)}
+        atomic_write_bytes(f, to_json(out).encode("utf-8", errors="replace"))
 
 
 def select_free_account(exclude: str, home_dir: str | None = None) -> Account | None:
@@ -540,8 +538,8 @@ def read_shared_readings(now_unix: float, accounts: list[Account] | None = None)
     return out
 
 
-def write_shared_readings(readings: Readings, accounts: list[Account] | None = None) -> None:
-    """The whole store, replaced in one move so a reader never meets half a file."""
+def _write_shared_readings_unlocked(readings: Readings, accounts: list[Account] | None = None) -> None:
+    """Serialize and atomically write shared readings; caller must hold the readings lock."""
     accounts = claude_accounts() if accounts is None else accounts
     out: dict[str, Any] = {}
     for name in sorted(readings, key=_culture_key):
@@ -549,12 +547,13 @@ def write_shared_readings(readings: Readings, accounts: list[Account] | None = N
         windows = {w: {"used": r.pct, "resetsAt": r.resets_at, "readAt": r.t}
                    for w, r in sorted(readings[name].items())}
         out[name] = {"login": account_login(a.dir if a else None), "windows": windows}
-    f = account_readings_file()
-    os.makedirs(os.path.dirname(f), exist_ok=True)
-    part = f"{f}.{os.getpid()}.part"
-    with open(part, "w", encoding="utf-8", newline="") as handle:
-        handle.write(json.dumps(out, indent=2) + "\n")
-    os.replace(part, f)
+    atomic_write_bytes(account_readings_file(), (json.dumps(out, indent=2) + "\n").encode("utf-8", errors="replace"))
+
+
+def write_shared_readings(readings: Readings, accounts: list[Account] | None = None) -> None:
+    """The whole store, replaced in one move under an exclusive lock so readers never meet half a file."""
+    with file_lock(f"{account_readings_file()}.lock"):
+        _write_shared_readings_unlocked(readings, accounts)
 
 
 def share_readings(readings: Readings, now_unix: float) -> Readings:
@@ -562,13 +561,19 @@ def share_readings(readings: Readings, now_unix: float) -> Readings:
     `readings` (one project's logs) with every shared reading added, the store brought up to
     date with them in turn. A store that cannot be written costs nothing but the sharing.
     """
-    shared = read_shared_readings(now_unix)
     merged: Readings = CaseInsensitiveDict()
-    merge_readings(merged, shared)
-    if merge_readings(merged, readings):
-        with contextlib.suppress(OSError):
-            write_shared_readings(merged)
-    return merged
+    try:
+        with file_lock(f"{account_readings_file()}.lock"):
+            shared = read_shared_readings(now_unix)
+            merge_readings(merged, shared)
+            if merge_readings(merged, readings):
+                _write_shared_readings_unlocked(merged)
+            return merged
+    except OSError:
+        merged = CaseInsensitiveDict()
+        merge_readings(merged, read_shared_readings(now_unix))
+        merge_readings(merged, readings)
+        return merged
 
 
 # `phasekit account -Live`: one tiny Haiku call under each account, for the reading Claude

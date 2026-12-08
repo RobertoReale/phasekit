@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import socket
 import threading
 import time
 from pathlib import Path
@@ -118,7 +119,9 @@ def test_an_answer_given_while_it_waits_is_handed_to_the_runner(empty_repo, phas
         while not waiting.exists() and runner.is_alive() and time.monotonic() < deadline:
             time.sleep(0.5)
         assert waiting.exists(), "the sequence never started waiting"
-        assert json.loads(waiting.read_text(encoding="utf-8"))["target"] == "A.1"
+        waiting_info = json.loads(waiting.read_text(encoding="utf-8"))
+        assert waiting_info["target"] == "A.1"
+        assert waiting_info["machine"] == socket.gethostname()
         note = (state.log_dir / "auto-waiting.txt").read_text(encoding="utf-8")
         assert "Recommend (b)." in note and 'phasekit reply A.1 -Text "your answer"' in note, note
         r = phasekit("reply", "A.1", "-Text", "Take option (a); the owner says so.")

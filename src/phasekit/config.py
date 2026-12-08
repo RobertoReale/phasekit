@@ -9,10 +9,16 @@ number is parsed from its text. The error messages are the same, word for word.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -459,3 +465,109 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
 
 def _snake(key: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()
+
+
+LOCK_TIMEOUT = 10.0
+LOCK_RETRY = 0.05
+
+
+def atomic_write_bytes(path: str | Path, data: bytes) -> None:
+    """
+    Write `data` to a temporary file in `path`'s directory, flush it, and replace `path`.
+    Retries Windows sharing/permission errors with backoff and removes the temp file on failure.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(data)
+            handle.flush()
+        src = tmp_path
+        attempt = 1
+        while True:
+            try:
+                os.replace(src, target)
+                tmp_path = None
+                return
+            except PermissionError:
+                if attempt >= 6:
+                    raise
+                time.sleep(0.05 * attempt)
+                attempt += 1
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+
+
+def _try_lock(path: Path) -> int | None:
+    """The lock file open and locked, as a descriptor, or None while another process holds it."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError:
+        return None  # Windows: pwsh has it open with FileShare.None
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _unlock(fd: int) -> None:
+    try:
+        with contextlib.suppress(OSError):
+            if sys.platform == "win32":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def file_lock(
+    path: str | Path,
+    *,
+    timeout: float = LOCK_TIMEOUT,
+    retry: float = LOCK_RETRY,
+    error_factory: Callable[[Path], BaseException] | None = None,
+) -> Iterator[None]:
+    """Acquire an exclusive msvcrt/fcntl lock on `path` without unlinking the open handle."""
+    lock_path = Path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        fd = _try_lock(lock_path)
+        if fd is not None:
+            break
+        if time.monotonic() > deadline:
+            if error_factory is not None:
+                raise error_factory(lock_path)
+            raise OSError(f"the lock file is held by another process ({lock_path})")
+        time.sleep(retry)
+    try:
+        yield
+    finally:
+        _unlock(fd)

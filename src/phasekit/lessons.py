@@ -18,17 +18,23 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
-import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from phasekit.config import Config, ConfigError, _to_int, ps_str, ps_truthy
+from phasekit.config import (
+    Config,
+    ConfigError,
+    _to_int,
+    atomic_write_bytes,
+    file_lock,
+    ps_str,
+    ps_truthy,
+)
 from phasekit.gates import write_auto_progress, write_host
 from phasekit.plan import text_fingerprint
 
@@ -178,84 +184,12 @@ def save_lesson_store(config: Config, store: dict[str, Any]) -> None:
     Save-LessonStore: written to a temporary file and moved into place, so a reader never sees
     half a file and a crash mid-write leaves the previous version.
     """
-    file = lessons_file(config)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(f"{file}.{os.getpid()}.tmp")
-    tmp.write_bytes(to_json(store).encode("utf-8", errors="replace"))
-    # Windows refuses to replace a file another process has open, and a prompt being built
-    # reads this one without the lock. That read takes milliseconds, so a few tries win.
-    attempt = 1
-    while True:
-        try:
-            os.replace(tmp, file)
-            return
-        except OSError:
-            if attempt >= 5:
-                with suppress(OSError):
-                    tmp.unlink()
-                raise
-            time.sleep(0.1 * attempt)
-            attempt += 1
+    atomic_write_bytes(lessons_file(config), to_json(store).encode("utf-8", errors="replace"))
 
 
 # ---------------------------------------------------------------------------
 # The lock
 # ---------------------------------------------------------------------------
-
-def _try_lock(path: Path) -> int | None:
-    """The lock file open and locked, as a descriptor, or None while another process holds it."""
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-    except OSError:
-        return None  # Windows: pwsh has it open with FileShare.None
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        return None
-    return fd
-
-
-def _unlock(fd: int) -> None:
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
-@contextmanager
-def file_lock(path: Path, *, timeout: float = LOCK_TIMEOUT,
-              error_factory: Callable[[Path], BaseException] | None = None) -> Iterator[None]:
-    """Acquire an exclusive msvcrt/fcntl lock on `path` without unlinking the open handle."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + timeout
-    while True:
-        fd = _try_lock(path)
-        if fd is not None:
-            break
-        if time.monotonic() > deadline:
-            if error_factory is not None:
-                raise error_factory(path)
-            raise OSError(f"the lock file is held by another process ({path})")
-        time.sleep(LOCK_RETRY)
-    try:
-        yield
-    finally:
-        _unlock(fd)
 
 
 @contextmanager
@@ -266,7 +200,12 @@ def lesson_lock(config: Config) -> Iterator[None]:
     caller gets an error rather than a lost update.
     """
     lock = Path(f"{lessons_file(config)}.lock")
-    with file_lock(lock, error_factory=lambda p: LessonsError(f"the lessons file is locked by another process ({p})")):
+    with file_lock(
+        lock,
+        timeout=LOCK_TIMEOUT,
+        retry=LOCK_RETRY,
+        error_factory=lambda p: LessonsError(f"the lessons file is locked by another process ({p})"),
+    ):
         yield
 
 

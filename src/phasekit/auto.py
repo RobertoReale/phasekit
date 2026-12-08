@@ -42,9 +42,9 @@ from phasekit import prompt as prompt_module
 from phasekit import review as review_module
 from phasekit import run as run_module
 from phasekit import streams as streams_module
-from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.config import Config, atomic_write_bytes, file_lock, ps_str, ps_truthy
 from phasekit.gates import write_auto_progress, write_host
-from phasekit.lessons import _log_tail, _read_text, file_lock, ieq
+from phasekit.lessons import _log_tail, _read_text, ieq
 from phasekit.prompt import _prop
 from phasekit.usage import NOTE_MARKER, net_double
 
@@ -87,16 +87,18 @@ def hand_answer_to_waiting_runner(config: Config, target: str, answer: str) -> b
     the runner, which sends it in the same conversation, instead of a second process resuming
     a conversation the runner is about to resume too. False when nobody waits on it.
     """
-    try:
-        waiting = json.loads(Path(owner_wait_file(config)).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(waiting, dict) or not ieq(ps_str(waiting.get("target")), target):
-        return False
-    runner = runner_state(config)
-    if runner is None or not runner.alive or not answer.strip():
-        return False
-    Path(owner_answer_file(config)).write_bytes(answer.strip().encode("utf-8"))
+    answer_file = owner_answer_file(config)
+    with file_lock(f"{answer_file}.lock"):
+        try:
+            waiting = json.loads(Path(owner_wait_file(config)).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(waiting, dict) or not ieq(ps_str(waiting.get("target")), target):
+            return False
+        runner = runner_state(config)
+        if runner is None or not runner.alive or not answer.strip():
+            return False
+        atomic_write_bytes(answer_file, answer.strip().encode("utf-8"))
     write_host("")
     write_host(f"  The sequence was waiting for this answer (process {runner.pid}): handed to it.")
     write_host(f"  {target} carries on in the same conversation; follow it with  phasekit logs -Follow")
@@ -219,8 +221,8 @@ def set_runner_mark(config: Config, target: str) -> None:
         "argv": list(sys.argv),
     }
     file = runner_file(config)
-    os.makedirs(os.path.dirname(file), exist_ok=True)
-    Path(file).write_bytes(to_json(mark).encode("utf-8", errors="replace"))
+    with file_lock(f"{file}.lock"):
+        atomic_write_bytes(file, to_json(mark).encode("utf-8", errors="replace"))
 
 
 def clear_runner_mark(config: Config) -> None:
@@ -902,9 +904,13 @@ class _Sequence:
             "--- the arbiter, for the owner ---",
             a.text,
         ])
-        Path(owner_wait_note(cfg)).write_bytes((note + os.linesep).encode("utf-8", errors="replace"))
-        Path(owner_wait_file(cfg)).write_bytes(json.dumps(
-            {"target": target, "until": until.isoformat(timespec="seconds"), "pid": os.getpid()}).encode("utf-8"))
+        atomic_write_bytes(owner_wait_note(cfg), (note + os.linesep).encode("utf-8", errors="replace"))
+        atomic_write_bytes(owner_wait_file(cfg), json.dumps({
+            "target": target,
+            "until": until.isoformat(timespec="seconds"),
+            "pid": os.getpid(),
+            "machine": socket.gethostname(),
+        }).encode("utf-8"))
         write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m %H:%M} (auto-waiting.txt)")
         write_host("")
         write_host(f"  {target} waits for you until {until:%d/%m %H:%M}: {owner_wait_note(cfg)}")
@@ -912,21 +918,7 @@ class _Sequence:
         limits_module.notify_owner(cfg, f"phasekit needs you at {target}",
                                    f"Answer by {until:%d/%m %H:%M} with: phasekit reply {target} -Text \"...\". "
                                    f"Otherwise {then}. The question: auto-waiting.txt.", kind="attention")
-        poll = min(30.0, max(0.5, hours * 3600 / 20))
-        answer = None
-        try:
-            while datetime.now() < until:
-                if os.path.exists(answer_file):
-                    answer = Path(answer_file).read_text(encoding="utf-8-sig").strip()
-                    with contextlib.suppress(OSError):
-                        os.remove(answer_file)
-                    if answer:
-                        break
-                time.sleep(poll)
-        finally:
-            for f in (owner_wait_file(cfg), owner_wait_note(cfg)):
-                with contextlib.suppress(OSError):
-                    os.remove(f)
+        answer = self._poll_owner_answer(until, hours)
 
         if answer:
             review_module.add_arbiter_decision(cfg.log_dir, target, question, answer, model="while waiting",
@@ -954,6 +946,41 @@ class _Sequence:
                    + a.text)
         self._send_answer(target, message, "the default answer")
         return review_module.ArbiterResult(decision="ANSWER", text=default, log=a.log)
+
+    def _poll_owner_answer(self, until: datetime, hours: float) -> str | None:
+        """Poll `auto-answer.txt` until `until`, with a final locked check after the deadline exits."""
+        cfg = self.cfg
+        answer_file = owner_answer_file(cfg)
+        poll = min(30.0, max(0.5, hours * 3600 / 20))
+
+        def _take() -> str | None:
+            if not os.path.exists(answer_file):
+                return None
+            text = Path(answer_file).read_text(encoding="utf-8-sig").strip()
+            with contextlib.suppress(OSError):
+                os.remove(answer_file)
+            return text or None
+
+        answer: str | None = None
+        try:
+            while datetime.now() < until:
+                if os.path.exists(answer_file):
+                    with file_lock(f"{answer_file}.lock"):
+                        answer = _take()
+                    if answer:
+                        break
+                time.sleep(poll)
+            if not answer:
+                with file_lock(f"{answer_file}.lock"):
+                    answer = _take()
+                    if not answer:
+                        with contextlib.suppress(OSError):
+                            os.remove(owner_wait_file(cfg))
+        finally:
+            for f in (owner_wait_file(cfg), owner_wait_note(cfg)):
+                with contextlib.suppress(OSError):
+                    os.remove(f)
+        return answer
 
     def _send_answer(self, stop_target: str, message: str, what: str) -> None:
         """An answer, sent in the target's own conversation, or to a fresh session over the branch."""

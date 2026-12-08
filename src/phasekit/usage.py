@@ -17,6 +17,7 @@ keys come out in the order pwsh puts them in. Times that pwsh subtracts are kept
 from __future__ import annotations
 
 import bisect
+import contextlib
 import json
 import math
 import os
@@ -27,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from typing import Any, TypeVar
 
-from phasekit.config import ps_truthy
+from phasekit.config import atomic_write_bytes, file_lock, ps_truthy
 from phasekit.git import safe_name
 from phasekit.lessons import _JSON_EXTRA, lower_invariant, ps_array
 from phasekit.plan import CaseInsensitiveDict, read_lines
@@ -1204,6 +1205,22 @@ def json_compact(value: Any) -> str:
     return _json_text(str(value))
 
 
+def _write_usage_cache(
+    cache_path: str,
+    log_dir: str,
+    files: CaseInsensitiveDict[tuple[str, Any]],
+    cache: CaseInsensitiveDict[Any],
+) -> None:
+    """Write updated usage cache atomically under a lock, preserving concurrently added entries."""
+    with file_lock(f"{cache_path}.lock"):
+        disk_cache = _read_usage_cache(cache_path)
+        keep: dict[str, Any] = {name: cache[name] for name in files}
+        for name, entry in disk_cache.items():
+            if name not in files and os.path.exists(os.path.join(log_dir, name)):
+                keep[name] = entry
+        atomic_write_bytes(cache_path, (json_compact(keep) + os.linesep).encode("utf-8", errors="replace"))
+
+
 def usage_history(log_dir: str) -> SpendIndex:
     """
     Get-UsageHistory: every phase log of the directory, read once and kept in usage-cache.json
@@ -1232,12 +1249,8 @@ def usage_history(log_dir: str) -> SpendIndex:
         files[f.name] = (m.group("target"), usage)
 
     if dirty:
-        try:
-            keep = {name: cache[name] for name in files}
-            with open(cache_path, "w", encoding="utf-8", newline="") as handle:
-                handle.write(json_compact(keep) + os.linesep)
-        except Exception:  # pwsh: catch { }
-            pass
+        with contextlib.suppress(Exception):
+            _write_usage_cache(cache_path, log_dir, files, cache)
 
     # One USD per weight unit, from the finished sessions, prices the open one.
     priced_usd = 0.0
