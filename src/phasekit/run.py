@@ -82,7 +82,8 @@ def initialize_run(opts: RunOptions) -> Config:
         cfg.max_retries = opts.max_retries
     if opts.wait_minutes:
         cfg.wait_minutes = opts.wait_minutes
-    os.makedirs(cfg.log_dir, exist_ok=True)
+    if not opts.dry_run:
+        os.makedirs(cfg.log_dir, exist_ok=True)
     if not os.path.isdir(cfg.working_dir):
         raise RunError(f"Cannot find path '{cfg.working_dir}' because it does not exist.")
     os.chdir(cfg.working_dir)

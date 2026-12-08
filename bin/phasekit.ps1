@@ -242,7 +242,7 @@ function Initialize-Run {
     if ($MaxRetries) { $cfg.maxRetries = $MaxRetries }
     if ($WaitMinutes) { $cfg.waitMinutes = $WaitMinutes }
 
-    if (-not (Test-Path $cfg.logDir)) { New-Item -ItemType Directory -Path $cfg.logDir -Force | Out-Null }
+    if (-not $DryRun -and -not (Test-Path $cfg.logDir)) { New-Item -ItemType Directory -Path $cfg.logDir -Force | Out-Null }
     Set-Location $cfg.workingDir
     return $cfg
 }
@@ -996,39 +996,41 @@ function Invoke-Auto {
         Write-Host "  This sequence is paused$where. Nothing starts it until:  phasekit resume" -ForegroundColor Yellow
         return 0
     }
-    if ($paused) { Remove-Item -LiteralPath (Get-PauseFile -Config $cfg) -ErrorAction SilentlyContinue }
+    if ($paused -and -not $DryRun) { Remove-Item -LiteralPath (Get-PauseFile -Config $cfg) -ErrorAction SilentlyContinue }
 
     $sequence = Get-AutoSequence -Config $cfg -Targets $Targets
     $stopFile = Join-Path $cfg.logDir 'auto-stopped.txt'
     $doneFile = Join-Path $cfg.logDir 'auto-finished.txt'
-    # Both markers are how a follower knows the sequence ended, and why. A stale one from
-    # the last sequence would end the next follow the moment it started.
-    Remove-Item -LiteralPath $stopFile -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $doneFile -ErrorAction SilentlyContinue
-    Open-AutoJournal -Config $cfg
+    if (-not $DryRun) {
+        # Both markers are how a follower knows the sequence ended, and why. A stale one from
+        # the last sequence would end the next follow the moment it started.
+        Remove-Item -LiteralPath $stopFile -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $doneFile -ErrorAction SilentlyContinue
+        Open-AutoJournal -Config $cfg
 
-    # Two runners on one repository is not a race worth having: both merge, both push,
-    # and the second one verifies branches the first is still writing. The mark is how
-    # they see each other - and how anything else can tell a live sequence from one that
-    # was killed without ever getting to say so.
-    $runner = Get-RunnerState -Config $cfg
-    if ($runner -and $runner.alive -and $runner.pid -ne $PID -and -not $Force) {
-        Write-Host ''
-        Write-Host ("  A sequence is already running here - process {0}, started {1}, on {2}." -f `
-                    $runner.pid, $runner.started.ToString('dd/MM HH:mm'), $runner.target) -ForegroundColor Red
-        Write-Host '  Watch it with  phasekit dashboard -Watch , or stop that process first.' -ForegroundColor Cyan
-        Write-Host '  -Force starts anyway, which is almost never what you want.' -ForegroundColor DarkGray
-        return 1
+        # Two runners on one repository is not a race worth having: both merge, both push,
+        # and the second one verifies branches the first is still writing. The mark is how
+        # they see each other - and how anything else can tell a live sequence from one that
+        # was killed without ever getting to say so.
+        $runner = Get-RunnerState -Config $cfg
+        if ($runner -and $runner.alive -and $runner.pid -ne $PID -and -not $Force) {
+            Write-Host ''
+            Write-Host ("  A sequence is already running here - process {0}, started {1}, on {2}." -f `
+                        $runner.pid, $runner.started.ToString('dd/MM HH:mm'), $runner.target) -ForegroundColor Red
+            Write-Host '  Watch it with  phasekit dashboard -Watch , or stop that process first.' -ForegroundColor Cyan
+            Write-Host '  -Force starts anyway, which is almost never what you want.' -ForegroundColor DarkGray
+            return 1
+        }
+        if ($runner -and -not $runner.alive -and $runner.here) {
+            # The one failure an unattended run cannot report, because the process that would
+            # have reported it is the one that died. Say it out loud rather than starting the
+            # next sequence as if nothing had happened.
+            Write-Host ''
+            Write-Host ("  The previous runner (process {0}) was killed while on {1} - it never stopped, it died." -f `
+                        $runner.pid, $runner.target) -ForegroundColor Yellow
+        }
+        Set-RunnerMark -Config $cfg -Target '(starting)'
     }
-    if ($runner -and -not $runner.alive -and $runner.here) {
-        # The one failure an unattended run cannot report, because the process that would
-        # have reported it is the one that died. Say it out loud rather than starting the
-        # next sequence as if nothing had happened.
-        Write-Host ''
-        Write-Host ("  The previous runner (process {0}) was killed while on {1} - it never stopped, it died." -f `
-                    $runner.pid, $runner.target) -ForegroundColor Yellow
-    }
-    Set-RunnerMark -Config $cfg -Target '(starting)'
 
     Write-Host ''
     Write-Host "  Unattended sequence — $($sequence.Count) target(s)" -ForegroundColor Cyan
@@ -1046,8 +1048,10 @@ function Invoke-Auto {
     }
     Write-Host ''
     if ($Push) { Write-Host '  Pushing after each merge.' -ForegroundColor Yellow }
-    Write-AutoProgress ("walking {0} target(s): {1}" -f $sequence.Count,
-                        (($sequence | ForEach-Object { $_.target }) -join ', '))
+    if (-not $DryRun) {
+        Write-AutoProgress ("walking {0} target(s): {1}" -f $sequence.Count,
+                            (($sequence | ForEach-Object { $_.target }) -join ', '))
+    }
 
     function Stop-Auto {
         # -KeepRunnerMark: a stop the watchdog is meant to undo. The mark left behind reads
@@ -1396,7 +1400,7 @@ What to do: $Next
 
         if (Test-TargetDone -Config $cfg -Target $target -AllowNoCommits:$item.allowNoCommits) {
             Write-Host "  $target already done — skipping." -ForegroundColor DarkGray
-            Write-AutoProgress "$target already done - skipping"
+            if (-not $DryRun) { Write-AutoProgress "$target already done - skipping" }
             continue
         }
 
@@ -1411,12 +1415,11 @@ What to do: $Next
         Write-Host ('=' * 72) -ForegroundColor Cyan
 
         $Phase = $target
-        Set-RunnerMark -Config $cfg -Target $target
-        Write-AutoProgress "$target starting"
-
         # -DryRun prints each target's prompt and stops there. Verifying and merging a
         # run that never happened would report every target as broken.
         if ($DryRun) { Invoke-Run -Mode 'run' | Out-Null; continue }
+        Set-RunnerMark -Config $cfg -Target $target
+        Write-AutoProgress "$target starting"
 
         # A target with a pinned session and a branch was started by an earlier runner that
         # did not finish — a reboot, a killed process, a machine that slept through the
@@ -1817,6 +1820,12 @@ What to do: $Next
             }
             Write-AutoProgress "$target : pushed"
         }
+    }
+
+    if ($DryRun) {
+        Write-Host ''
+        Write-Host "Dry run complete. Nothing ran or changed ($($sequence.Count) target(s))." -ForegroundColor Cyan
+        return 0
     }
 
     Set-Content -LiteralPath $doneFile -Value @"

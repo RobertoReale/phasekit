@@ -995,6 +995,10 @@ class _Sequence:
             if code is not None:
                 return code
 
+        if self.opts.dry_run:
+            write_host("")
+            write_host(f"Dry run complete. Nothing ran or changed ({len(sequence)} target(s)).")
+            return 0
         self._sequence_complete(sequence)
         return 0
 
@@ -1015,25 +1019,27 @@ class _Sequence:
             write_host("")
             write_host(f"  This sequence is paused{where}. Nothing starts it until:  phasekit resume")
             return 0
-        if paused is not None:
+        if paused is not None and not opts.dry_run:
             with contextlib.suppress(OSError):
                 os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
 
         sequence = models_module.auto_sequence(cfg, opts.targets)
-        # Both markers are how a follower knows the sequence ended, and why.
-        for marker in (self.stop_file, self.done_file):
-            with contextlib.suppress(OSError):
-                os.remove(marker)
-        open_auto_journal(cfg)
+        if not opts.dry_run:
+            # Both markers are how a follower knows the sequence ended, and why.
+            for marker in (self.stop_file, self.done_file):
+                with contextlib.suppress(OSError):
+                    os.remove(marker)
+            open_auto_journal(cfg)
 
-        if self._another_runner():
-            return 1
-        set_runner_mark(cfg, "(starting)")
+            if self._another_runner():
+                return 1
+            set_runner_mark(cfg, "(starting)")
 
         to_run = self._list_sequence(sequence)
         if self.opts.push:
             write_host("  Pushing after each merge.")
-        write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
+        if not opts.dry_run:
+            write_auto_progress(f"walking {len(sequence)} target(s): {', '.join(s.target for s in sequence)}")
         self._keep_going_after_reboot()
 
         if self._lint_stops() or self._preflight_stops(to_run):
@@ -1183,7 +1189,8 @@ class _Sequence:
 
         if self._done(target, item):
             write_host(f"  {target} already done — skipping.")
-            write_auto_progress(f"{target} already done - skipping")
+            if not opts.dry_run:
+                write_auto_progress(f"{target} already done - skipping")
             return None
 
         if ps_truthy(item.note):
@@ -1196,8 +1203,9 @@ class _Sequence:
         write_host("=" * 72)
 
         self.phase = target
-        set_runner_mark(cfg, target)
-        write_auto_progress(f"{target} starting")
+        if not opts.dry_run:
+            set_runner_mark(cfg, target)
+            write_auto_progress(f"{target} starting")
 
         # -DryRun prints each target's prompt and stops there.
         if opts.dry_run:

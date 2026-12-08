@@ -477,8 +477,7 @@ newest comes last.
   - `spend` prints the weighted figures in the current culture (`0,0M` on the development machine)
     and the API price in the invariant culture (`$1.70`). The test accepts either separator for
     the weighted figure.
-  - `auto -DryRun` ends with "Sequence complete. Every target ran, verified and merged." even
-    though nothing ran.
+  - `auto -DryRun` previously ended with `"Sequence complete. Every target ran, verified and merged."` (fixed in 0.5 to avoid mutating markers/journal/notifications and emit `"Dry run complete. Nothing ran or changed"`).
   - The dry-run command line of an agy target shows `claude ... --model agy:...`, not the agy
     command it would run.
 

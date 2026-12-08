@@ -298,3 +298,46 @@ def test_a_sequence_of_three_targets_merges_each_in_turn(empty_repo, phasekit, s
         "sequence complete - every target ran, verified and merged",
     ], lambda line, want: want in line), state.journal()
     assert state.finished() is not None and state.stopped() is None
+
+
+def test_auto_dry_run_is_strictly_side_effect_free(empty_repo, phasekit, state):
+    import http.server
+    import threading
+
+    received: list[str] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            received.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/notify"
+        add_plan(empty_repo, {"notify": True, "notifyUrl": url}, good=True)
+        stopped_before = "Unattended sequence stopped at A.1\nprior stop\n"
+        journal_before = "12:00:00  prior journal line\n"
+        stop_path = state.log_dir / "auto-stopped.txt"
+        journal_path = state.log_dir / "auto-progress.log"
+        write(stop_path, stopped_before)
+        write(journal_path, journal_before)
+
+        r = phasekit("auto", "-DryRun")
+        assert r.code == 0, r.output
+        assert "Sequence complete." not in r.output, r.output
+        assert "Dry run complete. Nothing ran or changed (1 target(s))." in r.lines, r.output
+        assert stop_path.read_text(encoding="utf-8") == stopped_before
+        assert journal_path.read_text(encoding="utf-8") == journal_before
+        assert state.finished() is None
+        assert state.runner() is None
+        assert received == []
+        assert "\a" not in r.output
+        assert calls(phasekit) == []
+    finally:
+        server.shutdown()
