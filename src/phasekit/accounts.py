@@ -163,33 +163,58 @@ def copy_session_to_account(session_id: str, to_dir: str, accounts: list[Account
     Copy-SessionToAccount: a conversation lives in the account that started it, and
     `--resume <id>` under another one answers "No conversation found". The transcript is a
     local file, so it is copied across into a project folder of the same name, with what sits
-    beside it under the id (subagent transcripts, large tool results). Returns whether the
-    target account now has the conversation.
+    beside it under the id (subagent transcripts, large tool results). Picks the newest copy
+    across `to_dir` and all `accounts` so switching back never rewinds to a stale copy.
+    Returns whether the target account now has the conversation.
     """
     accounts = claude_accounts() if accounts is None else accounts
     file = f"{session_id}.jsonl"
-    to_projects = os.path.join(to_dir, "projects")
-    for p in _directories(to_projects):
-        if os.path.exists(os.path.join(p.path, file)):
-            return True
-    for a in accounts:
-        if _trim_dir(a.dir) == _trim_dir(to_dir):
+    to_trim = _trim_dir(to_dir)
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for d in [to_dir, *(a.dir for a in accounts)]:
+        if not d:
             continue
-        for p in _directories(os.path.join(a.dir, "projects")):
+        trimmed = _trim_dir(d)
+        if trimmed not in seen:
+            seen.add(trimmed)
+            dirs.append(d)
+
+    best_key: tuple[int, int] | None = None
+    best_dir = ""
+    best_project_name = ""
+    best_project_path = ""
+    best_src = ""
+    for d in dirs:
+        for p in _directories(os.path.join(d, "projects")):
             src = os.path.join(p.path, file)
-            if not os.path.exists(src):
+            try:
+                st = os.stat(src)
+            except OSError:
                 continue
-            dest = os.path.join(to_projects, p.name)
-            os.makedirs(dest, exist_ok=True)
-            shutil.copy2(src, dest)
-            side = os.path.join(p.path, session_id)
-            if os.path.isdir(side):
-                # Copy-Item -Recurse into a folder that exists puts the copy inside it.
-                shutil.copytree(side, os.path.join(dest, session_id), dirs_exist_ok=True)
-            elif os.path.exists(side):
-                shutil.copy2(side, dest)
-            return True
-    return False
+            key = (st.st_mtime_ns, st.st_size)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_dir = d
+                best_project_name = p.name
+                best_project_path = p.path
+                best_src = src
+
+    if best_key is None:
+        return False
+    if _trim_dir(best_dir) == to_trim:
+        return True
+
+    dest = os.path.join(to_dir, "projects", best_project_name)
+    os.makedirs(dest, exist_ok=True)
+    shutil.copy2(best_src, dest)
+    side = os.path.join(best_project_path, session_id)
+    if os.path.isdir(side):
+        # Copy-Item -Recurse into a folder that exists puts the copy inside it.
+        shutil.copytree(side, os.path.join(dest, session_id), dirs_exist_ok=True)
+    elif os.path.exists(side):
+        shutil.copy2(side, dest)
+    return True
 
 
 # Which accounts are known to be spent, and until when. Written whenever a run meets a usage

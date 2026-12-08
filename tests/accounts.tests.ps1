@@ -74,6 +74,33 @@ try {
     Test-Case 'an unknown conversation is reported, not invented' `
         (Copy-SessionToAccount -SessionId 'missing' -ToDir $main -Accounts $accounts) $false
 
+    # Ping-pong: main (10 turns) -> b (25 turns) -> main must overwrite main's stale copy.
+    $ppId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    $ppMainProj = Join-Path $main 'projects' 'C--work-repo'
+    $ppBProj = Join-Path $b 'projects' 'C--work-repo'
+    New-Item -ItemType Directory -Force -Path $ppMainProj, (Join-Path $ppBProj $ppId 'subagents') | Out-Null
+    $ppMainFile = Join-Path $ppMainProj "$ppId.jsonl"
+    Set-Content -LiteralPath $ppMainFile -Value '{"turns":10}' -NoNewline
+    (Get-Item -LiteralPath $ppMainFile).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(-10)
+    Test-Case 'ping-pong: main copies to b' (Copy-SessionToAccount -SessionId $ppId -ToDir $b -Accounts $accounts) $true
+    $ppBFile = Join-Path $ppBProj "$ppId.jsonl"
+    Set-Content -LiteralPath $ppBFile -Value '{"turns":25,"more":"turns-on-b"}' -NoNewline
+    (Get-Item -LiteralPath $ppBFile).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(-2)
+    Set-Content -LiteralPath (Join-Path $ppBProj $ppId 'subagents' 'b-sub.jsonl') -Value '{"sub":"b"}' -NoNewline
+    Test-Case 'ping-pong: returning to main copies newer transcript from b' `
+        (Copy-SessionToAccount -SessionId $ppId -ToDir $main -Accounts $accounts) $true
+    Test-Case 'ping-pong: main now holds b''s 25-turn content' `
+        (Get-Content -LiteralPath $ppMainFile -Raw) '{"turns":25,"more":"turns-on-b"}'
+    Test-Case 'ping-pong: b''s subagent file is copied to main' `
+        (Test-Path (Join-Path $ppMainProj $ppId 'subagents' 'b-sub.jsonl')) $true
+    # Newer transcript already on main must not be overwritten by stale b.
+    Set-Content -LiteralPath $ppMainFile -Value '{"turns":30,"newest":"on-main"}' -NoNewline
+    (Get-Item -LiteralPath $ppMainFile).LastWriteTimeUtc = [datetime]::UtcNow
+    Test-Case 'ping-pong: stale b does not overwrite newer main' `
+        (Copy-SessionToAccount -SessionId $ppId -ToDir $main -Accounts $accounts) $true
+    Test-Case 'ping-pong: main retains its newer 30-turn content' `
+        (Get-Content -LiteralPath $ppMainFile -Raw) '{"turns":30,"newest":"on-main"}'
+
     Write-Host 'a switch ends a wait'
     Set-ActiveAccount -Name 'b' -HomeDir $fakeHome | Out-Null
     $log = Join-Path $root 'wait.log'

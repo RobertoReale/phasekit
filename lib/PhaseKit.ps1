@@ -1,4 +1,4 @@
-# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
@@ -1257,7 +1257,9 @@ function Copy-SessionToAccount {
         started under one account and resumed this way under another carried on with its
         memory intact.
 
-        Returns whether the target account now has the conversation.
+        Picks the newest copy across $ToDir and all $Accounts so switching back never
+        rewinds to a stale transcript. Returns whether the target account now has the
+        conversation.
     #>
     param(
         [Parameter(Mandatory)] [string] $SessionId,
@@ -1266,26 +1268,48 @@ function Copy-SessionToAccount {
     )
 
     $file = "$SessionId.jsonl"
-    $toProjects = Join-Path $ToDir 'projects'
-    foreach ($p in @(Get-ChildItem -LiteralPath $toProjects -Directory -ErrorAction SilentlyContinue)) {
-        if (Test-Path (Join-Path $p.FullName $file)) { return $true }
+    $toTrim = $ToDir.TrimEnd('\', '/')
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in @($ToDir) + @($Accounts | ForEach-Object { $_.dir })) {
+        if (-not $d) { continue }
+        $t = $d.TrimEnd('\', '/')
+        if ($seen.Add($t)) { [void] $dirs.Add($d) }
     }
 
-    foreach ($a in $Accounts) {
-        if ($a.dir.TrimEnd('\', '/') -ieq $ToDir.TrimEnd('\', '/')) { continue }
-        foreach ($p in @(Get-ChildItem -LiteralPath (Join-Path $a.dir 'projects') -Directory -ErrorAction SilentlyContinue)) {
+    $best = $null
+    foreach ($d in $dirs) {
+        foreach ($p in @(Get-ChildItem -LiteralPath (Join-Path $d 'projects') -Directory -ErrorAction SilentlyContinue)) {
             $src = Join-Path $p.FullName $file
-            if (-not (Test-Path $src)) { continue }
-            $dest = Join-Path $toProjects $p.Name
-            New-Item -ItemType Directory -Path $dest -Force | Out-Null
-            Copy-Item -LiteralPath $src -Destination $dest -Force
-            # Subagent transcripts and large tool results sit beside it, under the id.
-            $side = Join-Path $p.FullName $SessionId
-            if (Test-Path $side) { Copy-Item -LiteralPath $side -Destination $dest -Recurse -Force }
-            return $true
+            if (-not (Test-Path -LiteralPath $src)) { continue }
+            $item = Get-Item -LiteralPath $src -ErrorAction SilentlyContinue
+            if (-not $item) { continue }
+            $isBetter = ($null -eq $best) -or `
+                        ($item.LastWriteTimeUtc -gt $best.mtime) -or `
+                        ($item.LastWriteTimeUtc -eq $best.mtime -and $item.Length -gt $best.size)
+            if ($isBetter) {
+                $best = [pscustomobject]@{
+                    dirTrim     = $d.TrimEnd('\', '/')
+                    projectName = $p.Name
+                    projectPath = $p.FullName
+                    src         = $src
+                    mtime       = $item.LastWriteTimeUtc
+                    size        = $item.Length
+                }
+            }
         }
     }
-    return $false
+
+    if ($null -eq $best) { return $false }
+    if ($best.dirTrim -ieq $toTrim) { return $true }
+
+    $dest = Join-Path (Join-Path $ToDir 'projects') $best.projectName
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Copy-Item -LiteralPath $best.src -Destination $dest -Force
+    # Subagent transcripts and large tool results sit beside it, under the id.
+    $side = Join-Path $best.projectPath $SessionId
+    if (Test-Path -LiteralPath $side) { Copy-Item -LiteralPath $side -Destination $dest -Recurse -Force }
+    return $true
 }
 
 # Which accounts are known to be spent, and until when. Written whenever a run meets a

@@ -499,6 +499,32 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     assert time.monotonic() - relogged < 180
 
 
+@pytest.mark.area("runs")
+def test_ping_pong_account_switch_preserves_the_newest_session_transcript(empty_repo, phasekit, state):
+    add_plan(empty_repo, good=True)
+    home = add_accounts(phasekit)
+    session_id = "11111111-2222-3333-4444-555555555555"
+    git(empty_repo, "checkout", "-b", "plan/phase-A.1")
+    write(state.log_dir / "phase-A.1.session", session_id + "\n")
+
+    stale_file = home / ".claude" / "projects" / "repo" / f"{session_id}.jsonl"
+    newer_file = home / ".claude-b" / "projects" / "repo" / f"{session_id}.jsonl"
+    subagent_file = home / ".claude-b" / "projects" / "repo" / session_id / "subagents" / "b-sub.jsonl"
+    write(stale_file, '{"turns": 10}\n')
+    write(newer_file, '{"turns": 25, "from": "b"}\n')
+    write(subagent_file, '{"sub": "b"}\n')
+    now = time.time()
+    os.utime(stale_file, (now - 600, now - 600))
+    os.utime(newer_file, (now - 60, now - 60))
+
+    assert phasekit("account", "main").code == 0
+    r = phasekit("reply", "A.1", "-Text", "carry on")
+    assert r.code == 0, r.output
+    assert stale_file.read_text(encoding="utf-8") == '{"turns": 25, "from": "b"}\n'
+    copied_sub = home / ".claude" / "projects" / "repo" / session_id / "subagents" / "b-sub.jsonl"
+    assert copied_sub.exists() and copied_sub.read_text(encoding="utf-8") == '{"sub": "b"}\n'
+
+
 # --- limitFallback ------------------------------------------------------------------------
 
 
