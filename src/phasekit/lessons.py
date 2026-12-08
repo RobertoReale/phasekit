@@ -36,7 +36,7 @@ from phasekit.config import (
     ps_truthy,
 )
 from phasekit.gates import write_auto_progress, write_host
-from phasekit.plan import text_fingerprint
+from phasekit.plan import tail_lines, text_fingerprint
 
 LESSON_OPS = ("ADD", "CONFIRM", "WRONG", "EDIT")
 LESSON_LIMITS = {"when": 200, "lesson": 400, "evidence": 300}
@@ -484,10 +484,7 @@ def update_lesson_store(store: dict[str, Any], ops: list[LessonOp], source: str,
 
 def _log_tail(path: Path, count: int) -> str:
     """(Get-Content -Tail n) -join "`n"."""
-    lines = re.split(r"\r\n|\r|\n", _read_text(path))
-    if lines and lines[-1] == "":
-        lines.pop()
-    return "\n".join(lines[-count:])
+    return "\n".join(tail_lines(path, count))
 
 
 def update_lessons_from_log(config: Config, phase: str, log_path: str | Path,

@@ -31,7 +31,8 @@ from typing import Any, TypeVar
 from phasekit.config import atomic_write_bytes, file_lock, ps_truthy
 from phasekit.git import safe_name
 from phasekit.lessons import _JSON_EXTRA, lower_invariant, ps_array
-from phasekit.plan import CaseInsensitiveDict, read_lines
+from phasekit.plan import CaseInsensitiveDict
+from phasekit.plan import tail_lines as _tail_lines
 from phasekit.prompt import _no_duplicates, _prop
 
 NOTE_MARKER = "[phasekit]"
@@ -166,17 +167,8 @@ def cost_increment(total: float, previous: list[float]) -> float:
     return add
 
 
-def log_spend(log_path: str, tail_lines: int = 0) -> LogSpend:
-    """Get-LogSpend: what one attempt cost, read back from its own log."""
+def _log_spend_from_lines(lines: Iterable[str]) -> LogSpend:
     empty = LogSpend()
-    if not os.path.exists(log_path):
-        return empty
-    try:
-        lines = read_lines(log_path)
-    except OSError:
-        lines = []
-    if tail_lines > 0:
-        lines = lines[-tail_lines:]
     seen: dict[str, _Record] = {}
     last_ctx = 0
     usd = 0.0
@@ -260,6 +252,22 @@ def log_spend(log_path: str, tail_lines: int = 0) -> LogSpend:
             out_sum += to_int64(_prop(u, "output_tokens"))
     return LogSpend(requests=len(seen), peak=peak, last=last_ctx, read=read_sum, write=write_sum,
                     fresh=fresh_sum, output=out_sum, weighted=weighted, usd=usd)
+
+
+def log_spend(log_path: str, tail_lines: int = 0) -> LogSpend:
+    """Get-LogSpend: what one attempt cost, read back from its own log."""
+    if not os.path.exists(log_path):
+        return LogSpend()
+    if tail_lines > 0:
+        try:
+            return _log_spend_from_lines(_tail_lines(log_path, tail_lines))
+        except OSError:
+            return LogSpend()
+    try:
+        with open(log_path, encoding="utf-8-sig", errors="replace") as fh:
+            return _log_spend_from_lines(raw[:-1] if raw.endswith("\n") else raw for raw in fh)
+    except OSError:
+        return LogSpend()
 
 
 def _text(value: Any) -> str:
@@ -816,11 +824,6 @@ class LogReading:
     t: float
 
 
-def _read_log_lines(path: str) -> list[str]:
-    """StreamReader.ReadLine over a log another process may still be writing."""
-    return read_lines(path)
-
-
 def read_log_readings(log_path: str) -> list[LogReading]:
     """
     Read-LogReadings: every allowance reading in one log, with the account named by the last
@@ -830,34 +833,36 @@ def read_log_readings(log_path: str) -> list[LogReading]:
     last: int | None = None
     written: float | None = None
     out: list[LogReading] = []
-    for line in _read_log_lines(log_path):
-        if line.startswith(NOTE_MARKER):
-            m = _ACCOUNT_NOTE.search(line)
-            if m:
-                account = m.group(1)
-            continue
-        if '"timestamp":"' in line:
-            ts = _TIMESTAMP.match(line)
-            if ts:
-                t = utc_ticks(ts.group(1))
-                if last is None or t > last:
-                    last = t
-        if not account or not is_rate_limit_line(line):
-            continue
-        if last is not None:
-            when = unix_from_utc_ticks(last)
-        else:
-            if written is None:
-                written = unix_from_utc_ticks(file_ticks(os.stat(log_path))[1])
-            when = written
-        for r in rate_limit_readings(line):
-            if r.status.lower() == "rejected":
-                pct = 1.0
-            elif r.util is not None:
-                pct = r.util
-            else:
+    with open(log_path, encoding="utf-8-sig", errors="replace") as fh:
+        for raw_line in fh:
+            line = raw_line[:-1] if raw_line.endswith("\n") else raw_line
+            if line.startswith(NOTE_MARKER):
+                m = _ACCOUNT_NOTE.search(line)
+                if m:
+                    account = m.group(1)
                 continue
-            out.append(LogReading(account, r.window, pct, r.resets_at, when))
+            if '"timestamp":"' in line:
+                ts = _TIMESTAMP.match(line)
+                if ts:
+                    t = utc_ticks(ts.group(1))
+                    if last is None or t > last:
+                        last = t
+            if not account or not is_rate_limit_line(line):
+                continue
+            if last is not None:
+                when = unix_from_utc_ticks(last)
+            else:
+                if written is None:
+                    written = unix_from_utc_ticks(file_ticks(os.stat(log_path))[1])
+                when = written
+            for r in rate_limit_readings(line):
+                if r.status.lower() == "rejected":
+                    pct = 1.0
+                elif r.util is not None:
+                    pct = r.util
+                else:
+                    continue
+                out.append(LogReading(account, r.window, pct, r.resets_at, when))
     return out
 
 
@@ -1033,63 +1038,67 @@ def read_log_usage(log_path: str) -> dict[str, Any]:
     last: int | None = None
     active = 0.0
     proc_usd = [0.0]
-    for line in _read_log_lines(log_path):
-        ts = _TIMESTAMP.match(line)
-        if ts:
-            t = utc_ticks(ts.group(1))
-            if prev is not None:
-                gap = total_minutes(t - prev)
-                if 0 < gap < 15:
-                    active += gap
-            if prev is None or t > prev:
-                prev = t
-            last = t
+    with open(log_path, encoding="utf-8-sig", errors="replace") as fh:
+        for raw_line in fh:
+            line = raw_line[:-1] if raw_line.endswith("\n") else raw_line
+            ts = _TIMESTAMP.match(line)
+            if ts:
+                t = utc_ticks(ts.group(1))
+                if prev is not None:
+                    gap = total_minutes(t - prev)
+                    if 0 < gap < 15:
+                        active += gap
+                if prev is None or t > prev:
+                    prev = t
+                last = t
 
-        if line.startswith(NOTE_MARKER):
-            proc_usd[0] = 0.0
-            continue
+            if line.startswith(NOTE_MARKER):
+                proc_usd[0] = 0.0
+                continue
 
-        ev_type, ev = _parse_usage_event(line)
-        if ev_type == "system" and (
-            (ev is not None and str(ev.get("subtype", "")).lower() == "init")
-            or (ev is None and '"subtype"' in line and '"init"' in line)
-        ):
-            current = _Segment()
-            segments.append(current)
-            continue
-
-        if ev_type == "assistant" and '"request_id"' in line:
-            if current is None:
+            ev_type, ev = _parse_usage_event(line)
+            if ev_type == "system" and (
+                (ev is not None and str(ev.get("subtype", "")).lower() == "init")
+                or (ev is None and '"subtype"' in line and '"init"' in line)
+            ):
                 current = _Segment()
                 segments.append(current)
-            rid, weight = _weight_from_event(line, ev)
-            if not rid or last is None:
                 continue
-            folded = rid.upper()
-            if folded not in current.requests:
-                current.requests[folded] = (unix_from_utc_ticks(last), weight)
-            continue
 
-        if ev_type == "rate_limit_event":
-            found = rate_limit_readings(line)
-            if not found:
+            if ev_type == "assistant" and '"request_id"' in line:
+                if current is None:
+                    current = _Segment()
+                    segments.append(current)
+                rid, weight = _weight_from_event(line, ev)
+                if not rid or last is None:
+                    continue
+                folded = rid.upper()
+                if folded not in current.requests:
+                    current.requests[folded] = (unix_from_utc_ticks(last), weight)
                 continue
-            when = (unix_from_utc_ticks(last) if last is not None
-                    else unix_from_utc_ticks(file_ticks(os.stat(log_path))[1]))
-            for r in found:
-                limits.append({"t": when, "type": r.window, "status": r.status, "resetsAt": r.resets_at,
-                               "util": r.util})
-            continue
 
-        if ev_type == "result" and '"total_cost_usd"' in line:
-            raw_usd = ev.get("total_cost_usd") if ev is not None else None
-            cost_val = float(raw_usd) if isinstance(raw_usd, (int, float)) and not isinstance(raw_usd, bool) else None
-            if cost_val is None:
-                cost = _COST.search(line)
-                cost_val = float(cost.group(1)) if cost else None
-            if cost_val is not None and current is not None:
-                current.usd = cost_increment(cost_val, proc_usd)
-                current = None
+            if ev_type == "rate_limit_event":
+                found = rate_limit_readings(line)
+                if not found:
+                    continue
+                when = (unix_from_utc_ticks(last) if last is not None
+                        else unix_from_utc_ticks(file_ticks(os.stat(log_path))[1]))
+                for r in found:
+                    limits.append({"t": when, "type": r.window, "status": r.status, "resetsAt": r.resets_at,
+                                   "util": r.util})
+                continue
+
+            if ev_type == "result" and '"total_cost_usd"' in line:
+                raw_usd = ev.get("total_cost_usd") if ev is not None else None
+                cost_val = (
+                    float(raw_usd) if isinstance(raw_usd, (int, float)) and not isinstance(raw_usd, bool) else None
+                )
+                if cost_val is None:
+                    cost = _COST.search(line)
+                    cost_val = float(cost.group(1)) if cost else None
+                if cost_val is not None and current is not None:
+                    current.usd = cost_increment(cost_val, proc_usd)
+                    current = None
 
     return _price_segments(segments, limits, active)
 

@@ -28,7 +28,7 @@ from phasekit.config import Config, ps_truthy
 from phasekit.gates import join_path, write_host
 from phasekit.git import safe_name
 from phasekit.lessons import _JSON_EXTRA, _NET_WS, _S, ieq, lower_invariant, net_len, net_trim, ps_array
-from phasekit.plan import read_lines
+from phasekit.plan import read_lines, tail_lines
 from phasekit.prompt import _has, _prop
 
 
@@ -805,6 +805,6 @@ def invoke_logs(config: Config, follow: bool = False, full: bool = False) -> int
         _say("  Nothing has been written for a while - this run is finished, waiting out a usage limit, or dead.")
     _say("")
     STATE.log_path = os.path.abspath(newest)
-    for line in read_lines(newest)[-200:]:
+    for line in tail_lines(newest, 200):
         write_stream_line(line)
     return 0

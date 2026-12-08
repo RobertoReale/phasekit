@@ -83,6 +83,55 @@ def read_lines(path: str | os.PathLike[str]) -> list[str]:
     return lines
 
 
+_TAIL_CHUNK = 65536
+
+
+def tail_lines(path: str | os.PathLike[str], count: int) -> list[str]:
+    """
+    Read the last `count` lines of a file by seeking backward from EOF, matching
+    `read_lines(path)[-count:]` without loading multi-MB files into memory.
+    """
+    if count <= 0:
+        with open(path, "rb"):
+            return []
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        if size == 0:
+            return []
+        if size >= 2:
+            handle.seek(0)
+            head = handle.read(2)
+            if head in (b"\xff\xfe", b"\xfe\xff"):
+                return read_lines(path)[-count:]
+        pos = size
+        chunks: list[bytes] = []
+        nl_count = 0
+        while pos > 0 and nl_count <= count:
+            next_pos = max(0, pos - _TAIL_CHUNK)
+            handle.seek(next_pos)
+            buf = handle.read(pos - next_pos)
+            chunks.append(buf)
+            nl_count += buf.count(b"\n")
+            pos = next_pos
+    raw = b"".join(reversed(chunks))
+    if pos > 0:
+        first_nl = raw.find(b"\n")
+        if first_nl >= 0:
+            raw = raw[first_nl + 1:]
+        text = raw.decode("utf-8", errors="replace")
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        text = raw[3:].decode("utf-8", errors="replace")
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    if not text:
+        return []
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines[-count:]
+
+
 # ---------------------------------------------------------------------------
 # Prompts
 # ---------------------------------------------------------------------------

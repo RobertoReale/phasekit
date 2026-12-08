@@ -25,6 +25,7 @@ from phasekit import accounts, loopguard, streams
 from phasekit.gates import SuspendTracker, write_host
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import AgentCommand, command_line, convert_to_agent_command
+from phasekit.plan import tail_lines
 from phasekit.usage import NOTE_MARKER, net_double
 
 # How long an agent may stay silent ($script:StallMinutes). The caller passes the config's.
@@ -343,20 +344,7 @@ class StallGuard:
 
 def _tail(path: str, count: int) -> list[str]:
     """Get-Content -Tail <count>, read from the end: a log can be many megabytes."""
-    with open(path, "rb") as handle:
-        handle.seek(0, os.SEEK_END)
-        size = handle.tell()
-        chunk = 4096
-        while True:
-            start = max(0, size - chunk)
-            handle.seek(start)
-            text = handle.read(size - start).decode("utf-8", errors="replace")
-            lines = re.split(r"\r\n|\r|\n", text)
-            if lines and lines[-1] == "":
-                lines.pop()
-            if start == 0 or len(lines) > count:  # past the first line, which may be cut
-                return lines[-count:] if count > 0 else []
-            chunk *= 4
+    return tail_lines(path, count)
 
 
 def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
