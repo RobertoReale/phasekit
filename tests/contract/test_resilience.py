@@ -976,3 +976,57 @@ def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark
         assert merged(empty_repo)
     finally:
         kill(leftovers + fake_pids(phasekit))
+
+
+def test_force_detach_and_pause_resume_preserve_spaces_in_config_path(empty_repo, phasekit, state, sandbox):
+    python_only(phasekit)
+    add_plan(empty_repo, {"stallMinutes": 0}, good=True)
+    spaced_dir = empty_repo / "sub dir with spaces"
+    spaced_dir.mkdir()
+    cfg = json.loads((empty_repo / "phasekit.json").read_text(encoding="utf-8"))
+    cfg.update({"plan": "../PLAN.md", "prompts": "../PROMPTS.md", "workingDir": "..",
+                "codeDir": "..", "logDir": "../.phasekit/logs"})
+    for g in cfg.get("gates", []):
+        g["cwd"] = ".."
+    spaced_cfg = spaced_dir / "phasekit.json"
+    write(spaced_cfg, json.dumps(cfg, indent=2) + "\n")
+    git(empty_repo, "add", "-A")
+    git(empty_repo, "commit", "-q", "-m", "spaced config")
+
+    assert phasekit("pause", "-Config", str(spaced_cfg)).code == 0
+    assert state.pause() is not None
+
+    leftovers: list[int] = []
+    try:
+        r = auto(phasekit, "-Force", "-Detach", "-NoFollow", "-Config", str(spaced_cfg),
+                 PK_STALL="hang", PK_BUSY_WRITE="1")
+        assert r.code == 0, r.output
+        runner = detached_pid(r.output)
+        leftovers.append(runner)
+        wait_for("the detached runner with spaced config",
+                 lambda: (state.runner() or {}).get("pid") == runner and (empty_repo / "draft.txt").exists(), 60)
+        mark = state.runner()
+        assert mark is not None and isinstance(mark.get("argv"), list), mark
+        assert str(spaced_cfg) in mark["argv"], mark
+
+        p = phasekit("pause", "-Config", str(spaced_cfg))
+        assert p.code == 0, p.output
+        wait_for("the paused runner to stop", lambda: not alive(runner), 60)
+
+        res = phasekit("resume", "-Config", str(spaced_cfg))
+        assert state.pause() is None
+        m = re.search(r"Resumed through .* - process (\d+),", res.output)
+        if m:
+            leftovers.append(int(m.group(1)))
+
+        def ended() -> bool:
+            cur = state.runner()
+            if cur:
+                leftovers.append(int(cur["pid"]))
+            return state.finished() is not None or state.stopped() is not None
+        wait_for("the resumed runner to finish", ended)
+        wait_for("the resumed runner to exit", lambda: not any(alive(pid) for pid in leftovers), 60)
+        assert state.finished() is not None, state.stopped()
+        assert merged(empty_repo)
+    finally:
+        kill(leftovers + fake_pids(phasekit))

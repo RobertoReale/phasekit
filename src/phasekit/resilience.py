@@ -70,6 +70,7 @@ class PauseState:
     since: datetime | None
     target: str
     command: str
+    argv: list[str] | None = None
 
 
 def pause_state(config: Config) -> PauseState | None:
@@ -90,17 +91,21 @@ def pause_state(config: Config) -> PauseState | None:
         p = None
     if not isinstance(p, dict) or not p:
         return PauseState(None, "", "")
+    raw_argv = p.get("argv")
+    argv = list(raw_argv) if isinstance(raw_argv, list) and all(isinstance(a, str) for a in raw_argv) else None
     return PauseState(config_module.parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
-                      config_module.ps_str(p.get("command")))
+                      config_module.ps_str(p.get("command")), argv=argv)
 
 
-def set_pause_state(config: Config, target: str, command: str) -> None:
+def set_pause_state(config: Config, target: str, command: str, argv: list[str] | None = None) -> None:
     """Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`."""
     from phasekit.lessons import to_json
 
     file = pause_file(config)
     os.makedirs(os.path.dirname(file), exist_ok=True)
-    state = {"since": auto_module._round_trip(datetime.now()), "target": target, "command": command}
+    state: dict[str, Any] = {"since": auto_module._round_trip(datetime.now()), "target": target, "command": command}
+    if argv:
+        state["argv"] = list(argv)
     with open(file, "wb") as f:
         f.write(to_json(state).encode("utf-8", errors="replace"))
 
@@ -130,7 +135,10 @@ def process_command_line(pid: int) -> str:
             raw = f.read()
     except OSError:
         return ""
-    return raw.decode("utf-8", errors="replace").replace("\0", " ").strip()
+    if not raw:
+        return ""
+    parts = [p.decode("utf-8", errors="replace") for p in raw.rstrip(b"\0").split(b"\0")]
+    return subprocess.list2cmdline(parts) if any(parts) else ""
 
 
 def split_command_line_args(command_line: str) -> str:
@@ -406,20 +414,22 @@ def forward_args(command: str, args: Any) -> list[str]:
         fwd.append("-Push")
     if args.no_branch:
         fwd.append("-NoBranch")
+    if getattr(args, "force", False):
+        fwd.append("-Force")
     return fwd
 
 
 def start_detached(forward: list[str]) -> int:
     """
     Start-Detached: relaunches this command in an independent process. PHASEKIT_DETACHED stops
-    the child from detaching again. Each argument with a space in it is quoted, as pwsh quotes
-    it for Start-Process, which joins them with spaces and quotes nothing itself.
+    the child from detaching again. Arguments are quoted via subprocess.list2cmdline so spaces,
+    quotes, backslashes and empty arguments survive round-tripping.
     """
     exe, extra = interpreter()
-    quoted = [f'"{a}"' if re.search(r"\s", a) else a for a in ["-m", "phasekit", *forward]]
+    arguments = subprocess.list2cmdline(["-m", "phasekit", *forward])
     env = dict(os.environ, **extra)
     env["PHASEKIT_DETACHED"] = "1"
-    proc = start_hidden(exe, " ".join(quoted), env)
+    proc = start_hidden(exe, arguments, env)
 
     # A child that dies instantly is the normal failure here, and it dies silently because its
     # window is hidden. Confirm it is actually alive before promising it is.
@@ -453,6 +463,23 @@ def _remove(path: str) -> None:
         os.remove(path)
 
 
+def _argv_rest(argv: Sequence[str] | None) -> list[str]:
+    if not argv:
+        return []
+    if len(argv) >= 3 and argv[1] == "-m" and argv[2].lower() == "phasekit":
+        return list(argv[3:])
+    return list(argv[1:])
+
+
+def _pause_command(runner: auto_module.RunnerState) -> str:
+    if runner.argv:
+        if len(runner.argv) >= 3 and runner.argv[1] == "-m":
+            return subprocess.list2cmdline(runner.argv)
+        exe, _ = interpreter()
+        return subprocess.list2cmdline([exe, "-m", "phasekit", *runner.argv[1:]])
+    return process_command_line(runner.pid)
+
+
 def invoke_pause(cfg: Config) -> int:
     """
     Invoke-Pause: stops the sequence now and keeps it stopped - across a reboot, the logon task
@@ -463,7 +490,7 @@ def invoke_pause(cfg: Config) -> int:
     write_host("")
 
     if runner is not None and runner.alive:
-        set_pause_state(cfg, runner.target, process_command_line(runner.pid))
+        set_pause_state(cfg, runner.target, _pause_command(runner), argv=runner.argv)
         stop_process_tree(runner.pid)
         # A command the agent sent to the background hangs from a shell that has already exited,
         # so the tree above never reached it - and it keeps the ports the next gate needs.
@@ -518,10 +545,23 @@ def _resume_task_for(cfg: Config, platform: str, task: str) -> bool:
     folder = _launch_agents_dir() if platform == "macos" else _systemd_user_dir()
     file = os.path.join(folder, f"{task}.plist" if platform == "macos" else f"{task}.service")
     try:
-        with open(file, encoding="utf-8", errors="replace") as f:
-            return cfg.config_path in f.read()
+        with open(file, "rb") as f:
+            raw = f.read()
     except OSError:
         return False
+    target = os.path.normcase(os.path.abspath(cfg.config_path))
+    if platform == "macos":
+        try:
+            data = plistlib.loads(raw)
+            prog_args = data.get("ProgramArguments", []) if isinstance(data, dict) else []
+            return any(
+                isinstance(a, str) and a and os.path.normcase(os.path.abspath(a)) == target
+                for a in prog_args
+            )
+        except Exception:
+            pass
+    text = raw.decode("utf-8", errors="replace")
+    return cfg.config_path in text or target in os.path.normcase(text)
 
 
 def _scheduled_resume_task(cfg: Config, task: str = RESUME_TASK) -> bool:
@@ -535,9 +575,15 @@ def _scheduled_resume_task(cfg: Config, task: str = RESUME_TASK) -> bool:
     if xml is None:
         return False
     m = re.search(r"<Exec>.*?<Arguments>(.*?)</Arguments>", xml, re.DOTALL)
+    if not m:
+        return False
     from xml.sax.saxutils import unescape
 
-    return bool(m) and cfg.config_path in unescape(m.group(1) if m else "", {"&quot;": '"', "&apos;": "'"})
+    args_text = unescape(m.group(1), {"&quot;": '"', "&apos;": "'"})
+    target = os.path.normcase(os.path.abspath(cfg.config_path))
+    return any(
+        tok and os.path.normcase(os.path.abspath(tok)) == target for tok in parse_arguments(args_text)
+    ) or target in os.path.normcase(args_text)
 
 
 def invoke_resume(cfg: Config) -> int:
@@ -561,11 +607,16 @@ def invoke_resume(cfg: Config) -> int:
     # Through the logon task when there is one for this sequence: it parents the runner to the
     # scheduler, so the run survives the terminal - and the session - that typed this.
     task = next((t for t in (resume_task_name(cfg), RESUME_TASK) if _scheduled_resume_task(cfg, t)), None)
+    saved_rest = _argv_rest(pause.argv) if pause is not None else []
     if task is not None:
         _run_quiet(["schtasks", "/Run", "/TN", task])
         how = f"the {task} task"
-    elif pause is not None and split_command_line_args(pause.command):
-        arguments, other = resume_arguments(pause.command)
+    elif pause is not None and (saved_rest or split_command_line_args(pause.command)):
+        if saved_rest:
+            arguments = subprocess.list2cmdline(["-m", "phasekit", *saved_rest])
+            other = False
+        else:
+            arguments, other = resume_arguments(pause.command)
         if other:
             write_host("  The paused runner was the pwsh implementation's: this one carries on, with its arguments.")
         exe, extra = interpreter()

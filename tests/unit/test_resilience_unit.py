@@ -199,3 +199,154 @@ def test_watchdog_once_respects_notify_false_and_true(tmp_path: Path, monkeypatc
     assert len(sent) == 1
     assert sent[0][0] == "phasekit: the watchdog gave up"
     assert sent[0][2] == "attention"
+
+
+def test_process_command_line_quotes_proc_cmdline_tokens(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    proc_bytes = b'/usr/bin/python3\x00-m\x00phasekit\x00auto\x00-Config\x00/tmp/Roberto Reale/a"b/phasekit.json\x00'
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os.path, "exists", lambda p: p == "/proc/4242/cmdline")
+    real_open = builtins.open
+
+    class FakeBytesReader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return proc_bytes
+
+    def fake_open(file, mode="r", *args, **kwargs):
+        if file == "/proc/4242/cmdline":
+            return FakeBytesReader()
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    cmd = resilience.process_command_line(4242)
+    assert resilience.parse_arguments(resilience.split_command_line_args(cmd)) == [
+        "-m",
+        "phasekit",
+        "auto",
+        "-Config",
+        '/tmp/Roberto Reale/a"b/phasekit.json',
+    ]
+
+
+def test_start_detached_uses_list2cmdline_and_forward_args_includes_force(monkeypatch) -> None:
+    args = argparse.Namespace(
+        phase="A.1",
+        text='say "hi"',
+        file="",
+        config=r"C:\my dir\trailing\\",
+        model="",
+        effort="",
+        session="",
+        max_retries=None,
+        wait_minutes=None,
+        targets="",
+        push=True,
+        no_branch=False,
+        force=True,
+    )
+    fwd = resilience.forward_args("auto", args)
+    assert "-Force" in fwd
+    assert "-Push" in fwd
+
+    launched: list[str] = []
+
+    class AliveProc:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(resilience, "interpreter", lambda: ("python.exe", {}))
+    monkeypatch.setattr(resilience.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        resilience,
+        "start_hidden",
+        lambda exe, arguments, env: launched.append(arguments) or AliveProc(),
+    )
+    monkeypatch.setattr(resilience, "write_host", lambda *a, **k: None)
+
+    assert resilience.start_detached(fwd) == 0
+    assert len(launched) == 1
+    assert resilience.parse_arguments(launched[0]) == ["-m", "phasekit", *fwd]
+
+
+def test_set_runner_mark_records_argv_and_pause_resume_prefers_saved_argv(tmp_path: Path, monkeypatch) -> None:
+    from phasekit import auto as auto_module
+
+    (tmp_path / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
+    (tmp_path / "PROMPTS.md").write_text("# Prompts\n", encoding="utf-8")
+    cfg_dir = tmp_path / "dir with spaces"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "phasekit.json"
+    cfg_path.write_text(json.dumps({"plan": "../PLAN.md", "prompts": "../PROMPTS.md"}), encoding="utf-8")
+    cfg = config_module.load_config(str(cfg_path))
+
+    saved_argv = ["/venv/phasekit/__main__.py", "auto", "-Force", "-Config", str(cfg_path)]
+    monkeypatch.setattr(sys, "argv", saved_argv)
+    monkeypatch.setattr(auto_module, "_process_start", lambda _pid: (True, 1_700_000_000.0))
+    auto_module.set_runner_mark(cfg, "A.1")
+
+    mark = json.loads(Path(auto_module.runner_file(cfg)).read_text(encoding="utf-8"))
+    assert mark["argv"] == saved_argv
+
+    monkeypatch.setattr(auto_module, "runner_state", lambda _c: auto_module.RunnerState(
+        pid=os.getpid(), target="A.1", started=None, machine=socket.gethostname(),
+        here=True, alive=True, argv=saved_argv,
+    ))
+    monkeypatch.setattr(resilience, "process_command_line", lambda _pid: "broken fallback cmd")
+    monkeypatch.setattr(resilience, "stop_process_tree", lambda _pid: None)
+    monkeypatch.setattr(auto_module, "orphaned_work", lambda *_a: [])
+    monkeypatch.setattr(resilience, "write_host", lambda *a, **k: None)
+    assert resilience.invoke_pause(cfg) == 0
+
+    paused = resilience.pause_state(cfg)
+    assert paused is not None
+    assert paused.argv == saved_argv
+    assert "broken fallback" not in paused.command
+
+    # Resume prefers saved argv even if pause.command had no arguments or differed.
+    paused_data = json.loads(Path(resilience.pause_file(cfg)).read_text(encoding="utf-8"))
+    paused_data["command"] = ""
+    Path(resilience.pause_file(cfg)).write_text(json.dumps(paused_data), encoding="utf-8")
+
+    started_args: list[str] = []
+    monkeypatch.setattr(auto_module, "runner_state", lambda _c: None)
+    monkeypatch.setattr(resilience, "remove_stale_git_lock", lambda _d: False)
+    monkeypatch.setattr(resilience, "_scheduled_resume_task", lambda _c, _t: False)
+    monkeypatch.setattr(
+        resilience,
+        "start_hidden",
+        lambda exe, arguments, env: started_args.append(arguments) or None,
+    )
+    monkeypatch.setattr(resilience.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(resilience.time, "monotonic", iter([0.0, 100.0]).__next__)
+    resilience.invoke_resume(cfg)
+    assert len(started_args) == 1
+    assert resilience.parse_arguments(started_args[0]) == ["-m", "phasekit", *saved_argv[1:]]
+
+
+def test_windows_resume_task_matching_is_case_insensitive(tmp_path: Path, monkeypatch) -> None:
+    cfg_dir = tmp_path / "MyProject"
+    cfg_dir.mkdir()
+    (cfg_dir / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
+    (cfg_dir / "PROMPTS.md").write_text("# Prompts\n", encoding="utf-8")
+    cfg_path = cfg_dir / "phasekit.json"
+    cfg_path.write_text(json.dumps({"plan": "PLAN.md", "prompts": "PROMPTS.md"}), encoding="utf-8")
+    cfg = config_module.load_config(str(cfg_path))
+
+    alt_case_path = str(cfg_path).swapcase()
+    xml = f"<Task><Actions><Exec><Arguments>-m phasekit resume-at-logon -Run -Config &quot;{alt_case_path}&quot;</Arguments></Exec></Actions></Task>"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os.path, "normcase", lambda p: p.lower().replace("/", "\\"))
+    monkeypatch.setattr(resilience, "_schtasks_xml", lambda _task: xml)
+
+    assert resilience._scheduled_resume_task(cfg, "phasekit-resume-test") is True
+    assert resilience._resume_task_for(cfg, "windows", "phasekit-resume-test") is True

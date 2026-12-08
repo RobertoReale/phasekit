@@ -113,6 +113,7 @@ class RunnerState:
     machine: str
     here: bool
     alive: bool
+    argv: list[str] | None = None
 
 
 # The ISO 8601 forms ConvertFrom-Json turns into a [datetime].
@@ -185,8 +186,10 @@ def runner_state(config: Config) -> RunnerState | None:
     started = None
     with contextlib.suppress(ValueError):
         started = _json_datetime(_prop(m, "started"))
+    raw_argv = _prop(m, "argv")
+    argv = list(raw_argv) if isinstance(raw_argv, list) and all(isinstance(a, str) for a in raw_argv) else None
     return RunnerState(pid=pid, target=ps_str(_prop(m, "target")), started=started,
-                       machine=ps_str(_prop(m, "machine")), here=here, alive=alive)
+                       machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv)
 
 
 def _round_trip(at: datetime) -> str:
@@ -213,6 +216,7 @@ def set_runner_mark(config: Config, target: str) -> None:
         "target": target,
         "machine": socket.gethostname(),
         "config": config.config_path,
+        "argv": list(sys.argv),
     }
     file = runner_file(config)
     os.makedirs(os.path.dirname(file), exist_ok=True)
