@@ -25,6 +25,10 @@ set when the release is tagged.
   [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
 - The README installs the Python version first; the PowerShell install moved to
   `docs/legacy-pwsh.md`.
+- **The README fits on a page.** What phasekit is, how to install and start it, the commands,
+  one configuration example and the design in brief; the rest moved, unchanged, to
+  [docs/guide.md](docs/guide.md), [docs/configuration.md](docs/configuration.md) and
+  [docs/sources.md](docs/sources.md).
 - **Every date reads day/month/year by default** (Python version). With no `dateFormat` in
   `phasekit.json` the dashboard, forecast, account, stats, status and the runner's wait lines
   print `dd/MM/yyyy HH:mm` instead of a bare `dd/MM` or an hour alone; `status`'s "Last log" no
@@ -126,6 +130,14 @@ set when the release is tagged.
 
 ### Fixed
 
+- `phasekit resume` threw away the conversation of a target paused at work when nothing it did
+  showed on the branch (no commit, no change to a tracked file: an acceptance run writing only
+  under an ignored folder), and the target started over. The target the pause stopped now
+  carries on in its conversation (Python version).
+- An account directory logged in again to another subscription kept its old reading under its
+  name; a full weekly window of the former subscription then held every directory of the new
+  one spent until that window reset, and a run waited days past the 5-hour reset it was waiting
+  for. Of one login's readings, the latest now decides (Python version).
 - A run that had handed over to the `limitFallback` model and then met the fallback's own
   limit waited for the fallback's reset (days, for a weekly limit) even when a Claude account
   became usable again hours earlier. The wait now polls the Claude accounts and, as soon as one
