@@ -55,9 +55,9 @@ class LessonsError(Exception):
 
 # char.IsWhiteSpace: the separators (Zs, Zl, Zp), \t to \r, and U+0085. str.strip() would also
 # take \x1c-\x1f, which String.Trim() keeps.
-_NET_WS = "".join(
-    chr(c) for c in range(0x10000)
-    if 0x09 <= c <= 0x0D or c == 0x85 or unicodedata.category(chr(c)) in ("Zs", "Zl", "Zp")
+_NET_WS = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
 _S = "[" + re.escape(_NET_WS) + "]"  # .NET's \s
 

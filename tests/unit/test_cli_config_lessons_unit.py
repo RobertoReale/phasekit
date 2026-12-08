@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -177,3 +180,33 @@ def test_lessons_list_omits_blank_confirmed_by_when_absent(tmp_path: Path, monke
     monkeypatch.setattr(lessons_module, "write_host", lambda msg: output.append(msg))
     assert lessons_module._list(cfg) == 0
     assert not any("confirmed by:" in line for line in output), output
+
+
+def test_net_ws_matches_unicode_z_and_whitespace() -> None:
+    expected = {
+        chr(c)
+        for c in range(0x10000)
+        if 0x09 <= c <= 0x0D or c == 0x85 or unicodedata.category(chr(c)).startswith("Z")
+    }
+    expected_isspace = {
+        chr(c)
+        for c in range(0x10000)
+        if chr(c).isspace() and not (0x1C <= c <= 0x1F)
+    }
+    assert len(lessons_module._NET_WS) == 25
+    assert set(lessons_module._NET_WS) == expected
+    assert set(lessons_module._NET_WS) == expected_isspace
+
+
+def test_cli_version_skips_heavy_submodule_imports() -> None:
+    script = (
+        "import sys; "
+        "from phasekit import cli; "
+        "rc = cli.main(['version']); "
+        "assert rc == 0; "
+        "print('|'.join(sorted(m for m in sys.modules if m.startswith('phasekit.'))))"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    loaded = proc.stdout.strip().splitlines()[-1].split("|")
+    assert loaded == ["phasekit.cli", "phasekit.config"]
+

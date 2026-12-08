@@ -16,41 +16,69 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fnmatch
+import importlib
 import os
 import platform
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from phasekit import accounts as accounts_module
-from phasekit import auto as auto_module
 from phasekit import config as config_module
-from phasekit import forecast as forecast_module
-from phasekit import gates as gates_module
-from phasekit import git as git_module
-from phasekit import lessons as lessons_module
-from phasekit import loopguard as loopguard_module
-from phasekit import models as models_module
-from phasekit import plan as plan_module
-from phasekit import prompt as prompt_module
-from phasekit import resilience as resilience_module
-from phasekit import review as review_module
-from phasekit import run as run_module
-from phasekit import scaffold as scaffold_module
-from phasekit import streams as streams_module
-from phasekit import usage as usage_module
-from phasekit.helptext import HELP_TEXT
-from phasekit.limits import set_machine_awake
+
+if TYPE_CHECKING:
+    from phasekit import accounts as accounts_module
+    from phasekit import forecast as forecast_module
+    from phasekit import models as models_module
+    from phasekit import plan as plan_module
+    from phasekit import run as run_module
+    from phasekit import usage as usage_module
+
+_LAZY_SUBMODULES: dict[str, str] = {
+    "accounts_module": "phasekit.accounts",
+    "agent_module": "phasekit.agent",
+    "auto_module": "phasekit.auto",
+    "forecast_module": "phasekit.forecast",
+    "gates_module": "phasekit.gates",
+    "git_module": "phasekit.git",
+    "lessons_module": "phasekit.lessons",
+    "limits_module": "phasekit.limits",
+    "loopguard_module": "phasekit.loopguard",
+    "models_module": "phasekit.models",
+    "plan_module": "phasekit.plan",
+    "prompt_module": "phasekit.prompt",
+    "resilience_module": "phasekit.resilience",
+    "review_module": "phasekit.review",
+    "run_module": "phasekit.run",
+    "scaffold_module": "phasekit.scaffold",
+    "streams_module": "phasekit.streams",
+    "usage_module": "phasekit.usage",
+}
+
+if not TYPE_CHECKING:
+    def __getattr__(name: str) -> Any:
+        if name in _LAZY_SUBMODULES:
+            mod = importlib.import_module(_LAZY_SUBMODULES[name])
+            globals()[name] = mod
+            return mod
+        if name in ("PauseState", "pause_state"):
+            mod = importlib.import_module("phasekit.resilience")
+            val = getattr(mod, name)
+            globals()[name] = val
+            return val
+        if name == "set_machine_awake":
+            mod = importlib.import_module("phasekit.limits")
+            val = mod.set_machine_awake
+            globals()[name] = val
+            return val
+        if name == "HELP_TEXT":
+            mod = importlib.import_module("phasekit.helptext")
+            val = mod.HELP_TEXT
+            globals()[name] = val
+            return val
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # The other names the pwsh command switch accepts. `help` is also what a missing or unknown
 # command runs, as in pwsh (its `default` branch).
@@ -180,6 +208,8 @@ def version_line() -> str:
 
 
 def run_help(args: argparse.Namespace) -> int:
+    from phasekit.helptext import HELP_TEXT
+
     write_stdout(HELP_TEXT)
     return 0
 
@@ -200,6 +230,8 @@ def load_or_report(args: argparse.Namespace) -> config_module.Config | None:
 
 def run_lint(args: argparse.Namespace) -> int:
     """Invoke-Lint: the plan checked mechanically, no model, nothing changed. Exit 1 on an error."""
+    from phasekit import plan as plan_module
+
     cfg = load_or_report(args)
     if cfg is None:
         return 1
@@ -247,6 +279,8 @@ def _login_fix(directory: str) -> str:
 
 def _named_models(cfg: config_module.Config, seq: list[models_module.SequenceEntry]) -> list[NamedModel]:
     """The models a run may use, and the setting that names each: Get-DoctorFindings' $named."""
+    from phasekit import git as git_module
+
     named: list[NamedModel] = []
 
     def note(key: str, spec: object) -> None:
@@ -273,6 +307,10 @@ def _named_models(cfg: config_module.Config, seq: list[models_module.SequenceEnt
 
 def _claude_findings(cfg: config_module.Config, claude_models: list[NamedModel]) -> list[DoctorFinding]:
     """The Claude CLI, then a login for every account the run may switch to."""
+    import shutil
+
+    from phasekit import accounts as accounts_module
+
     if not claude_models:
         return []
     if not shutil.which("claude"):
@@ -303,6 +341,8 @@ def _same_login_findings() -> list[DoctorFinding]:
     to the other gains nothing. Measured 2026-11-21: for hours main and b held the same login,
     and both were recorded spent until the one reset.
     """
+    from phasekit import accounts as accounts_module
+
     seen: dict[str, list[accounts_module.Account]] = {}
     for a in accounts_module.claude_accounts():
         login = accounts_module.account_login(a.dir)
@@ -316,6 +356,8 @@ def _same_login_findings() -> list[DoctorFinding]:
 
 
 def _agy_models_run(agy_exe: str, args: list[str]) -> tuple[list[str], int]:
+    import subprocess
+
     try:
         done = subprocess.run([agy_exe, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               stdin=subprocess.DEVNULL, timeout=60, check=False)
@@ -329,6 +371,11 @@ def _agy_models_run(agy_exe: str, args: list[str]) -> tuple[list[str], int]:
 def _agy_findings(cfg: config_module.Config, agy_models: list[NamedModel],
                   agy_exe: str | None) -> list[DoctorFinding]:
     """The Antigravity CLI, whether its login holds, then every slug against `agy models`."""
+    import tempfile
+    import uuid
+
+    from phasekit import models as models_module
+
     if not agy_models:
         return []
     if not agy_exe:
@@ -382,6 +429,10 @@ def doctor_findings(cfg: config_module.Config,
     returns the agy models and the agy executable, which -Live would run. `skip_lint` leaves the
     plan out, for auto, which has linted it already (lintBeforeAuto).
     """
+    from phasekit import git as git_module
+    from phasekit import models as models_module
+    from phasekit import plan as plan_module
+
     findings: list[DoctorFinding] = []
     seq: list[models_module.SequenceEntry] = []
     try:
@@ -441,6 +492,10 @@ def _live_finding(cfg: config_module.Config, agy_models: list[NamedModel], agy_e
     `doctor -Live`: one read-only Antigravity run, as the reviewer runs - plan mode, and one git
     command, which the allow rule must let through. What no free check can see.
     """
+    import subprocess
+
+    from phasekit import models as models_module
+
     pick = next((m for m in agy_models if m.key == "reviewModel"), agy_models[0] if agy_models else None)
     if pick is None or not agy_exe:
         return DoctorFinding("info", "-Live", "no agy: model in use, so there is no Antigravity run to try", "")
@@ -488,6 +543,8 @@ def run_doctor(args: argparse.Namespace) -> int:
     Invoke-Doctor: what a sequence needs, checked before it starts and without spending quota.
     Exit 1 on an error, 0 otherwise. -Live spends one short read-only Antigravity run.
     """
+    from phasekit import plan as plan_module
+
     cfg = load_or_report(args)
     if cfg is None:
         return 1
@@ -532,6 +589,8 @@ def throw(message: str) -> None:
 
 def run_check(args: argparse.Namespace) -> int:
     """`check`: the merge preconditions of a phase (Test-PhaseReady), reported. Changes nothing."""
+    from phasekit import git as git_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -553,13 +612,10 @@ def run_check(args: argparse.Namespace) -> int:
     return 0 if r.ok else 1
 
 
-# Get-PauseState, ported with the dashboard in 3.11; it lives with pause and resume (3.15).
-PauseState = resilience_module.PauseState
-pause_state = resilience_module.pause_state
-
-
 def run_pause(args: argparse.Namespace) -> int:
     """`pause` (Invoke-Pause): stop the sequence now; nothing restarts it until `resume`."""
+    from phasekit import resilience as resilience_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -568,6 +624,8 @@ def run_pause(args: argparse.Namespace) -> int:
 
 def run_resume(args: argparse.Namespace) -> int:
     """`resume` (Invoke-Resume): lift the pause and start the sequence again, detached."""
+    from phasekit import resilience as resilience_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -579,6 +637,9 @@ def run_detached(args: argparse.Namespace, word: str) -> int:
     bin/phasekit.ps1's `-Detach` dispatch: the same command, minus -Detach, in an independent
     process; then this terminal follows the run (Invoke-Logs -Follow) unless -NoFollow.
     """
+    from phasekit import gates as gates_module
+    from phasekit import resilience as resilience_module
+
     if resilience_module.start_detached(resilience_module.forward_args(word, args)) == 1:
         return 1
     # Ctrl+C here stops the watching, never the run, which is worth saying out loud because the
@@ -594,6 +655,16 @@ def run_detached(args: argparse.Namespace, word: str) -> int:
 
 def run_status(args: argparse.Namespace) -> int:
     """Invoke-Status: the repository, the account, the tree, the ledger and the last log. Exit 0."""
+    from datetime import datetime
+
+    from phasekit import accounts as accounts_module
+    from phasekit import forecast as forecast_module
+    from phasekit import git as git_module
+    from phasekit import loopguard as loopguard_module
+    from phasekit import plan as plan_module
+    from phasekit import resilience as resilience_module
+    from phasekit import streams as streams_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -604,7 +675,7 @@ def run_status(args: argparse.Namespace) -> int:
     how = "chosen with phasekit account" if account.chosen else "from CLAUDE_CONFIG_DIR"
     out.append(f"  Account   : {account.name}  ({how})")
 
-    paused = pause_state(cfg)
+    paused = resilience_module.pause_state(cfg)
     if paused:
         where = f" at {paused.target}" if paused.target else ""
         when = f", since {paused.since.strftime('%d/%m %H:%M')}" if paused.since else ""
@@ -670,6 +741,8 @@ def run_context_notice(args: argparse.Namespace) -> int:
     a compaction or a resume, which Claude Code adds to the agent's context (PLAN.md 1.15), kept
     under the hook's 10,000-character cap. Never fails the hook: exit 0 whatever happens.
     """
+    from phasekit import loopguard as loopguard_module
+
     try:
         if not args.phase:
             raise ValueError("Which target? e.g.  phasekit context-notice 1.15")
@@ -687,6 +760,8 @@ def run_gates(args: argparse.Namespace) -> int:
     `gates`: every gate, without an agent, then the verdict. Exit 0 when all of them passed. On a
     task branch a gate with "paths" the branch did not touch is skipped, unless -All.
     """
+    from phasekit import gates as gates_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -702,6 +777,8 @@ def run_gates(args: argparse.Namespace) -> int:
 
 def run_lessons(args: argparse.Namespace) -> int:
     """`lessons` (list), `lessons add -Text|-File`, `lessons drop <id> [-Text why]` (Invoke-Lessons)."""
+    from phasekit import lessons as lessons_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -714,6 +791,8 @@ def run_lessons(args: argparse.Namespace) -> int:
 
 def run_logs(args: argparse.Namespace) -> int:
     """`logs [-Follow] [-Full]`: the newest log as a person reads it, or followed live (Invoke-Logs)."""
+    from phasekit import streams as streams_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -730,6 +809,8 @@ def run_models(args: argparse.Namespace) -> int:
     review, fix-round, fallback and arbiter settings. pwsh greys the targets already done
     (Test-TargetDone); the port prints no colour, so it does not ask.
     """
+    from phasekit import models as models_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -759,6 +840,8 @@ def run_models(args: argparse.Namespace) -> int:
 
 def run_options(args: argparse.Namespace) -> run_module.RunOptions:
     """The parameters the run paths read, from the command line."""
+    from phasekit import run as run_module
+
     return run_module.RunOptions(config=args.config, model=args.model, effort=args.effort,
                                  max_retries=args.max_retries, wait_minutes=args.wait_minutes,
                                  text=args.text, file=args.file, no_branch=args.no_branch,
@@ -767,6 +850,8 @@ def run_options(args: argparse.Namespace) -> run_module.RunOptions:
 
 def initialize_run(args: argparse.Namespace) -> config_module.Config:
     """Initialize-Run (run_module.initialize_run) with this command line's overrides."""
+    from phasekit import run as run_module
+
     return run_module.initialize_run(run_options(args))
 
 
@@ -775,6 +860,15 @@ def run_account(args: argparse.Namespace) -> int:
     `account` (Invoke-Account): lists the accounts; `account <name>` or `account next` switches
     the one runs use. Needs no phasekit.json: accounts belong to the machine, not to a project.
     """
+    from datetime import datetime
+
+    from phasekit import accounts as accounts_module
+    from phasekit import forecast as forecast_module
+    from phasekit import gates as gates_module
+    from phasekit import plan as plan_module
+    from phasekit import streams as streams_module
+    from phasekit import usage as usage_module
+
     write_host = gates_module.write_host
     if args.phase and args.phase.lower() == "add":
         return _add_account(args.item)
@@ -868,6 +962,9 @@ def _add_account(name: str | None) -> int:
     no name is given), Claude Code opened on it for the person to log in, then what it holds.
     Runs never switch to it here: `switchAccounts` finds it, or `phasekit account <name>` picks it.
     """
+    from phasekit import accounts as accounts_module
+    from phasekit import gates as gates_module
+
     write_host = gates_module.write_host
     try:
         name = name or accounts_module.next_account_name()
@@ -904,6 +1001,12 @@ def _add_account(name: str | None) -> int:
 
 def _probe_accounts(accounts: list[accounts_module.Account]) -> None:
     """`account -Live`: one tiny Haiku call per account, its readings shared with every project."""
+    from phasekit import accounts as accounts_module
+    from phasekit import gates as gates_module
+    from phasekit import plan as plan_module
+    from phasekit import streams as streams_module
+    from phasekit import usage as usage_module
+
     write_host = gates_module.write_host
     found: usage_module.Readings = plan_module.CaseInsensitiveDict()
     for a in accounts:
@@ -939,6 +1042,10 @@ def run_agent(args: argparse.Namespace) -> int:
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
+    from phasekit import run as run_module
+    from phasekit import streams as streams_module
+    from phasekit.limits import set_machine_awake
+
     # `$script:SessionId = $Session`: the conversation -Session names, else the pinned one.
     streams_module.STATE.session_id = args.session or None
     if args.command == "reply" and args.phase and _hand_to_waiting_sequence(args):
@@ -958,6 +1065,8 @@ def run_agent(args: argparse.Namespace) -> int:
 
 def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
     """`reply` to a target a running sequence waits on ("escalationTimeoutHours"): handed to it."""
+    from phasekit import auto as auto_module
+
     try:
         cfg = config_module.load_config(args.config)
         answer = args.text or ""
@@ -971,6 +1080,8 @@ def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
 
 def run_merge(args: argparse.Namespace) -> int:
     """`merge` (Invoke-Merge): the merge preconditions and the gates, then the merge itself."""
+    from phasekit import run as run_module
+
     try:
         return run_module.invoke_merge(args.phase, run_options(args))
     except Exception as exc:
@@ -985,6 +1096,11 @@ def run_auto(args: argparse.Namespace) -> int:
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
+    from phasekit import auto as auto_module
+    from phasekit import gates as gates_module
+    from phasekit import streams as streams_module
+    from phasekit.limits import set_machine_awake
+
     # `$script:SessionId = $Session`, as for the single runs.
     streams_module.STATE.session_id = args.session or None
     o = run_options(args)
@@ -1016,6 +1132,8 @@ DASHBOARD_REFRESH = 20
 
 def progress_bar(done: int, total: int, width: int) -> str:
     """Get-ProgressBar: `width` cells, the done share of them full."""
+    from phasekit import usage as usage_module
+
     if total <= 0:
         return ""
     filled = min(int(usage_module.round_even(width * done / total)), width)
@@ -1034,6 +1152,9 @@ def limit_text(text: str | None, width: int) -> str:
 def _sequence_or_logs(cfg: config_module.Config, targets: str | None,
                       stats: plan_module.CaseInsensitiveDict[usage_module.LogStats]) -> list[str]:
     """Show-Spend's targets: the sequence, else whatever the log folder holds, by first attempt."""
+    from phasekit import models as models_module
+    from phasekit import usage as usage_module
+
     try:
         sequence = [e.target for e in models_module.auto_sequence(cfg, targets)]
     except Exception:  # pwsh: try { ... } catch { }
@@ -1045,6 +1166,11 @@ def _sequence_or_logs(cfg: config_module.Config, targets: str | None,
 
 def show_spend(cfg: config_module.Config, targets: str | None) -> list[str]:
     """Show-Spend: what each target has cost, every attempt of it, read back out of the logs."""
+    import fnmatch
+
+    from phasekit import git as git_module
+    from phasekit import usage as usage_module
+
     stats = usage_module.target_log_stats(cfg.log_dir)
     out = ["", f"  phasekit  {os.path.basename(cfg.code_dir.rstrip(chr(92) + '/'))} - what the sequence has spent", "",
            "  target   attempts  requests   peak ctx    weighted   API price"]
@@ -1109,6 +1235,10 @@ def run_spend(args: argparse.Namespace) -> int:
 
 def _frame_or_throw(cfg: config_module.Config, targets: str | None) -> forecast_module.Frame | None:
     """Get-DashboardFrame; what it throws is pwsh's uncaught throw (the caller exits 1)."""
+    from phasekit import forecast as forecast_module
+    from phasekit import git as git_module
+    from phasekit import models as models_module
+
     try:
         return forecast_module.dashboard_frame(cfg, targets)
     except (models_module.SequenceError, git_module.GitError, OSError, ValueError) as exc:
@@ -1118,6 +1248,9 @@ def _frame_or_throw(cfg: config_module.Config, targets: str | None) -> forecast_
 
 def run_forecast(args: argparse.Namespace) -> int:
     """Invoke-Forecast: when the sequence ends, usage limits included; -Json for another tool."""
+    from phasekit import forecast as forecast_module
+    from phasekit import usage as usage_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -1167,6 +1300,9 @@ class _NullMethodCall(Exception):
 
 def _wall(ticks: int | None, fmt: str = "dd/MM HH:mm") -> str:
     """`.ToString(fmt)` of a time kept as ticks."""
+    from phasekit import forecast as forecast_module
+    from phasekit import usage as usage_module
+
     if ticks is None:
         raise _NullMethodCall("You cannot call a method on a null-valued expression.")
     return forecast_module.invariant(usage_module.from_ticks(ticks), fmt)
@@ -1177,6 +1313,8 @@ def screen_width() -> int:
     The width the dashboard fills: the terminal's, within reason, when it draws on one; 80
     when its output goes elsewhere (a file, a pipe, a test), so that output never changes.
     """
+    import shutil
+
     if not sys.stdout.isatty():
         return 80
     return min(max(shutil.get_terminal_size((80, 24)).columns, 60), 160)
@@ -1189,6 +1327,11 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
     into `out`, so a failure half-way still leaves what was drawn before it. `width` is the
     screen's (screen_width): the header's clock sits at its edge, the phases wrap inside it.
     """
+    from phasekit import forecast as forecast_module
+    from phasekit import gates as gates_module
+    from phasekit import models as models_module
+    from phasekit import usage as usage_module
+
     fmts = forecast_module.date_formats(date_format)
     pct = int(usage_module.round_even(100 * frame.done_count / frame.total)) if frame.total > 0 else 0
     stamp = forecast_module.invariant(frame.now, fmts.stamp)
@@ -1260,6 +1403,9 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
 
 def _dashboard_on_line(r: forecast_module.Row) -> str:
     """The line under a target that is on now: its model and effort, and its context so far."""
+    from phasekit import models as models_module
+    from phasekit import usage as usage_module
+
     kilo = usage_module.net_double(usage_module.round_even(r.context / 1000))
     spent = f"   context {kilo}k" if r.context > 0 else ""
     return f"            on {models_module.format_model_label(r.model, r.effort, ' / effort ')}{spent}"
@@ -1312,6 +1458,8 @@ def _dashboard_summary(frame: forecast_module.Frame, out: list[str], width: int 
     needed more than one go - more attempts, more reviews, a question to the arbiter - which is
     where the plan was hard, and where to look first.
     """
+    from phasekit import usage as usage_module
+
     fmt = usage_module.format_duration
     if frame.total_spend is not None and frame.total_spend.requests > 0:
         # Wrapped between its parts, never inside one ("3.3M out" stays whole).
@@ -1342,12 +1490,20 @@ def _dashboard_summary(frame: forecast_module.Frame, out: list[str], width: int 
 
 
 def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
-                       fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> bool:
+                       fmts: forecast_module.DateFormats | None = None) -> bool:
     """
     Show-Dashboard's "now" while a live run waits: for the owner's answer, for a usage limit to
     reset, or for a dropped connection. Such a run writes little for a long while and would
     otherwise read as a target gone quiet. False when nothing waits.
     """
+    from phasekit import accounts as accounts_module
+    from phasekit import forecast as forecast_module
+    from phasekit import gates as gates_module
+    from phasekit import plan as plan_module
+    from phasekit import usage as usage_module
+
+    if fmts is None:
+        fmts = forecast_module.DEFAULT_DATE_FORMATS
     w = frame.waiting
     if w is None:
         return False
@@ -1378,8 +1534,14 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
 
 
 def _dashboard_now(frame: forecast_module.Frame, out: list[str],
-                   fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> None:
+                   fmts: forecast_module.DateFormats | None = None) -> None:
     """Show-Dashboard's "now": what is waiting, merging, running or quiet, or nothing."""
+    from phasekit import forecast as forecast_module
+    from phasekit import loopguard as loopguard_module
+    from phasekit import usage as usage_module
+
+    if fmts is None:
+        fmts = forecast_module.DEFAULT_DATE_FORMATS
     if _dashboard_waiting(frame, out, fmts):
         return
     now_ticks = usage_module.ticks_of(frame.now)
@@ -1418,11 +1580,15 @@ def _dashboard_now(frame: forecast_module.Frame, out: list[str],
 
 
 def _dashboard_runner(frame: forecast_module.Frame, out: list[str],
-                      fmts: forecast_module.DateFormats = forecast_module.DEFAULT_DATE_FORMATS) -> None:
+                      fmts: forecast_module.DateFormats | None = None) -> None:
     """
     Show-Dashboard's "runner". Everything above it outlives the process that wrote it: this
     line tells a killed run apart.
     """
+    from phasekit import forecast as forecast_module
+
+    if fmts is None:
+        fmts = forecast_module.DEFAULT_DATE_FORMATS
     rn = frame.runner
     if rn and not rn.alive:
         if rn.here:
@@ -1446,6 +1612,8 @@ def _dashboard_runner(frame: forecast_module.Frame, out: list[str],
 
 def _dashboard_pace(frame: forecast_module.Frame, out: list[str]) -> None:
     """Show-Dashboard's "pace" and "left", once a target's time has been measured."""
+    from phasekit import usage as usage_module
+
     p = frame.pace
     if p.samples > 0:
         typical = usage_module.format_duration(p.typical_minutes)
@@ -1486,6 +1654,10 @@ def run_dashboard(args: argparse.Namespace) -> int:
     Invoke-Dashboard: how far the sequence has got, what it is doing now, roughly how much is
     left; with -Watch, drawn again every DASHBOARD_REFRESH seconds, the config re-read each time.
     """
+    import time
+
+    from phasekit import forecast as forecast_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -1543,6 +1715,12 @@ def run_review(args: argparse.Namespace) -> int:
     `review`: the reviewer on demand, on a branch as it stands. Changes nothing; prints the
     verdict and the findings, and exits 0 only on PASS.
     """
+    from phasekit import gates as gates_module
+    from phasekit import prompt as prompt_module
+    from phasekit import review as review_module
+    from phasekit import run as run_module
+    from phasekit.limits import set_machine_awake
+
     try:
         if not args.phase:
             raise prompt_module.PromptError("Which target? e.g.  phasekit review 4.2")
@@ -1570,6 +1748,8 @@ def run_review(args: argparse.Namespace) -> int:
 
 def steps_frame(frame: forecast_module.Frame) -> plan_module.StepsFrame:
     """What Show-Steps reads of a dashboard frame, for the renderers ported with the plan (3.3)."""
+    from phasekit import plan as plan_module
+
     rows = [plan_module.StepRow(target=r.target, state=r.state, label=r.label, about=r.about,
                                 note=config_module.ps_str(r.note) if config_module.ps_truthy(r.note) else "")
             for r in frame.rows]
@@ -1583,6 +1763,8 @@ def run_steps(args: argparse.Namespace) -> int:
     Invoke-Steps: the whole sequence written out; with a phase or a target, narrowed to that. It
     reads the same frame the dashboard does, so the two never disagree about what is running.
     """
+    from phasekit import plan as plan_module
+
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
@@ -1595,12 +1777,16 @@ def run_steps(args: argparse.Namespace) -> int:
 
 def run_init(args: argparse.Namespace) -> int:
     """Invoke-Init: the starter files into the current folder."""
+    from phasekit import scaffold as scaffold_module
+
     write_stdout(scaffold_module.run_init(Path.cwd(), force=args.force))
     return 0
 
 
 def run_draft(args: argparse.Namespace) -> int:
     """Invoke-Draft: an interactive session that writes the plan; -DryRun shows its prompt."""
+    from phasekit import scaffold as scaffold_module
+
     try:
         text, code = scaffold_module.run_draft(args.text, args.dry_run)
     except scaffold_module.ScaffoldError as exc:
@@ -1624,6 +1810,9 @@ HANDLERS: dict[str, Handler] = {
 HANDLERS["context-notice"] = run_context_notice
 
 
+_GUARDED_RUN_COMMANDS = ("run", "reply", "continue", "finish", "auto")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     word = args.command  # as typed: a detached child is handed the same word
@@ -1631,8 +1820,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Invariant 1: never a sequence on the installation itself (PLAN.md 0.3). Checked before
     # anything else, as pwsh checks it before detaching. A dry run changes nothing and is let
     # through; merge has no dry run, so it is always checked.
-    if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
-        return 1
+    if args.command == "merge" or (args.command in _GUARDED_RUN_COMMANDS and not args.dry_run):
+        from phasekit import run as run_module
+
+        if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
+            return 1
     # Detaching forwards the same command minus -Detach, so the child does the real work. Any
     # command detaches, as in pwsh; inside a detached runner -Detach is ignored.
     if args.detach and not os.environ.get("PHASEKIT_DETACHED"):
