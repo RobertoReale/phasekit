@@ -1677,6 +1677,8 @@ def invoke_auto(opts: AutoOptions) -> int:
         raise run_module.RunError(str(exc)) from exc
     if opts.model:
         cfg.model = opts.model
+    if opts.effort:
+        cfg.effort = opts.effort
     if opts.max_retries:
         cfg.max_retries = opts.max_retries
     if opts.wait_minutes:

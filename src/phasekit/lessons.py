@@ -701,7 +701,7 @@ def _list(config: Config) -> int:
         write_host(f"       when {ps_str(_get(lesson, 'when'))}")
         write_host(f"       {ps_str(_get(lesson, 'lesson'))}")
         write_host(f"       evidence: {ps_str(_get(lesson, 'evidence'))}")
-        confirmed = ps_array(_get(lesson, "confirmedBy"))
+        confirmed = [x for x in ps_array(_get(lesson, "confirmedBy")) if ps_truthy(x)]
         if confirmed:
             write_host(f"       confirmed by: {', '.join(ps_str(x) for x in confirmed)}")
     write_host("")

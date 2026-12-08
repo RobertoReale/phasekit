@@ -104,6 +104,7 @@ OPTIONS: tuple[Option, ...] = (
 )
 
 _BY_PWSH_NAME: dict[str, Option] = {o.name.lower(): o for o in OPTIONS}
+_BY_GNU_FLAG: dict[str, Option] = {o.flag: o for o in OPTIONS}
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -111,8 +112,7 @@ Handler = Callable[[argparse.Namespace], int]
 def normalize_argv(argv: Sequence[str]) -> list[str]:
     """
     Rewrites the pwsh spelling of every named parameter into the Python one, case-insensitively:
-    `-DryRun` -> `--dry-run`, `-text hello` -> `--text=hello`. A value is joined to its flag so
-    that one starting with a dash (`-Text -x`) is still taken as the value, as pwsh takes it.
+    `-DryRun` -> `--dry-run`, `-text hello` -> `--text=hello`, and `--text -x` -> `--text=-x`.
     Everything else, `--` and what follows it included, is left for argparse.
     """
     out: list[str] = []
@@ -123,7 +123,12 @@ def normalize_argv(argv: Sequence[str]) -> list[str]:
         if token == "--":
             out.extend(argv[i - 1:])
             break
-        option = _BY_PWSH_NAME.get(token[1:].lower()) if token.startswith("-") and not token.startswith("--") else None
+        if token.startswith("--"):
+            option = _BY_GNU_FLAG.get(token.lower()) if "=" not in token else None
+        elif token.startswith("-"):
+            option = _BY_PWSH_NAME.get(token[1:].lower())
+        else:
+            option = None
         if option is None:
             out.append(token)
         elif option.kind == "switch":
@@ -790,9 +795,10 @@ def run_account(args: argparse.Namespace) -> int:
         return 0
 
     date_fmt = getattr(args, "date_format", None) or ""
-    if not date_fmt and config_module.find_config():
+    cfg_path = getattr(args, "config", None) or config_module.find_config()
+    if not date_fmt and cfg_path:
         with contextlib.suppress(config_module.ConfigError):
-            date_fmt = config_module.load_config(getattr(args, "config", None) or None).date_format
+            date_fmt = config_module.load_config(cfg_path).date_format
     try:
         fmts = forecast_module.date_formats(date_fmt)
     except config_module.ConfigError as exc:
@@ -1544,6 +1550,9 @@ def run_review(args: argparse.Namespace) -> int:
         set_machine_awake()
     try:
         r = review_module.review(cfg, args.phase)
+    except Exception as exc:
+        throw(str(exc))
+        return 1
     finally:
         if keep:
             set_machine_awake(off=True)

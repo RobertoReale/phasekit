@@ -16,6 +16,7 @@ import base64
 import contextlib
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -352,7 +353,7 @@ def _retries(gate: Any) -> int:
         number = float(value) if not isinstance(value, bool) else float(int(value))
     except (TypeError, ValueError):
         return 0
-    return round(number) if number > 0 else 0
+    return round(number) if math.isfinite(number) and number > 0 else 0
 
 
 # ---------------------------------------------------------------------------

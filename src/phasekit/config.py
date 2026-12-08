@@ -328,20 +328,20 @@ def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:
     if "stallMinutes" in raw and raw["stallMinutes"] is not None:
         text = ps_str(raw["stallMinutes"])
         minutes = float(text) if _FLOAT.match(text) else -1.0
-        if minutes < 0:
+        if not math.isfinite(minutes) or minutes < 0:
             raise _fail(f"\"stallMinutes\" is '{text}'. It must be a number of minutes, 0 to turn the guard off.")
         cfg.stall_minutes = minutes
     if "noProgressMinutes" in raw and raw["noProgressMinutes"] is not None:
         text = ps_str(raw["noProgressMinutes"])
         minutes = float(text) if _FLOAT.match(text) else -1.0
-        if minutes < 0:
+        if not math.isfinite(minutes) or minutes < 0:
             raise _fail(f"\"noProgressMinutes\" is '{text}'. It must be a number of minutes, "
                         "0 to turn the watchdog off.")
         cfg.no_progress_minutes = minutes
     if "escalationTimeoutHours" in raw and raw["escalationTimeoutHours"] is not None:
         text = ps_str(raw["escalationTimeoutHours"])
         hours = float(text) if _FLOAT.match(text) else -1.0
-        if hours < 0:
+        if not math.isfinite(hours) or hours < 0:
             raise _fail(f"\"escalationTimeoutHours\" is '{text}'. It must be a number of hours, "
                         "0 to stop for a person at once.")
         cfg.escalation_timeout_hours = hours
@@ -425,20 +425,34 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
             setattr(cfg, _snake(key), ps_bool(raw[key]))
     usage = raw.get("usageLimit")
     if ps_truthy(usage) and isinstance(usage, dict):
-        if ps_truthy(usage.get("maxRetries")):
-            cfg.max_retries = _to_int(usage["maxRetries"])
-        if ps_truthy(usage.get("waitMinutes")):
-            cfg.wait_minutes = _to_int(usage["waitMinutes"])
-        if usage.get("maxContextRestarts") is not None:
-            cfg.max_context_restarts = _to_int(usage["maxContextRestarts"])
+        for key, attr in (("maxRetries", "max_retries"), ("waitMinutes", "wait_minutes"),
+                          ("maxContextRestarts", "max_context_restarts")):
+            val = usage.get(key)
+            if val is not None:
+                n = _to_int(val)
+                if n < 0:
+                    raise _fail(f'"usageLimit.{key}" is \'{ps_str(val)}\'. It must be 0 or above.')
+                setattr(cfg, attr, n)
     if "autoCompact" in raw and ps_truthy(raw["autoCompact"]):
         cfg.auto_compact = raw["autoCompact"]
     if ps_truthy(raw.get("gates")):
         cfg.gates = _as_list(raw["gates"])
         for g in cfg.gates:
-            if isinstance(g, dict) and "shell" in g and ps_truthy(g["shell"]):
-                gate_name = ps_str(g.get("name")) or "<unnamed>"
+            if not isinstance(g, dict):
+                continue
+            gate_name = ps_str(g.get("name")) or "<unnamed>"
+            if "shell" in g and ps_truthy(g["shell"]):
                 validate_gate_shell(g["shell"], where=f'gate \'{gate_name}\' "shell"')
+            if g.get("retries") is not None:
+                r_val = g["retries"]
+                r_text = ps_str(r_val)
+                r_num = (
+                    float(r_val)
+                    if isinstance(r_val, (int, float)) and not isinstance(r_val, bool)
+                    else (float(r_text) if _FLOAT.match(r_text) else float("nan"))
+                )
+                if not math.isfinite(r_num) or r_num < 0:
+                    raise _fail(f"gate '{gate_name}' \"retries\" is '{r_text}'. It must be 0 or above.")
     if ps_truthy(raw.get("autoSequence")):
         cfg.auto_sequence = _as_list(raw["autoSequence"])
 
