@@ -1,5 +1,5 @@
 
-  phasekit  repo                                               10/06 10:30
+  phasekit  repo                                          10/06/2026 10:30
 
   █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1 / 3   33%
 
@@ -16,14 +16,14 @@
   left      2 targets
             ~1h 20m at the typical pace
             ~2h 30m at the pace so far: 1h 15m per target, sleep, stops and waits included
-  ran       10/06 09:15 to 10/06 10:00   (45m)
+  ran       10/06/2026 09:15 to 10/06/2026 10:00   (45m)
 
-  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 09:58
+  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10/06/2026 09:58
 
   A █░░ 1/3
 
             what each phase and target is:  phasekit steps
 
-  STOPPED   10/06 10:00  Why: the gates stayed red after 2 fix rounds.
+  STOPPED   10/06/2026 10:00  Why: the gates stayed red after 2 fix rounds.
             full reason: <repo>/.phasekit/logs/auto-stopped.txt
 

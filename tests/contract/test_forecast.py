@@ -169,7 +169,7 @@ def test_with_nothing_running_the_forecast_is_for_a_start_now(empty_repo, phasek
     one_finished_target(empty_repo, state)
     r = phasekit("forecast")
     assert r.code == 0, r.output
-    assert re.search(r"^  forecast  would end ~\w{3} \d\d/\d\d \d\d:\d\d if started now - nothing is running",
+    assert re.search(r"^  forecast  would end ~\w{3} \d\d/\d\d/\d{4} \d\d:\d\d if started now - nothing is running",
                      r.output, re.MULTILINE), r.output
     r = phasekit("dashboard")
     assert "if started now - nothing is running" in r.output, r.output
@@ -183,7 +183,7 @@ def test_with_a_runner_the_forecast_is_at_the_typical_pace(empty_repo, phasekit,
         '{"pid":4242,"machine":"build-box","pidStart":"2026-06-10T09:14:58","target":"A.2",'
         '"started":"2026-06-10T09:14:58"}\n'))
     r = phasekit("dashboard")
-    assert re.search(r"^  forecast  ends ~\w{3} \d\d/\d\d \d\d:\d\d at the typical pace", r.output, re.MULTILINE), r.output
+    assert re.search(r"^  forecast  ends ~\w{3} \d\d/\d\d/\d{4} \d\d:\d\d at the typical pace", r.output, re.MULTILINE), r.output
     assert "nothing is running" not in r.output, r.output
 
 

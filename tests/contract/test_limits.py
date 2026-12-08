@@ -450,7 +450,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         assert len(now) == 1, dashboard.output
         assert now[0].startswith("  now       A.1") and now[0].endswith("waiting for a reset"), dashboard.output
         # The date is shown when the reset falls on another day.
-        assert re.search(r"usage limit: resumes ~(\d\d/\d\d )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
+        assert re.search(r"usage limit: resumes ~(\d\d/\d\d/\d{4} )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
             dashboard.output
         # Killed mid-wait, the runner left its marker behind: nothing waits any more.
         after = phasekit("dashboard")

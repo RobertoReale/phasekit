@@ -317,7 +317,7 @@ def test_dashboard_shows_both_windows_from_the_latest_reading(sandbox, phasekit)
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at:at + 2] == ["  accounts   main   5h   ██████░░░░  62%  resets Wed 10/06/2026 12:00",
-                                "                    week █░░░░░░░░░  14%  resets Sat 13/06/2026 12:00   read 10:20"], out
+                                "                    week █░░░░░░░░░  14%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:20"], out
 
 
 def python_only(phasekit) -> None:
@@ -342,7 +342,7 @@ def test_a_paused_sequence_is_paused_not_running(sandbox, phasekit):
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
     lines = out.splitlines()
-    assert "  runner    PAUSED at A.2 since 10/06 10:26 - phasekit resume carries on" in lines, out
+    assert "  runner    PAUSED at A.2 since 10/06/2026 10:26 - phasekit resume carries on" in lines, out
     now = [line for line in lines if line.startswith("  now ")]
     assert len(now) == 1 and now[0].startswith("  now       A.2") and now[0].endswith("committed, not merged"), out
     assert "something is running" not in out, out
@@ -381,12 +381,12 @@ def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, pha
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at - 2:at + 7] == [
-        "  since     10/06 09:15   (1h 15m elapsed)",
+        "  since     10/06/2026 09:15   (1h 15m elapsed)",
         "",
         "  accounts * main   5h   ██████████ 100%  resets Wed 10/06/2026 12:00",
-        "                    week ████░░░░░░  40%  resets Sat 13/06/2026 12:00   read 10:20",
+        "                    week ████░░░░░░  40%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:20",
         "             b      5h   ░░░░░░░░░░   --  reset Wed 10/06/2026 09:00, not read since",
-        "                    week █████████░  89%  resets Thu 11/06/2026 05:00   read 06:00, old",
+        "                    week █████████░  89%  resets Thu 11/06/2026 05:00   read 10/06/2026 06:00, old",
         "             c      no reading yet",
         "            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
         "",
@@ -421,9 +421,9 @@ def test_directories_logged_in_to_one_subscription_are_one_allowance(sandbox, ph
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at:at + 4] == [
         "  accounts * ada@example.com (main, b) 5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00",
-        "                                       week ███░░░░░░░  30%  resets Sat 13/06/2026 12:00   read 10:00",
+        "                                       week ███░░░░░░░  30%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00",
         "             c                         5h   ░░░░░░░░░░   0%  reset Wed 10/06/2026 09:00",
-        "                                       week █░░░░░░░░░  10%  resets Sat 13/06/2026 12:00   read 10:00",
+        "                                       week █░░░░░░░░░  10%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00",
     ], out
 
 
@@ -444,7 +444,7 @@ def test_a_run_waiting_for_the_owner_says_so_and_how_to_answer(sandbox, phasekit
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  now "))
     assert lines[at] == "  now       A.2   totals with tax                             waiting for you", out
-    assert lines[at + 1] == '            answer by 14:30:  phasekit reply A.2 -Text "..."', out
+    assert lines[at + 1] == '            answer by 10/06/2026 14:30:  phasekit reply A.2 -Text "..."', out
     assert lines[at + 2].startswith("            the question: ") and lines[at + 2].endswith("auto-waiting.txt"), out
     assert "quiet for" not in out, out
 
@@ -465,7 +465,7 @@ def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit)
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  now "))
     assert lines[at] == "  now       A.2   totals with tax                             waiting for a reset", out
-    assert lines[at + 1] == "            usage limit on ada@example.com: resumes ~11:15 (in 45m)", out
+    assert lines[at + 1] == "            usage limit on ada@example.com: resumes ~10/06/2026 11:15 (in 45m)", out
     code, status = render(phasekit, "status", env=frozen())
     assert code == 0, status
     assert "the run at A.2 waits out a usage limit, resuming ~10/06/2026 11:15" in status, status
@@ -506,7 +506,7 @@ def test_a_finished_sequence_says_where_it_was_hard(sandbox, phasekit):
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
     lines = out.splitlines()
-    assert "  ran       10/06 09:15 to 10/06 10:22   (1h 7m)" in lines, out
+    assert "  ran       10/06/2026 09:15 to 10/06/2026 10:22   (1h 7m)" in lines, out
     assert "  A █▓█ 3/3" in lines, out
     assert "            ▓ landed after more than one attempt" in lines, out
     assert "  retried   A.2 x2" in lines, out
@@ -531,7 +531,7 @@ def test_a_target_stopped_minutes_ago_is_not_running(sandbox, phasekit):
     now = [line for line in out.splitlines() if line.startswith("  now ")]
     assert len(now) == 1 and now[0].endswith("quiet for 2m"), out
     assert "unmarked" not in out and "running 2m" not in out, out
-    assert "  STOPPED   10/06 10:29" in out, out
+    assert "  STOPPED   10/06/2026 10:29" in out, out
 
 
 @pytest.mark.area("forecast", "limits", "runs")
