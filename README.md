@@ -14,7 +14,7 @@ Claude Code or Gemini's and others through Google Antigravity.
 It exists because "let the agent go and see what happens" produces a diff nobody can read
 and a repository nobody can revert. The unit of trust here is the commit, not the session.
 
-![phasekit dashboard: progress bar, the target running, its model and the tokens it has used so far, pace, the forecast end, the estimated allowance and what Claude reports for each account](docs/images/dashboard.png)
+![phasekit dashboard: progress bar, the target running, its model and the tokens it has used so far, pace, the forecast end, the estimated allowance and what Claude reports for each account](https://raw.githubusercontent.com/RobertoReale/phasekit/main/docs/images/dashboard.png)
 
 *`phasekit dashboard -Watch` during a real run: 37 of 46 targets done, the forecast end and
 the usage allowance it is planned against. `phasekit logs -Follow` shows, line by line, what
@@ -67,7 +67,7 @@ reviews, fix rounds, lessons and the plan check are exercised on each platform w
 account. A language-neutral behaviour contract (`tests/contract`, pytest through `uv`) runs on
 all three as well, and so does a check of the package: the wheel built from the commit,
 installed in a clean venv, runs `phasekit version`, `phasekit init` and `phasekit lint`
-(`tools/wheel-smoke.py`). [tests/README.md](tests/README.md) describes the fakes, in pwsh and in
+(`tools/wheel-smoke.py`). [tests/README.md](https://github.com/RobertoReale/phasekit/blob/main/tests/README.md) describes the fakes, in pwsh and in
 Python, and the contract.
 
 `python -m phasekit.resilience resume-at-logon` registers a task that resumes a sequence after
@@ -91,7 +91,7 @@ pip install --user phasekit       # into your user site; its scripts folder must
 newer release, and `uv tool install phasekit` installs it for good. Upgrade the others with
 `pipx upgrade phasekit` or `pip install --user --upgrade phasekit`.
 Commands and parameters are written as in the rest of this README (`phasekit auto -Detach`,
-`phasekit logs -Follow`). How a release reaches PyPI is in [docs/releasing.md](docs/releasing.md).
+`phasekit logs -Follow`). How a release reaches PyPI is in [docs/releasing.md](https://github.com/RobertoReale/phasekit/blob/main/docs/releasing.md).
 
 ### From a clone
 
@@ -110,7 +110,7 @@ phasekit auto
 ```
 
 The PowerShell version (`bin/phasekit.ps1`) is legacy since 2.0.0: it keeps working, gets fixes
-for real bugs only, and is installed and run as [docs/legacy-pwsh.md](docs/legacy-pwsh.md)
+for real bugs only, and is installed and run as [docs/legacy-pwsh.md](https://github.com/RobertoReale/phasekit/blob/main/docs/legacy-pwsh.md)
 describes.
 
 ## Quickstart
@@ -125,8 +125,8 @@ phasekit auto -Detach  # go; follow it with  phasekit dashboard -Watch
 
 Or by hand: `phasekit init` writes the four files from the templates. Then edit
 `phasekit.json` (the **gates**: the exact commands that must be green before every commit),
-write `PLAN.md` in English (see [docs/method.md](docs/method.md) and
-[docs/writing-a-plan.md](docs/writing-a-plan.md)) and the blocks in `PROMPTS.md`, and run
+write `PLAN.md` in English (see [docs/method.md](https://github.com/RobertoReale/phasekit/blob/main/docs/method.md) and
+[docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)) and the blocks in `PROMPTS.md`, and run
 `phasekit lint`, `phasekit gates` and `phasekit run 0`.
 
 ## Writing the plan: draft and lint
@@ -147,7 +147,7 @@ description of what you want.
 It talks in whatever language you write in, and writes the files in **English**: the
 agents that execute the plan read English instructions and write English code and commits,
 and a plan in another language makes every session translate
-([why](docs/writing-a-plan.md#write-it-in-english)). Strings a user of your product will
+([why](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md#write-it-in-english)). Strings a user of your product will
 see stay in their language, quoted verbatim.
 
 **`phasekit lint`** checks the plan with no model involved, for the mistakes that otherwise
@@ -156,7 +156,7 @@ ledger row or no "Done when", two sections under the same `### <id>` heading (on
 first is ever read), a target listed twice or unknown to the plan, an unticked task the
 sequence never reaches, the template's placeholder gate. It warns about every name or path
 a task cites after `Reference:` that the code does not have
-([how](docs/writing-a-plan.md#cite-what-the-task-builds-on)). It reads only the markers
+([how](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md#cite-what-the-task-builds-on)). It reads only the markers
 phasekit itself reads (`### <id>` headings, `- [ ] <id>` ledger rows, the prompt blocks,
 `phasekit.json`), so a plan written in another language checks out too: name its own label
 for "Done when" in `"planSections"`. A numbered chapter of the plan ("### 1.1 The gates")
@@ -215,9 +215,9 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit gates [-All]` | Run the gates yourself, no agent, no cost; on a task branch a gate whose `paths` the branch did not touch is skipped, unless `-All` ([details](#gates-by-path-paths)) |
 | `phasekit auto [-Push]` | Walk `autoSequence` unattended: run, verify, merge, next |
 | `phasekit logs [-Follow] [-Full]` | Follow the run, rolling over to each new phase's log (and the reviewer's). One line per action by default; `-Full` shows whole commands with their purpose, the edits (lines removed and added), the head of every tool's output, errors in red, and when the model is thinking. What it thinks is not shown: headless runs record only that it did |
-| `phasekit pause` | Stop the sequence now, process tree and all, and keep it stopped across reboots and the logon task ([details](docs/troubleshooting.md#pausing-a-sequence)) |
+| `phasekit pause` | Stop the sequence now, process tree and all, and keep it stopped across reboots and the logon task ([details](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#pausing-a-sequence)) |
 | `phasekit resume` | End a pause: the target it stopped on carries on in the same conversation |
-| `phasekit account [<name>\|next] [-Live]` | List the Claude accounts on this machine and what each has used, or switch the one runs use — a run waiting out a limit resumes at once; `-Live` reads every account now ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)) |
+| `phasekit account [<name>\|next] [-Live]` | List the Claude accounts on this machine and what each has used, or switch the one runs use — a run waiting out a limit resumes at once; `-Live` reads every account now ([details](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#switching-account-instead-of-waiting)) |
 | `phasekit lessons` | What the agents learned so far, best first ([details](#lessons-what-one-agent-learns-the-next-one-knows)) |
 | `phasekit lessons add -Text "…"` | Record one by hand: `when <condition> \| <lesson> \| evidence: <what shows it>` |
 | `phasekit lessons drop <id>` | Retire one by hand; `-Text` says why |
@@ -226,7 +226,8 @@ sequence starts. `"preflight": false` turns the check off.
 | `phasekit version` | Which phasekit, Python and OS this is: `phasekit 2.0.0 (python <x>, <os>)`; the legacy PowerShell version says `(pwsh <x>, <os>)`. Every agent log opens with the same line, so a bug report can quote either |
 
 Useful flags: `-Detach` (survives closing the terminal), `-DryRun` (print the prompt and
-the exact `claude` command, run nothing), `-Watch` (redraw the dashboard), `-NoBranch`,
+the exact `claude` command, run nothing), `-Watch` (redraw the dashboard), `-DateFormat`
+(override `dateFormat` on `dashboard`, `forecast`, `account`, and `status`), `-NoBranch`,
 `-Model`, `-Effort`, `-MaxRetries`, `-WaitMinutes`.
 
 `-Detach` then hands the terminal straight back to following the run, so one command both
@@ -770,6 +771,17 @@ one's teardown reports the product as broken. Unattended, that answer stops the 
 until somebody comes back. Every retry is printed, and a gate that only passed on the
 second attempt says so: it is a defect report, not a green tick.
 
+`"shell"` chooses which shell executes gate commands, both as a top-level default in
+`phasekit.json` and as a per-gate override in `gates[]`: `"auto"` (the default, using `pwsh`
+when on `PATH` and the platform shell otherwise), `"native"` (`/bin/sh` on POSIX; `pwsh` or
+`cmd` on Windows), `"pwsh"`, `"sh"`, or `"cmd"`.
+
+`"dateFormat"` (and `-DateFormat` on `dashboard`, `forecast`, `account`, and `status`) sets
+how dates are displayed: preset `"dmy"` (`dd/MM/yyyy`), `"mdy"` (`MM/dd/yyyy`), `"iso"`
+(`yyyy-MM-dd`), or a custom pattern containing `dd`, `MM`, or `yyyy` (for example
+`"dd.MM.yyyy HH:mm"` — uppercase `MM` is month and lowercase `mm` is minutes, which
+`phasekit lint` warns about if used without `HH` or `MM`).
+
 ### Gates by path: `"paths"`
 
 A gate can say which files it tests, so a change that touches none of them does not pay for
@@ -805,7 +817,7 @@ Every gate runs, `paths` or not:
 
 A gate without `paths` always runs. Put everything a gate depends on under its paths, its
 config files included: a narrow glob is a gate that quietly stops checking. When one never
-runs, see [docs/troubleshooting.md](docs/troubleshooting.md#a-gate-never-runs).
+runs, see [docs/troubleshooting.md](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#a-gate-never-runs).
 
 ### How much to verify: `"verify"`
 
@@ -1127,12 +1139,12 @@ the plan, using a model per **tier** that you set once:
   `"switchAccounts": true` and more than one Claude account on the machine, the other
   accounts come first: the same conversation carries on under one that is not spent, and
   the fallback is used only once every account is
-  ([details](docs/troubleshooting.md#switching-account-instead-of-waiting)). A fallback
+  ([details](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#switching-account-instead-of-waiting)). A fallback
   whose CLI has lost its login (agy asking for a new Google login) is skipped for the rest
   of the run, with one line in the journal and a notice that says how to log in; the next
   one carries on, or, with none left, the target goes back to Claude and waits for its
   reset. A wait ends early, within a minute, when an account becomes usable again
-  ([details](docs/troubleshooting.md#a-fallback-whose-login-is-gone)).
+  ([details](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#a-fallback-whose-login-is-gone)).
 
 What phasekit tells each family, from their own vendors' guidance and the measured
 differences between them:
@@ -1349,13 +1361,13 @@ Others solve the same problem differently, and two of phasekit's options come fr
 
 ## Documentation
 
-- [docs/method.md](docs/method.md) — why the plan is shaped this way
-- [docs/writing-a-plan.md](docs/writing-a-plan.md) — how to write tasks an agent can execute
-- [docs/troubleshooting.md](docs/troubleshooting.md) — the failure modes, and what they look like
-- [docs/legacy-pwsh.md](docs/legacy-pwsh.md) — the PowerShell version, legacy since 2.0.0
-- [docs/self-port/](docs/self-port/README.md) — the plan phasekit ran unattended to rewrite itself in Python
-- [CHANGELOG.md](CHANGELOG.md) — what each version added
+- [docs/method.md](https://github.com/RobertoReale/phasekit/blob/main/docs/method.md) — why the plan is shaped this way
+- [docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md) — how to write tasks an agent can execute
+- [docs/troubleshooting.md](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md) — the failure modes, and what they look like
+- [docs/legacy-pwsh.md](https://github.com/RobertoReale/phasekit/blob/main/docs/legacy-pwsh.md) — the PowerShell version, legacy since 2.0.0
+- [docs/self-port/](https://github.com/RobertoReale/phasekit/blob/main/docs/self-port/README.md) — the plan phasekit ran unattended to rewrite itself in Python
+- [CHANGELOG.md](https://github.com/RobertoReale/phasekit/blob/main/CHANGELOG.md) — what each version added
 
 ## Licence
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](https://github.com/RobertoReale/phasekit/blob/main/LICENSE).

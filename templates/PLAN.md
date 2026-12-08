@@ -17,7 +17,7 @@
 
 ## 1. How this plan is executed
 
-### 1.1 The gates
+### The gates
 
 Every commit must leave all of these green. They are the only definition of "it works"
 that both you and the agent share, so they must be exact commands, runnable from a stated
@@ -32,7 +32,7 @@ directory, with a stated expected result.
 Copy these same commands into `phasekit.json` so `phasekit gates` runs exactly what the
 agent runs. Two definitions of green is one too many.
 
-### 1.2 Rules of engagement
+### Rules of engagement
 
 1. **One task, one commit.** Conventional Commit message. A task that cannot be one
    commit is two tasks.
@@ -48,7 +48,7 @@ agent runs. Two definitions of green is one too many.
 7. **Tick the ledger only after the commit exists.** A ticked box with no commit behind
    it makes every later phase build on a lie.
 
-### 1.3 Session protocol
+### Session protocol
 
 Each run executes exactly one phase and stops. It begins by verifying the previous phase
 actually landed — not by trusting the ledger — and ends by reporting what it committed.
@@ -86,6 +86,8 @@ behaviour fails the test rather than the review.
 ...
 
 ## 4. Phase 1 — <name>
+
+### 1.1 <task title>
 
 ...
 

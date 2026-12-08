@@ -97,6 +97,12 @@ set when the release is tagged.
   price of every target, the agent time, the three slowest targets, and the targets that
   took more than one attempt, more than one review, or a question to the arbiter. In the
   phase bars, a target that landed after more than one attempt is drawn `▓`.
+- `"dateFormat"` in `phasekit.json` and `-DateFormat` on the CLI (`dashboard`, `forecast`,
+  `account`, and `status`): presets `"dmy"`, `"mdy"`, `"iso"`, or a custom `dd`/`MM`/`yyyy`
+  pattern, with a lint warning when lowercase `mm` is used without `HH` or `MM` (Python
+  version).
+- `"shell"` gate execution option in `phasekit.json` and per-gate `gates[]` entries
+  (`"auto"`, `"native"`, `"pwsh"`, `"sh"`, or `"cmd"`) (Python version).
 
 ### Fixed
 
