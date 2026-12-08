@@ -423,6 +423,33 @@ def gate_changes(config: Config) -> list[str] | None:
 # how many times such a gate is run again before its failure stands.
 SUSPEND_MIN_SECONDS = 30.0
 SUSPEND_RERUNS = 3
+SLEEP_JUMP_MIN_SECONDS = 15.0
+
+
+@dataclass
+class SuspendTracker:
+    """Tracks accumulated system sleep jumps across (wall, monotonic) clock samples."""
+
+    wall_last: float
+    mono_last: float
+    min_jump: float = SLEEP_JUMP_MIN_SECONDS
+    slept: float = 0.0
+
+    def step(self, wall_now: float, mono_now: float) -> float:
+        """Advance clocks, credit jumps >= min_jump as sleep, and return the jump or 0.0."""
+        gap = (wall_now - self.wall_last) - (mono_now - self.mono_last)
+        self.wall_last = wall_now
+        self.mono_last = mono_now
+        if gap >= self.min_jump:
+            self.slept += gap
+            return gap
+        return 0.0
+
+    def reset(self, wall_now: float, mono_now: float) -> None:
+        """Reset accumulated sleep and anchor clocks at the new sample."""
+        self.wall_last = wall_now
+        self.mono_last = mono_now
+        self.slept = 0.0
 
 
 class SuspendWatch:
@@ -459,15 +486,11 @@ class SuspendWatch:
     def _watch(self) -> None:
         wall_last = self._wall_last if self._wall_last is not None else time.time()
         mono_last = self._mono_last if self._mono_last is not None else time.monotonic()
+        tracker = SuspendTracker(wall_last, mono_last, min_jump=SUSPEND_MIN_SECONDS)
         while True:
             stopped = self._stop.wait(self.TICK)
-            wall_now = time.time()
-            mono_now = time.monotonic()
-            gap = (wall_now - wall_last) - (mono_now - mono_last)
-            if gap >= SUSPEND_MIN_SECONDS:
-                self.slept += gap
-            wall_last = wall_now
-            mono_last = mono_now
+            tracker.step(time.time(), time.monotonic())
+            self.slept = tracker.slept
             if stopped:
                 break
 

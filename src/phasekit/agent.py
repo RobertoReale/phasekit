@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 
 from phasekit import accounts, loopguard, streams
-from phasekit.gates import write_host
+from phasekit.gates import SuspendTracker, write_host
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import AgentCommand, command_line, convert_to_agent_command
 from phasekit.usage import NOTE_MARKER, net_double
@@ -375,22 +375,43 @@ def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
 
     def watch() -> None:
         started = time.time()
+        tracker = SuspendTracker(started, time.monotonic())
+        prev_mtime: float | None = None
+        prev_size: int | None = None
+        if os.path.exists(log_path):
+            with contextlib.suppress(OSError):
+                st = os.stat(log_path)
+                prev_mtime = st.st_mtime
+                prev_size = st.st_size
+        last = started
+        slept_at_last = 0.0
         poll = max(0.5, min(15.0, minutes * 60 / 6))
         while not guard.stop.is_set():
             if guard.stop.wait(round(poll * 1000) / 1000):  # Start-Sleep -Milliseconds ([int] ...)
                 break
-            last = started
+            now = time.time()
+            gap = tracker.step(now, time.monotonic())
             limit = minutes
             if os.path.exists(log_path):
                 with contextlib.suppress(OSError):
-                    last = max(last, os.stat(log_path).st_mtime)
+                    st = os.stat(log_path)
+                    if prev_mtime is None or st.st_mtime > prev_mtime or st.st_size != prev_size:
+                        prev_mtime = st.st_mtime
+                        prev_size = st.st_size
+                        stamp = now if st.st_mtime > now + 60.0 else st.st_mtime
+                        candidate = max(last, stamp)
+                        if candidate > last:
+                            last = candidate
+                            before_sleep = gap > 0 and candidate <= now - gap
+                            slept_at_last = tracker.slept - gap if before_sleep else tracker.slept
                 try:
                     tail = "\n".join(_tail(log_path, 2))
                 except OSError:
                     tail = ""
                 if re.search(AGY_IDLE_PATTERN, tail, re.IGNORECASE):
                     limit = minutes / 5
-            if (time.time() - last) / 60 < limit:
+            elapsed = max(0.0, (now - last) - (tracker.slept - slept_at_last))
+            if elapsed / 60 < limit:
                 continue
             guard.stalled = True
             # Chosen before the first stop: what stopping starts (taskkill.exe is a child of
@@ -550,10 +571,7 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     guard = start_stall_guard(log_path, stall_minutes, since=launched_at)
     # The loop guard counts only the time an agent runs, never a wait between two attempts.
     loop = loopguard.GUARD
-    if loop is not None:
-        loop.action = ""
-        loop.segment_start = launched_at
-        loop.last_check = None
+    loopguard.begin_segment(loop, launched_at)
     try:
         code = _stream(cmd, log_path, session_file, launched_at)
         if stop_stall_guard(guard):
@@ -577,11 +595,7 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
         AGENT.error_logged = exc
         raise
     finally:
-        if loop is not None and loop.segment_start:
-            # What an agent the guard stopped did after that is not part of the next stretch.
-            if not loop.action:
-                loop.idle_seconds += time.time() - loop.segment_start
-            loop.segment_start = None
+        loopguard.end_segment(loop)
         stop_stall_guard(guard)
         # pwsh's $env:X = $null and $env:X = '' both remove it.
         if previous_config_dir:
