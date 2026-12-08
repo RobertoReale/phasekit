@@ -623,7 +623,8 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
             at = to_local(from_unix(latest))
             old = (now - at).total_seconds() > STALE_READING_HOURS * 3600
             stale = stale or old
-            texts[-1] += "   read " + invariant(at, fmts.read_same_day if at.date() == now.date() else fmts.read_other_day)
+            fmt = fmts.read_same_day if at.date() == now.date() else fmts.read_other_day
+            texts[-1] += "   read " + invariant(at, fmt)
             if old:
                 texts[-1] += ", old"
         else:

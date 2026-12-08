@@ -1231,7 +1231,8 @@ def show_dashboard(frame: forecast_module.Frame, out: list[str], width: int = 80
         why = [t for t in frame.stop.text if re.match(r"^Why:", t, re.IGNORECASE)][:1]
         text = why[0] if why else "see auto-stopped.txt"
         if frame.stop.stale:
-            out += [f"  note      a stop marker from {_wall(frame.stop.when, fmts.stamp)} is still lying around, but work has ",
+            stamp = _wall(frame.stop.when, fmts.stamp)
+            out += [f"  note      a stop marker from {stamp} is still lying around, but work has ",
                     "            happened since — the next sequence clears it."]
         else:
             out += [f"  STOPPED   {_wall(frame.stop.when, fmts.stamp)}  {limit_text(text, 60)}",
