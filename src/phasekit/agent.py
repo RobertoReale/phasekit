@@ -465,7 +465,8 @@ def _guard_line(line: str, launched_at: float) -> None:
             stop_process_tree(pid)
 
 
-def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: float = 0.0) -> int:
+def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: float = 0.0,
+            *, env: dict[str, str] | None = None) -> int:
     """
     `& $exe @runArgs 2>&1 | % { Add-LogLine; Write-StreamLine }`: every line the agent writes,
     standard error merged in, logged and rendered as it comes. UTF-8 on the pipe, whatever the
@@ -478,7 +479,7 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
     # Standard input closed for agy: without a login it asks for an authorization code on
     # stdin, and an open one held it there until its own timeout (`@() | & agy`).
     proc = subprocess.Popen(command_line(exe, cmd.args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL if agy else None)
+                            stdin=subprocess.DEVNULL if agy else None, env=env)
     assert proc.stdout is not None
     AGENT.active_pid = proc.pid
     login_gone = False
@@ -538,7 +539,9 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     # Read at every start, so `phasekit account` reaches the very next claude. Claude
     # accounts only: Antigravity runs under the account its own CLI signed in with.
     account = accounts.active_account()
-    previous_config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    env = os.environ.copy()
+    if not env.get("CLAUDE_CONFIG_DIR"):
+        env.pop("CLAUDE_CONFIG_DIR", None)
     claude = ieq(cmd.backend, "claude")
     if claude and account.chosen:
         write_host(f"account {account.name}  ({account.dir})")
@@ -546,7 +549,7 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
         at = claude_args.index("--resume") if "--resume" in claude_args else -1  # [array]::IndexOf
         if 0 <= at < len(claude_args) - 1 and not accounts.copy_session_to_account(claude_args[at + 1], account.dir):
             write_host(f"conversation {claude_args[at + 1]} not found in any account - the resume will fail")
-        os.environ["CLAUDE_CONFIG_DIR"] = account.dir
+        env["CLAUDE_CONFIG_DIR"] = account.dir
     # A new log opens with the version line; every retry, resume and restart appends to the
     # same log, so only the first attempt finds it missing or empty.
     try:
@@ -573,7 +576,7 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     loop = loopguard.GUARD
     loopguard.begin_segment(loop, launched_at)
     try:
-        code = _stream(cmd, log_path, session_file, launched_at)
+        code = _stream(cmd, log_path, session_file, launched_at, env=env)
         if stop_stall_guard(guard):
             AGENT.stalled = True
             note = (f"{NOTE_MARKER} No output for {net_double(stall_minutes)} min: "
@@ -597,8 +600,3 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     finally:
         loopguard.end_segment(loop)
         stop_stall_guard(guard)
-        # pwsh's $env:X = $null and $env:X = '' both remove it.
-        if previous_config_dir:
-            os.environ["CLAUDE_CONFIG_DIR"] = previous_config_dir
-        else:
-            os.environ.pop("CLAUDE_CONFIG_DIR", None)

@@ -16,6 +16,8 @@ import contextlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -154,13 +156,11 @@ def context_hook_settings(config: Config, target: str) -> str:
     (https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction). Hooks from
     --settings are added to the project's own, which stay as they are.
     """
-    def q(s: str) -> str:
-        return '"' + s.replace("\\", "/") + '"'
-
     config_path = os.path.join(config.config_dir, os.path.basename(config.config_path))
     entries = []
     for source in ("compact", "resume"):
-        command = (f"{q(sys.executable)} -m phasekit context-notice {q(target)} {source} -Config {q(config_path)}")
+        argv = [sys.executable, "-m", "phasekit", "context-notice", target, source, "-Config", config_path]
+        command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
         entries.append({"matcher": source, "hooks": [{"type": "command", "command": command, "timeout": 30}]})
     return json.dumps({"hooks": {"SessionStart": entries}}, ensure_ascii=False, separators=(",", ":"))
 
