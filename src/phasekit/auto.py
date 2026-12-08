@@ -145,10 +145,10 @@ def _process_start(pid: int) -> tuple[bool, float | None]:
     """Get-Process -Id: whether the process is there, and its StartTime (None where it throws)."""
     from phasekit import agent
 
-    row = next((r for r in agent._processes() if r.pid == pid), None)
-    if row is None:
+    start = agent.process_start(pid)
+    if start is None:
         return False, None
-    return True, agent._start_of(row)
+    return True, start
 
 
 def runner_state(config: Config) -> RunnerState | None:

@@ -116,6 +116,7 @@ if sys.platform == "win32":
     _TH32CS_SNAPPROCESS = 0x2
     _PROCESS_TERMINATE = 0x1
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _STILL_ACTIVE = 259
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
     class _ProcessEntry(ctypes.Structure):
@@ -142,6 +143,8 @@ if sys.platform == "win32":
     _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
     _KERNEL32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    _KERNEL32.GetExitCodeProcess.restype = wintypes.BOOL
+    _KERNEL32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     _KERNEL32.TerminateProcess.restype = wintypes.BOOL
     _KERNEL32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _KERNEL32.CloseHandle.restype = wintypes.BOOL
@@ -166,18 +169,37 @@ if sys.platform == "win32":
             _KERNEL32.CloseHandle(snap)
         return rows
 
+    def _handle_start(handle: wintypes.HANDLE, *, check_alive: bool = False) -> float | None:
+        if check_alive:
+            code = wintypes.DWORD()
+            if _KERNEL32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != _STILL_ACTIVE:
+                return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not _KERNEL32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                         ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        ticks = (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+        return ticks / 1e7 - 11644473600.0  # FILETIME counts 100 ns from 1601
+
     def _start_of(row: ProcessRow) -> float | None:
         """Process.StartTime, or None where pwsh's `try { $p.StartTime } catch { }` gets nothing."""
         handle = _KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, row.pid)
         if not handle:
             return None
         try:
-            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-            if not _KERNEL32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
-                                             ctypes.byref(kernel), ctypes.byref(user)):
-                return None
-            ticks = (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
-            return ticks / 1e7 - 11644473600.0  # FILETIME counts 100 ns from 1601
+            return _handle_start(handle)
+        finally:
+            _KERNEL32.CloseHandle(handle)
+
+    def process_start(pid: int) -> float | None:
+        """O(1) single-PID start time lookup (epoch seconds), or None when the process is gone."""
+        if pid <= 0:
+            return None
+        handle = _KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            return _handle_start(handle, check_alive=True)
         finally:
             _KERNEL32.CloseHandle(handle)
 
@@ -229,7 +251,10 @@ else:
             return None
         try:
             with open(f"/proc/{pid}/stat", "rb") as f:
-                ticks = int(f.read().rsplit(b")", 1)[1].split()[19])  # field 22, starttime
+                tail = f.read().rsplit(b")", 1)[1].split()
+                if tail[0] == b"Z":
+                    return None
+                ticks = int(tail[19])  # field 22, starttime
             offset = _BOOT_OFFSET if _BOOT_OFFSET is not None else time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
             return offset + (ticks + 1) / os.sysconf("SC_CLK_TCK")
         except (OSError, IndexError, ValueError):
@@ -262,14 +287,41 @@ else:
                 start: float | None = time.mktime(time.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y")) + 0.999
             except (ValueError, OverflowError):
                 start = None
-            precise = _proc_start(int(parts[0]))
-            if precise is not None:
-                start = precise
             rows.append(ProcessRow(int(parts[0]), int(parts[1]), os.path.basename(parts[7]), start))
         return rows
 
     def _start_of(row: ProcessRow) -> float | None:
+        if sys.platform == "linux":
+            precise = _proc_start(row.pid)
+            if precise is not None:
+                return precise
         return row.start
+
+    def process_start(pid: int) -> float | None:
+        """O(1) single-PID start time lookup (epoch seconds), or None when the process is gone."""
+        if pid <= 0:
+            return None
+        if sys.platform == "linux":
+            return _proc_start(pid)
+        env = dict(os.environ, LC_ALL="C")
+        try:
+            done = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        text = done.stdout.decode("utf-8", errors="replace").strip()
+        if done.returncode != 0 or not text:
+            return None
+        try:
+            return time.mktime(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y")) + 0.999
+        except (ValueError, OverflowError):
+            return None
 
     def _terminate(pid: int) -> None:
         """Stop-Process -Force -ErrorAction SilentlyContinue: SIGKILL."""
@@ -315,18 +367,34 @@ def stop_process_tree(pid: int) -> None:
     if _kill_tree_natively(pid):
         return
     rows = _processes()
-    me = next((r for r in rows if r.pid == pid), None)
-    if me is None:
+    by_pid = {r.pid: r for r in rows}
+    if pid not in by_pid:
         return
-    born = _start_of(me)
-    for child in [r for r in rows if r.ppid == pid and r.pid != pid]:
-        # A child older than its parent names a parent id that has since been reused: it
-        # belongs to somebody else.
-        child_born = _start_of(child)
-        if born is not None and child_born is not None and child_born < born:
-            continue
-        stop_process_tree(child.pid)
-    _terminate(pid)
+    children: dict[int, list[ProcessRow]] = {}
+    for r in rows:
+        if r.pid != r.ppid:
+            children.setdefault(r.ppid, []).append(r)
+
+    visited: set[int] = set()
+
+    def _walk(curr_pid: int) -> None:
+        if curr_pid in visited:
+            return
+        visited.add(curr_pid)
+        me = by_pid.get(curr_pid)
+        if me is None:
+            return
+        born = _start_of(me)
+        for child in children.get(curr_pid, ()):
+            # A child older than its parent names a parent id that has since been reused: it
+            # belongs to somebody else.
+            child_born = _start_of(child)
+            if born is not None and child_born is not None and child_born < born:
+                continue
+            _walk(child.pid)
+        _terminate(curr_pid)
+
+    _walk(pid)
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +503,7 @@ def _exit_code(code: int) -> int:
     return code - (1 << 32) if code > 0x7FFFFFFF else code
 
 
-def _guard_line(line: str, launched_at: float) -> None:
+def _guard_line(line: str, launched_at: float, pid: int | None = None) -> None:
     """
     The loop guard on one line of the stream (Invoke-Agent's render block): compacted twice
     with no change to the tree, or no change for noProgressMinutes, stops the agent here, and
@@ -449,8 +517,11 @@ def _guard_line(line: str, launched_at: float) -> None:
         step = loopguard.step_watch(guard)
     if step:
         guard.action = step
-        for pid in select_agent_process(os.getpid(), launched_at):
+        if pid is not None:
             stop_process_tree(pid)
+        else:
+            for child_pid in select_agent_process(os.getpid(), launched_at):
+                stop_process_tree(child_pid)
 
 
 def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: float = 0.0,
@@ -486,7 +557,7 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
                 if (agy and not line.lstrip().startswith("{")
                         and re.search(AGY_AUTH_PATTERN, line, re.IGNORECASE)):
                     login_gone = True
-                _guard_line(line, launched_at)
+                _guard_line(line, launched_at, proc.pid)
         proc.wait()
     except BaseException:
         # The pipeline stopped part way (an error rendering a line, Ctrl+C): the native

@@ -439,15 +439,21 @@ def remove_stale_git_lock(repo_dir: str, is_git_running: bool | None = None) -> 
 
 def process_count(name: str) -> int:
     """
-    How many processes `Get-Process <name>` finds on this machine: `tasklist` on Windows (the
-    image `<name>.exe`), `ps` elsewhere (the command name). 0 when neither can be asked.
+    How many processes `Get-Process <name>` finds on this machine: Toolhelp snapshot via
+    `agent._processes()` on Windows (the image `<name>.exe`), `ps` elsewhere (the command
+    name). 0 when neither can be asked.
     """
+    if os.name == "nt":
+        from phasekit import agent
+
+        target = name.lower()
+        if not target.endswith(".exe"):
+            target += ".exe"
+        try:
+            return sum(1 for row in agent._processes() if row.name.lower() == target)
+        except OSError:
+            return 0
     try:
-        if os.name == "nt":
-            done = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH"],
-                                  capture_output=True, stdin=subprocess.DEVNULL, check=False)
-            text = done.stdout.decode("utf-8", errors="replace")
-            return sum(1 for line in text.splitlines() if line.startswith('"'))
         done = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, stdin=subprocess.DEVNULL, check=False)
     except OSError:
         return 0
