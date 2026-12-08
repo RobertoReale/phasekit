@@ -397,78 +397,17 @@ def notify_owner(cfg: Config, title: str, message: str, kind: Literal["done", "a
 # Keeping the machine awake
 # ---------------------------------------------------------------------------
 
-@dataclass
-class _Awake:
-    depth: int = 0
-    process: subprocess.Popen[bytes] | None = None
-    warned: bool = False
-
-
-_AWAKE = _Awake()
-_ES_CONTINUOUS = 0x80000000
-_ES_SYSTEM_REQUIRED = 0x00000001
-
-
-def set_machine_awake(off: bool = False) -> None:
+def set_machine_awake(off: bool = False, *, quiet: bool = False) -> None:
     """
-    Set-MachineAwake: asks the system, not the display, to stay up while a run is in flight,
-    counting nested callers. Windows takes a thread execution state; macOS and Linux hold the
-    request in an idle child (`caffeinate`, `systemd-inhibit`). A machine with no way to ask
-    is said once, and the run goes on.
+    Set-MachineAwake: delegates wake-lock management to the shared controller in
+    `phasekit.resilience` so nested callers share one idle inhibitor.
     """
+    from phasekit import resilience as resilience_module
+
     if off:
-        _AWAKE.depth = max(0, _AWAKE.depth - 1)
-        if _AWAKE.depth > 0:
-            return
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
-            except Exception:  # pwsh's bare catch
-                pass
-        elif _AWAKE.process is not None:
-            try:
-                _AWAKE.process.kill()
-                _AWAKE.process.wait()
-            except OSError:
-                pass
-            _AWAKE.process = None
-        return
-
-    _AWAKE.depth += 1
-    if _AWAKE.depth > 1:
-        return
-
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            # [void], as pwsh: a refused request returns 0 and is not reported, only a failure to call.
-            ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
-        except Exception:  # pwsh's bare catch
-            write_host("  Could not ask Windows to stay awake - a long wait may be cut short by sleep.")
-        return
-
-    if sys.platform == "darwin":
-        holder: tuple[str, list[str]] | None = ("caffeinate", ["-s", "-w", str(os.getpid())])
-    elif sys.platform.startswith("linux"):
-        holder = ("systemd-inhibit", ["--what=idle:sleep", "--who=phasekit", "--why=unattended run",
-                                      "--mode=block", "sleep", "infinity"])
+        resilience_module.release_wake_lock()
     else:
-        holder = None
-
-    if holder is None or shutil.which(holder[0]) is None:
-        if not _AWAKE.warned:
-            what = f"{holder[0]} is not installed" if holder else "this platform offers no way to ask"
-            write_host(f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.")
-            _AWAKE.warned = True
-        return
-
-    try:
-        # The holder prints nothing; its streams are detached so it cannot hold our stdout open.
-        _AWAKE.process = subprocess.Popen([holder[0], *holder[1]], stdin=subprocess.DEVNULL,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        write_host(f"  {holder[0]} would not start - a long wait may be cut short by sleep.")
+        resilience_module.acquire_wake_lock(quiet=quiet)
 
 
 # ---------------------------------------------------------------------------

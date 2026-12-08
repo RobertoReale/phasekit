@@ -571,6 +571,7 @@ class _Sequence:
     run_errors: dict[str, int] = field(default_factory=dict)
     run_gave_up: BaseException | None = None  # $script:RunGaveUp
     run_error_journaled: BaseException | None = None  # $script:RunErrorJournaled
+    _woke: bool = False
 
     @property
     def stop_file(self) -> str:
@@ -1073,6 +1074,8 @@ class _Sequence:
             resilience.register_resume_at_logon(cfg, bool(opts.push), bool(opts.dry_run))
         if ps_truthy(cfg.keep_awake):
             resilience.keep_awake(bool(opts.dry_run))
+            if not opts.dry_run:
+                self._woke = True
 
     def _another_runner(self) -> bool:
         """Two runners on one repository is not a race worth having: True when this one must not start."""
@@ -1695,4 +1698,8 @@ def invoke_auto(opts: AutoOptions) -> int:
     finally:
         if installed_sigterm:
             signal.signal(signal.SIGTERM, prev_sigterm)
+        if sequence._woke:
+            from phasekit import resilience as resilience_module
+
+            resilience_module.release_wake_lock()
         gates_module.close_auto_journal()

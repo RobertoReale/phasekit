@@ -30,10 +30,12 @@ import hashlib
 import os
 import plistlib
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -1157,7 +1159,160 @@ def register_resume_at_logon(cfg: Config, push: bool, dry_run: bool) -> None:
 
 
 # SetThreadExecutionState: ES_CONTINUOUS | ES_SYSTEM_REQUIRED.
-_ES_KEEP_AWAKE = 0x80000000 | 0x00000001
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+_ES_KEEP_AWAKE = _ES_CONTINUOUS | _ES_SYSTEM_REQUIRED
+_KEPT_AWAKE_MSG = "  keepAwake: the machine will not go to sleep on its own while this sequence runs."
+_NOT_KEPT_AWAKE_MSG = (
+    "  keepAwake: this machine could not be kept awake; the sequence runs, but a sleep pauses it."
+)
+
+
+@dataclass
+class _WakeLockState:
+    depth: int = 0
+    held: bool = False
+    warned: bool = False
+    process: subprocess.Popen[bytes] | None = None
+    pipe_w: int | None = None
+
+
+_WAKE_LOCK = _WakeLockState()
+_WAKE_LOCK_MUTEX = threading.Lock()
+
+
+def _warn_awake_unavailable(message: str, quiet: bool) -> None:
+    if not quiet and not _WAKE_LOCK.warned:
+        write_host(message)
+        _WAKE_LOCK.warned = True
+
+
+def _spawn_wake_process(command: list[str], use_pipe: bool, quiet: bool) -> bool:
+    r_fd: int | None = None
+    w_fd: int | None = None
+    try:
+        if use_pipe:
+            r_fd, w_fd = os.pipe()
+        proc = subprocess.Popen(
+            command,
+            stdin=r_fd if r_fd is not None else subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, ValueError):
+        for fd in (r_fd, w_fd):
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+        _warn_awake_unavailable(f"  {command[0]} would not start - a long wait may be cut short by sleep.", quiet)
+        return False
+
+    if r_fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(r_fd)
+
+    try:
+        proc.wait(timeout=0.5)
+        held = False
+    except subprocess.TimeoutExpired:
+        held = True
+
+    if held:
+        _WAKE_LOCK.process = proc
+        _WAKE_LOCK.pipe_w = w_fd
+        return True
+
+    if w_fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(w_fd)
+    _warn_awake_unavailable(f"  {command[0]} would not start - a long wait may be cut short by sleep.", quiet)
+    return False
+
+
+def _start_wake_inhibitor(quiet: bool) -> bool:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = getattr(ctypes, "windll").kernel32  # noqa: B009 - windll exists on Windows only
+            return bool(kernel32.SetThreadExecutionState(_ES_KEEP_AWAKE))
+        except Exception:
+            _warn_awake_unavailable(
+                "  Could not ask Windows to stay awake - a long wait may be cut short by sleep.",
+                quiet,
+            )
+            return False
+
+    if sys.platform == "darwin":
+        command: list[str] | None = ["caffeinate", "-i", "-w", str(os.getpid())]
+        use_pipe = False
+    elif sys.platform.startswith("linux"):
+        command = [
+            "systemd-inhibit",
+            "--what=idle",
+            "--who=phasekit",
+            "--why=a phasekit sequence is running",
+            "--mode=block",
+            "--",
+            "cat",
+        ]
+        use_pipe = True
+    else:
+        command = None
+        use_pipe = False
+
+    if command is None or shutil.which(command[0]) is None:
+        what = f"{command[0]} is not installed" if command else "this platform offers no way to ask"
+        _warn_awake_unavailable(
+            f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.",
+            quiet,
+        )
+        return False
+    return _spawn_wake_process(command, use_pipe, quiet)
+
+
+def acquire_wake_lock(*, quiet: bool = False) -> bool:
+    """Acquire or increment the process-wide idle wake lock."""
+    with _WAKE_LOCK_MUTEX:
+        _WAKE_LOCK.depth += 1
+        if _WAKE_LOCK.depth == 1:
+            _WAKE_LOCK.held = _start_wake_inhibitor(quiet=quiet)
+        return _WAKE_LOCK.held
+
+
+def release_wake_lock(*, force: bool = False) -> None:
+    """Decrement the wake lock depth and release the platform inhibitor when zero."""
+    with _WAKE_LOCK_MUTEX:
+        if force:
+            _WAKE_LOCK.depth = 0
+        elif _WAKE_LOCK.depth > 0:
+            _WAKE_LOCK.depth -= 1
+        if _WAKE_LOCK.depth > 0:
+            return
+        if _WAKE_LOCK.pipe_w is not None:
+            with contextlib.suppress(OSError):
+                os.close(_WAKE_LOCK.pipe_w)
+            _WAKE_LOCK.pipe_w = None
+        proc = _WAKE_LOCK.process
+        _WAKE_LOCK.process = None
+        if proc is not None:
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=2.0)
+            except OSError:
+                pass
+        if _WAKE_LOCK.held and sys.platform == "win32":
+            with contextlib.suppress(Exception):
+                import ctypes
+
+                kernel32 = getattr(ctypes, "windll").kernel32  # noqa: B009 - windll exists on Windows only
+                kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
+        _WAKE_LOCK.held = False
 
 
 def keep_awake(dry_run: bool) -> None:
@@ -1167,36 +1322,11 @@ def keep_awake(dry_run: bool) -> None:
     suspension. Only idle sleep is held off; a sleep the person chooses (the lid, the menu)
     still happens. It ends with the process, so nothing is left to undo.
     """
-    platform = _platform_name()
     if dry_run:
         write_host("  keepAwake: dry run, the machine is left as it is.")
         return
-    held = False
-    try:
-        if platform == "windows":
-            import ctypes
-
-            kernel32 = getattr(ctypes, "windll").kernel32  # noqa: B009 - windll exists on Windows only
-            held = bool(kernel32.SetThreadExecutionState(_ES_KEEP_AWAKE))
-        else:
-            pid = str(os.getpid())
-            if platform == "macos":
-                command = ["caffeinate", "-i", "-w", pid]
-            else:
-                # systemd-inhibit holds its lock for as long as the command under it runs.
-                command = ["systemd-inhibit", "--what=idle:sleep", "--who=phasekit",
-                           "--why=a phasekit sequence is running", "--mode=block",
-                           "sh", "-c", f"while kill -0 {pid} 2>/dev/null; do sleep 30; done"]
-            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
-            time.sleep(0.5)
-            held = proc.poll() is None
-    except (OSError, AttributeError, ValueError):
-        held = False
-    if held:
-        write_host("  keepAwake: the machine will not go to sleep on its own while this sequence runs.")
-    else:
-        write_host("  keepAwake: this machine could not be kept awake; the sequence runs, but a sleep pauses it.")
+    held = acquire_wake_lock(quiet=True)
+    write_host(_KEPT_AWAKE_MSG if held else _NOT_KEPT_AWAKE_MSG)
 
 
 def resume_registration(cfg: Config, platform: str, task_name: str, push: bool, delay_minutes: int) -> Registration:

@@ -910,10 +910,21 @@ def _probe_accounts(accounts: list[accounts_module.Account]) -> None:
     write_host("")
 
 
+def _should_keep_awake(args: argparse.Namespace) -> bool:
+    """Whether this CLI run should acquire an idle wake lock."""
+    if getattr(args, "dry_run", False):
+        return False
+    try:
+        cfg = config_module.load_config(getattr(args, "config", None))
+    except Exception:
+        return False
+    return config_module.ps_truthy(cfg.keep_awake)
+
+
 def run_agent(args: argparse.Namespace) -> int:
     """
-    `run`, `reply`, `continue` and `finish` (Invoke-Run). As in pwsh, the machine is asked to
-    stay awake around it, even for a dry run. -Detach is the dispatch's (main), as in pwsh.
+    `run`, `reply`, `continue` and `finish` (Invoke-Run). Asks the machine to stay awake only
+    when `keepAwake` is enabled and not in `-DryRun`. -Detach is the dispatch's (main), as in pwsh.
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
@@ -921,14 +932,17 @@ def run_agent(args: argparse.Namespace) -> int:
     streams_module.STATE.session_id = args.session or None
     if args.command == "reply" and args.phase and _hand_to_waiting_sequence(args):
         return 0
-    set_machine_awake()
+    keep = _should_keep_awake(args)
+    if keep:
+        set_machine_awake()
     try:
         return run_module.invoke_run(args.command, args.phase, run_options(args))
     except Exception as exc:
         throw(str(exc))
         return 1
     finally:
-        set_machine_awake(off=True)
+        if keep:
+            set_machine_awake(off=True)
 
 
 def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
@@ -955,8 +969,8 @@ def run_merge(args: argparse.Namespace) -> int:
 
 def run_auto(args: argparse.Namespace) -> int:
     """
-    `auto` (Invoke-Auto): the sequence, unattended. The machine is asked to stay awake for the
-    whole of it, gates and merges included. -Detach is the dispatch's (main), as in pwsh.
+    `auto` (Invoke-Auto): the sequence, unattended. The machine is asked to stay awake when
+    `keepAwake` is enabled and not in `-DryRun`. -Detach is the dispatch's (main), as in pwsh.
 
     Any error is pwsh's uncaught throw: its message on stderr, exit 1.
     """
@@ -967,7 +981,9 @@ def run_auto(args: argparse.Namespace) -> int:
                                    wait_minutes=o.wait_minutes, text=o.text, file=o.file, no_branch=o.no_branch,
                                    dry_run=o.dry_run, force=o.force, phase=args.phase, targets=args.targets,
                                    push=args.push)
-    set_machine_awake()
+    keep = _should_keep_awake(args)
+    if keep:
+        set_machine_awake(quiet=True)
     try:
         return auto_module.invoke_auto(opts)
     except Exception as exc:
@@ -975,7 +991,8 @@ def run_auto(args: argparse.Namespace) -> int:
         return 1
     finally:
         gates_module.close_auto_journal()
-        set_machine_awake(off=True)
+        if keep:
+            set_machine_awake(off=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1522,11 +1539,14 @@ def run_review(args: argparse.Namespace) -> int:
     except (prompt_module.PromptError, run_module.RunError, OSError) as exc:
         throw(str(exc))
         return 1
-    set_machine_awake()
+    keep = config_module.ps_truthy(cfg.keep_awake) and not getattr(args, "dry_run", False)
+    if keep:
+        set_machine_awake()
     try:
         r = review_module.review(cfg, args.phase)
     finally:
-        set_machine_awake(off=True)
+        if keep:
+            set_machine_awake(off=True)
     gates_module.write_host("")
     if r.findings:
         gates_module.write_host(r.findings)
