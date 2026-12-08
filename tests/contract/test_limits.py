@@ -571,6 +571,39 @@ def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, p
     assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)
 
 
+@pytest.mark.area("streams", "runs")
+def test_a_stale_full_week_under_a_twin_does_not_keep_a_fresh_login_spent(empty_repo, phasekit):
+    """
+    Measured on 2026-12-08: directory b was logged in again to the subscription c holds, and b's
+    old reading (its former login's week, full until Friday) went on counting for c: c's 5-hour
+    reset passed with the run still waiting. Of one login's readings, the latest wins.
+    Python version only.
+    """
+    if phasekit.impl != "python":
+        pytest.skip("the shared readings decide a switch in the Python version")
+    home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    for d in (".claude-b", ".claude-c"):
+        write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "shared-login" } }\n')
+    now = time.time()
+    write(phasekit.home / "account-readings.json", json.dumps({
+        "b": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now - 2 * 86400}}},
+        "c": {"login": "shared-login", "windows": {
+            "five_hour": {"used": 0.0, "resetsAt": now + 3600, "readAt": now - 60},
+            "seven_day": {"used": 0.12, "resetsAt": now + 7 * 86400, "readAt": now - 60}}}}))
+    rows = listed(phasekit)
+    assert "allowance spent" not in rows["c"], rows
+    assert "allowance spent" not in rows["b"], rows
+    # The same full week, read last, still keeps the login out.
+    write(phasekit.home / "account-readings.json", json.dumps({
+        "b": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now}}},
+        "c": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 0.12, "resetsAt": now + 7 * 86400, "readAt": now - 2 * 86400}}}}))
+    rows = listed(phasekit)
+    assert "allowance spent" in rows["c"], rows
+
+
 @pytest.mark.area("streams", "review", "runs", "sequence")
 def test_a_limit_in_a_fix_round_hands_over_what_the_reviewer_said(empty_repo, phasekit):
     add_plan(empty_repo, {"review": True, "fixRounds": ["same"], "limitFallback": [FALLBACK]}, good=True)

@@ -360,8 +360,20 @@ def read_account_limits(accounts: list[Account] | None = None) -> CaseInsensitiv
     # window outlasts it by days, and an account chosen at that 5-hour reset only met the limit
     # again (2026-12-03).
     now_unix = datetime.now().timestamp()
-    for name, windows in read_shared_readings(now_unix, accounts).items():
-        full = [r.resets_at for r in windows.values() if r.pct >= 1.0 and r.resets_at > now_unix]
+    shared = read_shared_readings(now_unix, accounts)
+    # One login has one 5-hour and one weekly window: where two directories holding it disagree,
+    # the latest reading is the true one. A reading kept under a directory's name from before it
+    # was logged in to another subscription otherwise keeps a usable login spent for days
+    # (2026-12-08: b's old weekly 100%, relabelled with c's login, held c back until Friday).
+    latest: dict[tuple[str, str], float] = {}
+    for name, windows in shared.items():
+        login = lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+        for window, r in windows.items():
+            latest[(login, window)] = max(latest.get((login, window), r.t), r.t)
+    for name, windows in shared.items():
+        login = lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+        full = [r.resets_at for window, r in windows.items()
+                if r.pct >= 1.0 and r.resets_at > now_unix and r.t >= latest[(login, window)]]
         if full:
             spent_logins.append((logins.get(name, ""), datetime.fromtimestamp(max(full))))
             until = datetime.fromtimestamp(max(full))
