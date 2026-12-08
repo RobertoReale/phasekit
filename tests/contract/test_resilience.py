@@ -941,3 +941,38 @@ def test_logs_shows_a_dead_session_as_failed_with_its_error(repo, phasekit, stat
     assert "FAILED" in r.output
     assert "error_during_execution" in r.output
     assert "No conversation found" in r.output
+
+
+def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark(empty_repo, phasekit, state):
+    python_only(phasekit)
+    add_plan(empty_repo, {"stallMinutes": 0}, good=True)
+    leftovers: list[int] = []
+    try:
+        first = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="talk", PK_STALL_SECONDS=12)
+        assert first.code == 0, first.output
+        runner = detached_pid(first.output)
+        leftovers.append(runner)
+        wait_for(
+            "the first runner's mark and journal",
+            lambda: (state.runner() or {}).get("pid") == runner
+            and (state.runner() or {}).get("target") == "A.1"
+            and bool(state.journal()),
+            60,
+        )
+        mark_before = (state.log_dir / "auto-running.json").read_text(encoding="utf-8")
+        journal_before = state.journal()
+        assert journal_before is not None
+
+        second = auto(phasekit)
+        assert second.code == 1, second.output
+        assert f"A sequence is already running here - process {runner}" in second.output, second.output
+        assert (state.log_dir / "auto-running.json").read_text(encoding="utf-8") == mark_before
+        journal_after = state.journal()
+        assert journal_after is not None
+        assert journal_after[:len(journal_before)] == journal_before
+
+        wait_for("the first runner to end", lambda: not alive(runner))
+        assert state.finished() is not None, state.stopped()
+        assert merged(empty_repo)
+    finally:
+        kill(leftovers + fake_pids(phasekit))

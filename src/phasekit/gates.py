@@ -50,6 +50,12 @@ def write_host(text: str) -> None:
 AUTO_JOURNAL: str | None = None
 
 
+def close_auto_journal() -> None:
+    """Close-AutoJournal: clear the active auto-progress journal target."""
+    global AUTO_JOURNAL
+    AUTO_JOURNAL = None
+
+
 def write_auto_progress(message: str) -> None:
     """Write-AutoProgress: one `HH:mm:ss  message` line into the journal, silent without one."""
     if not AUTO_JOURNAL:

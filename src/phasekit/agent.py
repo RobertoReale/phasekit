@@ -40,6 +40,7 @@ class AgentState:
     stalled: bool = False  # $script:LastAgentStalled
     launched: bool = False  # $script:AgentLaunched: an exception from here on is the run failing
     error_logged: BaseException | None = None  # $script:RunErrorLogged: the error already in the log
+    active_pid: int | None = None  # currently running agent subprocess PID for signal cleanup
 
 
 AGENT = AgentState()
@@ -458,6 +459,7 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
     proc = subprocess.Popen(command_line(exe, cmd.args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL if agy else None)
     assert proc.stdout is not None
+    AGENT.active_pid = proc.pid
     login_gone = False
     # For tests only (tests/README.md): the line of the agent's that is exactly this text makes
     # the read fail, with the error a holder of the log made pwsh's Add-Content throw (1.16).
@@ -485,6 +487,9 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(30)
         raise
+    finally:
+        if AGENT.active_pid == proc.pid:
+            AGENT.active_pid = None
     code = _exit_code(proc.returncode)
     # A lost login is a failure whatever agy's exit code says, so the retry loop reads why.
     return 1 if code == 0 and login_gone else code

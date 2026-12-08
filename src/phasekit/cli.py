@@ -973,6 +973,7 @@ def run_auto(args: argparse.Namespace) -> int:
         throw(str(exc))
         return 1
     finally:
+        gates_module.close_auto_journal()
         set_machine_awake(off=True)
 
 

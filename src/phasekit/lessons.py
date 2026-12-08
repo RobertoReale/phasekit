@@ -238,6 +238,27 @@ def _unlock(fd: int) -> None:
 
 
 @contextmanager
+def file_lock(path: Path, *, timeout: float = LOCK_TIMEOUT,
+              error_factory: Callable[[Path], BaseException] | None = None) -> Iterator[None]:
+    """Acquire an exclusive msvcrt/fcntl lock on `path` without unlinking the open handle."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        fd = _try_lock(path)
+        if fd is not None:
+            break
+        if time.monotonic() > deadline:
+            if error_factory is not None:
+                raise error_factory(path)
+            raise OSError(f"the lock file is held by another process ({path})")
+        time.sleep(LOCK_RETRY)
+    try:
+        yield
+    finally:
+        _unlock(fd)
+
+
+@contextmanager
 def lesson_lock(config: Config) -> Iterator[None]:
     """
     Invoke-WithLessonLock: the runner and a person adding a lesson by hand may write at the
@@ -245,19 +266,8 @@ def lesson_lock(config: Config) -> Iterator[None]:
     caller gets an error rather than a lost update.
     """
     lock = Path(f"{lessons_file(config)}.lock")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + LOCK_TIMEOUT
-    while True:
-        fd = _try_lock(lock)
-        if fd is not None:
-            break
-        if time.monotonic() > deadline:
-            raise LessonsError(f"the lessons file is locked by another process ({lock})")
-        time.sleep(LOCK_RETRY)
-    try:
+    with file_lock(lock, error_factory=lambda p: LessonsError(f"the lessons file is locked by another process ({p})")):
         yield
-    finally:
-        _unlock(fd)
 
 
 # ---------------------------------------------------------------------------

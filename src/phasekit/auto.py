@@ -20,9 +20,11 @@ import contextlib
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -42,7 +44,7 @@ from phasekit import run as run_module
 from phasekit import streams as streams_module
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.gates import write_auto_progress, write_host
-from phasekit.lessons import _log_tail, _read_text, ieq
+from phasekit.lessons import _log_tail, _read_text, file_lock, ieq
 from phasekit.prompt import _prop
 from phasekit.usage import NOTE_MARKER, net_double
 
@@ -255,7 +257,7 @@ def open_auto_journal(config: Config) -> None:
 
 def close_auto_journal() -> None:
     """Close-AutoJournal: Write-AutoProgress is silent again."""
-    gates_module.AUTO_JOURNAL = None
+    gates_module.close_auto_journal()
 
 
 # ---------------------------------------------------------------------------
@@ -1019,21 +1021,22 @@ class _Sequence:
             write_host("")
             write_host(f"  This sequence is paused{where}. Nothing starts it until:  phasekit resume")
             return 0
-        if paused is not None and not opts.dry_run:
-            with contextlib.suppress(OSError):
-                os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
-
         sequence = models_module.auto_sequence(cfg, opts.targets)
         if not opts.dry_run:
+            lock_path = Path(gates_module.join_path(cfg.log_dir, "auto-running.lock"))
+            with file_lock(lock_path, error_factory=lambda p: run_module.RunError(
+                    f"the runner lock is held by another process ({p})")):
+                if self._another_runner():
+                    return 1
+                set_runner_mark(cfg, "(starting)")
+            if paused is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
             # Both markers are how a follower knows the sequence ended, and why.
             for marker in (self.stop_file, self.done_file):
                 with contextlib.suppress(OSError):
                     os.remove(marker)
             open_auto_journal(cfg)
-
-            if self._another_runner():
-                return 1
-            set_runner_mark(cfg, "(starting)")
 
         to_run = self._list_sequence(sequence)
         if self.opts.push:
@@ -1667,4 +1670,21 @@ def invoke_auto(opts: AutoOptions) -> int:
     sequence = _Sequence(cfg=cfg, opts=opts, phase=opts.phase, model=opts.model, effort=opts.effort,
                          text=opts.text, file=opts.file)
     agent_module.AGENT.error_logged = None
-    return sequence.walk()
+    prev_sigterm: Any = None
+    installed_sigterm = False
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            pid = agent_module.AGENT.active_pid
+            if pid is not None:
+                with contextlib.suppress(Exception):
+                    agent_module.stop_process_tree(pid)
+            raise SystemExit(143)
+
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        installed_sigterm = True
+    try:
+        return sequence.walk()
+    finally:
+        if installed_sigterm:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        gates_module.close_auto_journal()

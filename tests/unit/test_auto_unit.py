@@ -68,3 +68,68 @@ def test_invoke_auto_dry_run_skips_notifications_and_markers(tmp_path: Path, mon
     assert journal_file.read_text(encoding="utf-8") == "prior log\n"
     assert not (log_dir / "auto-finished.txt").exists()
     assert not (log_dir / "auto-running.json").exists()
+
+
+def test_invoke_auto_closes_journal_and_handles_sigterm_cleanup(tmp_path: Path, monkeypatch) -> None:
+    import signal
+    import pytest
+    from phasekit import agent as agent_module
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True, capture_output=True)
+    for k, v in (("user.email", "test@example.invalid"), ("user.name", "test")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", k, v], check=True, capture_output=True)
+    (tmp_path / "PLAN.md").write_text(
+        "# Plan\n\n## 1. Phase A\n\n### A.1 - Only\n\n**Done when.** ok\n\n## 2. Ledger\n\n- [ ] A.1 ok\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "PROMPTS.md").write_text("# Prompts\n\n## task\n\nDo {{TASK}}.\n", encoding="utf-8")
+    cfg_path = tmp_path / "phasekit.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "plan": "PLAN.md",
+                "prompts": "PROMPTS.md",
+                "notify": False,
+                "lintBeforeAuto": False,
+                "preflight": False,
+                "gates": [],
+                "autoSequence": ["A.1"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True, capture_output=True)
+
+    stopped_pids: list[int] = []
+    monkeypatch.setattr(agent_module, "stop_process_tree", lambda pid: stopped_pids.append(pid))
+    monkeypatch.setattr(auto_module, "write_host", lambda *a, **k: None)
+
+    def fake_walk(self) -> int:
+        auto_module.open_auto_journal(self.cfg)
+        assert gates_module.AUTO_JOURNAL is not None
+        agent_module.AGENT.active_pid = 424242
+        if hasattr(signal, "SIGTERM"):
+            signal.raise_signal(signal.SIGTERM)
+        raise RuntimeError("unreachable")
+
+    monkeypatch.setattr(auto_module._Sequence, "walk", fake_walk)
+
+    before_handler = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+    opts = auto_module.AutoOptions(config=str(cfg_path))
+    try:
+        if hasattr(signal, "SIGTERM"):
+            with pytest.raises(SystemExit) as excinfo:
+                auto_module.invoke_auto(opts)
+            assert excinfo.value.code == 143
+            assert stopped_pids == [424242]
+            assert signal.getsignal(signal.SIGTERM) == before_handler
+        else:
+            with pytest.raises(RuntimeError):
+                auto_module.invoke_auto(opts)
+        assert gates_module.AUTO_JOURNAL is None
+    finally:
+        agent_module.AGENT.active_pid = None
+        gates_module.AUTO_JOURNAL = None
+        if hasattr(signal, "SIGTERM") and before_handler is not None:
+            signal.signal(signal.SIGTERM, before_handler)
