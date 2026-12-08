@@ -8,8 +8,13 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +30,7 @@ jobs:
   # The language-neutral behaviour contract (tests/contract), against the pwsh implementation.
   # It drives phasekit through the Python fakes of tests/fakes, so it spends nothing either.
   contract:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +48,7 @@ jobs:
   # The Python implementation (src/phasekit), on the oldest and the newest Python it supports:
   # the static checks, then the contract for the areas listed in tests/contract/ported.txt.
   python:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +66,10 @@ jobs:
         shell: pwsh
         run: uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }
 
+      - name: Run Python unit tests
+        shell: pwsh
+        run: uv run --extra dev pytest -q tests/unit
+
       - name: Run the contract against python
         shell: pwsh
         run: uv run --extra dev python -m pytest -q -n auto tests/contract --impl python
@@ -68,6 +79,7 @@ jobs:
   # folder. The same check runs locally with the same two commands, and before every upload
   # (publish.yml).
   package:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

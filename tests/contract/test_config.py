@@ -297,3 +297,30 @@ def test_shell_setting_validates_top_level_and_per_gate(repo, phasekit):
     r2 = phasekit("lint")
     assert r2.code == 1, r2.output
     assert 'gate \'good\' "shell"' in r2.output, r2.output
+
+
+@pytest.mark.area("config", "resilience", "gates")
+def test_python_only_config_keys_are_accepted_and_validated(repo, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("Python-only config keys")
+    configure(
+        repo,
+        dateFormat="iso",
+        shell="native",
+        resumeAtLogon=True,
+        keepAwake=True,
+        escalationTimeoutHours=2,
+        notifyUrl="https://ntfy.sh/phasekit-test",
+    )
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+
+    configure(repo, notifyUrl="not-a-url")
+    r_bad_url = phasekit("lint")
+    assert r_bad_url.code == 1, r_bad_url.output
+    assert '"notifyUrl"' in r_bad_url.output, r_bad_url.output
+
+    configure(repo, notifyUrl=None, escalationTimeoutHours=-1)
+    r_bad_esc = phasekit("lint")
+    assert r_bad_esc.code == 1, r_bad_esc.output
+    assert '"escalationTimeoutHours"' in r_bad_esc.output, r_bad_esc.output
