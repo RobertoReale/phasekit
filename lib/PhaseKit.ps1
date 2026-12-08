@@ -1,4 +1,4 @@
-# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
@@ -4047,7 +4047,7 @@ function Test-PhaseReady {
     if (Test-Path $Config.plan) {
         $escaped = [regex]::Escape($Phase)
         foreach ($line in Get-Content -LiteralPath $Config.plan) {
-            if ($line -match "^\s*- \[( |x)\]\s+$escaped\.") {
+            if ($line -match "^\s*- \[( |x)\]\s+$escaped(?:\.|\s|$)") {
                 if ($Matches[1] -ne 'x') { $unticked += ($line -replace '^\s*- \[ \]\s*', '') }
             }
         }

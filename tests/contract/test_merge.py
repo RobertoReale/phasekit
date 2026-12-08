@@ -8,20 +8,19 @@ runs the gates on the branch as it stands and records them green). The agent is 
 claude: `run` writes work.txt, ticks A.1 and commits.
 
 `check` and `merge` read the same preconditions (Test-PhaseReady): the branch exists and is
-checked out, the tree is clean, the branch has a commit, and every ledger box *under* the
-target is ticked. A box is under a target when its id starts with the target and a dot: the
-boxes A.1, A.2 of phase A, the boxes A.1.1, A.1.2 of target A.1. A task-level target's own box
-is not among them (see docs/port-notes.md, 2.4).
+checked out, the tree is clean, the branch has a commit, and every ledger box for or under the
+target is ticked (its own box, plus any sub-boxes under it).
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from conftest import add_plan, git, write
+from conftest import add_plan, git, guard_fakes, write
 
 pytestmark = pytest.mark.area("runs", "git", "plan")
 
@@ -123,9 +122,10 @@ def test_check_reports_every_problem(repo, phasekit):
     r = phasekit("check", "A.1")
     assert r.code == 1, r.output
     problems = [line for line in r.lines if line.startswith("  BLOCKED  ")]
-    assert len(problems) == 3, r.output
+    assert len(problems) == 4, r.output
     assert problems[0] == blocked(f"not on {BRANCH} (currently on main)")
     assert problems[2] == blocked("the branch has no commits on it")
+    assert problems[3] == blocked("1 task(s) in this phase not ticked: A.1 the only task")
 
 
 # --- the ledger tick -------------------------------------------------------------------
@@ -157,10 +157,18 @@ def test_a_target_with_an_unticked_sub_task_is_blocked(empty_repo, phasekit):
     assert blocked("1 task(s) in this phase not ticked: A.1.2 the second half") in r.lines
 
 
-def test_a_task_level_target_is_not_blocked_by_its_own_unticked_box(repo, phasekit):
-    # Pinned as it is (docs/port-notes.md, 2.4): only the boxes under A.1 are read, so the
-    # branch is ready to merge with A.1 itself unticked.
+def test_a_task_level_target_is_blocked_by_its_own_unticked_box(repo, phasekit):
     work_branch(repo, ticked=False)
+    r = phasekit("check", "A.1")
+    assert r.code == 1, r.output
+    assert blocked("1 task(s) in this phase not ticked: A.1 the only task") in r.lines, r.output
+
+
+def test_a_task_level_target_does_not_collide_with_longer_prefix_ids(repo, phasekit):
+    plan = repo / "PLAN.md"
+    plan.write_text(plan.read_text(encoding="utf-8") + "- [ ] A.10 tenth task\n", encoding="utf-8")
+    git(repo, "commit", "-q", "-am", "add A.10")
+    work_branch(repo, ticked=True)
     r = phasekit("check", "A.1")
     assert r.code == 0, r.output
     assert ready_line(r), r.output
@@ -243,17 +251,37 @@ def test_merge_refuses_on_a_blocked_branch_and_says_why(empty_repo, phasekit, st
     assert state.gates_green() is None
 
 
-def test_merge_without_force_on_a_closed_stdin_merges_all_the_same(empty_repo, phasekit):
-    # Pinned as it is (docs/port-notes.md, 2.4): Read-Host on a closed stdin returns nothing
-    # at all, `nothing -notmatch '^(y|yes)$'` is an empty array, which is false, so the
-    # "Left alone." branch is skipped and the merge goes ahead as if the answer were yes.
+def test_merge_without_force_on_a_closed_stdin_refuses(empty_repo, phasekit):
     add_plan(empty_repo, good=True)
     work_branch(empty_repo)
+    main_before = git(empty_repo, "rev-parse", "main").strip()
     r = phasekit("merge", "A.1")
     assert "Everything checks out. Review the diff before you say yes:" in r.lines, r.output
-    assert r.code == 0, r.output
-    assert "Left alone." not in r.lines
-    assert "Merged into main." in r.lines
+    assert r.code == 1, r.output
+    assert "Left alone." in r.lines, r.output
+    assert "Merged into main." not in r.lines, r.output
+    assert git(empty_repo, "rev-parse", "main").strip() == main_before
+    assert not merged(empty_repo)
+
+
+def test_merge_without_force_refuses_empty_answer_and_accepts_yes(empty_repo, phasekit):
+    add_plan(empty_repo, good=True)
+    work_branch(empty_repo)
+    full_env = phasekit.environment()
+    guard_fakes(full_env)
+
+    empty = subprocess.run(phasekit.command + ["merge", "A.1"], cwd=phasekit.cwd, env=full_env,
+                           input=b"\n", capture_output=True, timeout=60, check=False)
+    empty_out = empty.stdout.decode("utf-8", errors="replace")
+    assert empty.returncode == 1, empty_out
+    assert "Left alone." in empty_out, empty_out
+    assert not merged(empty_repo)
+
+    yes = subprocess.run(phasekit.command + ["merge", "A.1"], cwd=phasekit.cwd, env=full_env,
+                         input=b"y\n", capture_output=True, timeout=60, check=False)
+    yes_out = yes.stdout.decode("utf-8", errors="replace")
+    assert yes.returncode == 0, yes_out
+    assert "Merged into main." in yes_out, yes_out
     assert merged(empty_repo)
 
 

@@ -404,9 +404,7 @@ def invoke_merge(phase: str | None, opts: RunOptions, quiet: bool = False, allow
         write_host(f'  git -C "{repo}" diff {report.base}..{report.branch}')
         write_host("")
         answer = _read_host(f"Merge {report.branch} into {main}? [y/N]")
-        # Read-Host on a closed stdin returns nothing at all, and `nothing -notmatch` is an empty
-        # array, which is false: the merge goes ahead (docs/port-notes.md, 2.4).
-        if answer is not None and not re.match(r"^(y|yes)$", answer, re.IGNORECASE):
+        if answer is None or not re.match(r"^(y|yes)$", answer, re.IGNORECASE):
             write_host("Left alone.")
             return 1
 

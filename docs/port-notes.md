@@ -412,18 +412,15 @@ newest comes last.
   same file uses `\b(502|503|504|529)\b`. A failed run whose log tail holds those digits
   anywhere (a line number, an id) is taken for a dropped connection, and waits two minutes
   before each of up to five retries. It is behaviour, so it is left for a product task.
-- **Bugs pinned as they are, not fixed** (no behaviour change in a port task):
-  - **A task-level target's own ledger box does not block `check` or `merge`.**
-    - Cause: Test-PhaseReady reads only the boxes whose id is the target followed by a dot
-      (`A.1.x`).
-    - Effect: the branch of A.1 is reported ready with `- [ ] A.1` unticked.
-    - Phase-level targets are not affected: their boxes are `A.1`, `A.2`, and so on.
-    - Pinned by `test_merge.py::test_a_task_level_target_is_not_blocked_by_its_own_unticked_box`.
-  - **`merge` without `-Force` merges when stdin is closed.**
-    - Cause: Read-Host returns nothing. `-notmatch` on nothing is an empty array, which is
-      false, so the "Left alone." branch is skipped.
-    - Effect: an unattended caller who left out `-Force` gets a merge, not a refusal.
-    - Pinned by `test_merge.py::test_merge_without_force_on_a_closed_stdin_merges_all_the_same`.
+- **Bugs resolved / pinned:**
+  - **Resolved in 1.6: A task-level target's own ledger box now blocks `check` and `merge`.**
+    - Previously Test-PhaseReady (`{escaped}\.`) read only sub-boxes (`A.1.x`). Both
+      `phase_ready` and `Test-PhaseReady` now match `{escaped}(?:\.|\s|$)`.
+    - Verified by `test_merge.py::test_a_task_level_target_is_blocked_by_its_own_unticked_box`.
+  - **Resolved in 1.6: `merge` without `-Force` now refuses when stdin is closed.**
+    - Previously `Read-Host` returned `$null`/nothing and `-notmatch` evaluated to empty (false).
+      Both `invoke_merge` and `Invoke-Merge` now treat `None`/`$null`/empty input as No (`"Left alone."`, exit 1).
+    - Verified by `test_merge.py::test_merge_without_force_on_a_closed_stdin_refuses`.
   - **An on-demand review where no reviewer gives a verdict prints empty reasons.**
     - Effect: the INCONCLUSIVE findings read `opus: ; sonnet:`, because each reviewer's
       findings are empty.
@@ -1803,7 +1800,7 @@ the parts that live in the areas it already has.
 - **`Read-Host` in `merge`** behaves as pwsh's:
   - on a console, the prompt is shown;
   - from a redirected stdin, no prompt is shown and the line read is echoed;
-  - on a closed stdin, nothing is returned and the merge goes ahead (pinned in 2.4);
+  - on a closed stdin, nothing is returned and the merge is refused (`"Left alone."`, exit 1; fixed in 1.6);
   - the answer is matched against `^(y|yes)$` case-insensitively.
 
   On Windows, a console is told apart with `GetConsoleMode`: `isatty()` is also true for `NUL`,
@@ -1823,11 +1820,11 @@ the parts that live in the areas it already has.
     - the ledger tick: `test_a_phase_with_an_unticked_task_is_blocked`,
       `test_a_phase_with_every_task_ticked_is_ready`,
       `test_a_target_with_an_unticked_sub_task_is_blocked`,
-      `test_a_task_level_target_is_not_blocked_by_its_own_unticked_box`;
+      `test_a_task_level_target_is_blocked_by_its_own_unticked_box`;
     - `merge`: `test_merge_a_finished_branch_on_green_gates`,
       `test_merge_records_the_gates_green_on_the_branch_tree`,
       `test_merge_refuses_on_a_failing_gate`, `test_merge_refuses_on_a_blocked_branch_and_says_why`,
-      `test_merge_without_force_on_a_closed_stdin_merges_all_the_same`;
+      `test_merge_without_force_on_a_closed_stdin_refuses`;
     - `run`: `test_run_starts_the_branch_and_the_agent_commits_on_it`,
       `test_run_then_check_then_merge`, `test_run_restarts_a_stale_empty_branch_from_main`,
       `test_run_refuses_a_dirty_tree_by_default`, `test_require_clean_tree_false_runs_on_a_dirty_tree`;

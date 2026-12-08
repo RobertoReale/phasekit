@@ -188,7 +188,7 @@ def phase_ready(config: Config, phase: str, allow_no_commits: bool = False) -> P
 
     unticked: list[str] = []
     if os.path.exists(config.plan):
-        row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(phase)}\.", _I)
+        row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(phase)}(?:\.|\s|$)", _I)
         for line in read_lines(config.plan):
             m = row.search(line)
             if m and m.group(1).lower() != "x":

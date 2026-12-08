@@ -677,7 +677,7 @@ function Invoke-Merge {
         Write-Host "  git -C `"$($cfg.codeDir)`" diff $($report.base)..$($report.branch)"
         Write-Host ''
         $answer = Read-Host "Merge $($report.branch) into $main? [y/N]"
-        if ($answer -notmatch '^(y|yes)$') { Write-Host 'Left alone.'; return 1 }
+        if ($null -eq $answer -or $answer -notmatch '^(y|yes)$') { Write-Host 'Left alone.'; return 1 }
     }
 
     git -C $cfg.codeDir checkout $main | Out-Host
