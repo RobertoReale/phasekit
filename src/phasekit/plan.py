@@ -566,6 +566,16 @@ def _gate_findings(config: Config) -> list[Finding]:
     return out
 
 
+def _date_format_findings(config: Config) -> list[Finding]:
+    fmt = ps_str(config.date_format)
+    if fmt and "mm" in fmt and "HH" not in fmt and "MM" not in fmt:
+        return [_warning(
+            CONFIG_WHERE,
+            f"dateFormat '{fmt}' uses 'mm' without 'HH' or 'MM' - did you mean 'MM' for month? 'mm' means minutes",
+        )]
+    return []
+
+
 def lint_plan(config: Config) -> list[Finding]:
     """Test-PlanLint: the plan, the sequence, the models and the gates, checked without a model."""
     plan_name = os.path.basename(config.plan)
@@ -585,6 +595,7 @@ def lint_plan(config: Config) -> list[Finding]:
     out += sequence_findings
     out += _agy_findings(config, seq)
     out += _gate_findings(config)
+    out += _date_format_findings(config)
     return out
 
 

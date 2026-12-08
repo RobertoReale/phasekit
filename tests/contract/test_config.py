@@ -267,3 +267,18 @@ def test_usage_limit_that_is_not_a_number(repo, phasekit, key):
             'Cannot convert value "lots" to type "System.Int32". '
             "Error: \"The input string 'lots' was not in a correct format.\""),
     ], r.output
+
+
+@pytest.mark.area("plan", "config")
+def test_lint_warns_when_date_format_uses_lowercase_mm_without_hh_or_mm(repo, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("dateFormat lint warning is Python-only")
+    configure(repo, dateFormat="dd/mm/yyyy")
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    assert "did you mean 'MM' for month? 'mm' means minutes" in r.output, r.output
+
+    configure(repo, dateFormat="dd/MM/yyyy HH:mm")
+    r_ok = phasekit("lint")
+    assert r_ok.code == 0, r_ok.output
+    assert "did you mean 'MM' for month?" not in r_ok.output, r_ok.output

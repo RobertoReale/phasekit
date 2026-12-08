@@ -210,7 +210,12 @@ def allowance_model(history: SpendIndex, now: float) -> dict[str, Window]:
         used = 0.0
         measured: float | None = None
         if end is not None:
-            reading = [e for e in events if _prop(e, "resetsAt") == end and _reading_of(e) is not None][-1:]
+            reading = [
+                e for e in events
+                if (resets := _prop(e, "resetsAt")) is not None
+                and ps_double(resets) == ps_double(end)
+                and _reading_of(e) is not None
+            ][-1:]
             if reading:
                 measured = _reading_of(reading[0])
             if size is not None and size > 0:
@@ -306,7 +311,8 @@ def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], no
                 step = min(step, room / rate)
 
             if blocked is not None:
-                assert blocked.end is not None
+                if blocked.end is None:
+                    blocked.end = t + blocked.length
                 t = blocked.end
                 waits += 1
                 continue
@@ -914,7 +920,8 @@ def _frame_forecast(config: Config, rows: list[Row]) -> Forecast | None:
         history = usage_history(config.log_dir)
         if any(ps_truthy(f) for f in config.limit_fallback):
             elsewhere = "fallback"
-        elif config.switch_accounts and accounts_module.select_free_account("") is not None:
+        elif config.switch_accounts and accounts_module.select_free_account(
+                accounts_module.active_account().name) is not None:
             elsewhere = "account"
         else:
             elsewhere = "none"
@@ -982,7 +989,7 @@ def _park(rows: list[Row], stop: Stop | None, paused: Any, runner: RunnerState |
 def _frame_row(config: Config, item: SequenceEntry, snapshot: RepoSnapshot, log: LogStats | None,
                labels: CaseInsensitiveDict[str], outline: Outline, now_ticks: int, live_minutes: int) -> Row:
     """One target of Get-DashboardFrame: its state, its label, its model and what its logs say."""
-    done = target_done(config, item.target, snapshot)
+    done = target_done(config, item.target, snapshot, allow_no_commits=item.allow_no_commits)
     branch = f"{ps_str(config.branch_prefix)}{item.target}"
     carries = snapshot.ahead.get(branch, 0)
 
