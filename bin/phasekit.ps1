@@ -1910,9 +1910,10 @@ function Invoke-Status {
         }
     }
 
-    $logs = Get-ChildItem -Path $cfg.logDir -Filter '*.log' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending
-    if ($logs) {
+    $logs = @(Get-ChildItem -Path $cfg.logDir -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('auto-progress.log', 'watchdog.log') } |
+        Sort-Object LastWriteTime -Descending)
+    if ($logs.Count -gt 0) {
         Write-Host ''
         Write-Host "  Last log  : $($logs[0].Name)  ($($logs[0].LastWriteTime))"
     }
@@ -1941,7 +1942,8 @@ function Write-LogHeader {
 
 function Get-NewestLog {
     param([string] $LogDir)
-    Get-ChildItem -Path $LogDir -Filter '*.log' -ErrorAction SilentlyContinue |
+    Get-ChildItem -Path $LogDir -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('auto-progress.log', 'watchdog.log') } |
         Sort-Object CreationTime -Descending | Select-Object -First 1
 }
 
@@ -2015,15 +2017,16 @@ function Watch-Logs {
                     $bytes = New-Object byte[] $count
                     $read = $fs.Read($bytes, 0, $count)
                     if ($read -gt 0) {
-                        $chars = New-Object char[] ($read)
+                        $charCount = $decoder.GetCharCount($bytes, 0, $read)
+                        $chars = New-Object char[] $charCount
                         $n = $decoder.GetChars($bytes, 0, $read, $chars, 0)
                         $pending += [string]::new($chars, 0, $n)
 
                         # The last piece has no newline yet: the writer is mid-line. Hold it
                         # back rather than rendering half an event.
-                        $parts = $pending -split "`n"
+                        $parts = @($pending -split "`n")
                         $pending = $parts[-1]
-                        $lines = @($parts[0..($parts.Count - 2)])
+                        $lines = if ($parts.Count -gt 1) { @($parts[0..($parts.Count - 2)]) } else { @() }
 
                         if (-not $primed -and $tail -gt 0 -and $lines.Count -gt $tail) {
                             $lines = $lines[($lines.Count - $tail)..($lines.Count - 1)]
@@ -2068,13 +2071,13 @@ function Watch-Logs {
                             [void] $jfs.Seek($journalAt, [System.IO.SeekOrigin]::Begin)
                             $buf = New-Object byte[] ([int][Math]::Min($jlen - $journalAt, 256KB))
                             $n = $jfs.Read($buf, 0, $buf.Length)
-                            $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+                            $cut = if ($n -gt 0) { [Array]::LastIndexOf($buf, [byte] 10, $n - 1) } else { -1 }
                             # Only up to the last newline: the writer may be mid-line, and
                             # half a line shown now is a whole line lost later.
-                            $cut = $chunk.LastIndexOf([char] 10)
                             if ($cut -ge 0) {
-                                $journalAt += ([System.Text.Encoding]::UTF8.GetByteCount($chunk.Substring(0, $cut + 1)))
-                                foreach ($l in ($chunk.Substring(0, $cut) -split "`n")) {
+                                $journalAt += $cut + 1
+                                $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $cut)
+                                foreach ($l in ($text -split "`n")) {
                                     if ($l.Trim()) { Write-Host ("  | " + $l.TrimEnd([char] 13)) -ForegroundColor DarkCyan }
                                 }
                                 $lastData = Get-Date
@@ -2105,6 +2108,7 @@ function Watch-Logs {
 function Invoke-Logs {
     $cfg = Get-PhaseKitConfig -Path $Config
     $script:StreamFull = [bool] $Full
+    Reset-StreamClock
     if ($Follow) { return (Watch-Logs -Config $cfg) }
 
     $newest = Get-NewestLog -LogDir $cfg.logDir

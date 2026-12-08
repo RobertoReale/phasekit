@@ -12,6 +12,7 @@ case-insensitive (lessons.ieq).
 from __future__ import annotations
 
 import codecs
+import errno
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from stat import S_ISREG
 from typing import Any
 
 from phasekit import usage
@@ -557,11 +559,14 @@ def write_agy_stream_event(event: Any, session_file: str | None = None) -> None:
 # Log files
 # ---------------------------------------------------------------------------
 
+_IGNORED_LOGS = frozenset({"auto-progress.log", "watchdog.log"})
+
+
 def _is_sharing_violation(exc: OSError) -> bool:
-    """What .NET reports as an IOException: a locked file, or a folder that is not there."""
-    if isinstance(exc, PermissionError):
-        return getattr(exc, "winerror", None) in (32, 33)
-    return not isinstance(exc, (IsADirectoryError, NotADirectoryError))
+    """True only for Windows sharing/lock violations (32, 33) or POSIX EAGAIN/EWOULDBLOCK."""
+    if getattr(exc, "winerror", None) in (32, 33):
+        return True
+    return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
 
 
 def add_log_line(log_path: str, line: str) -> None:
@@ -614,17 +619,31 @@ def creation_time(st: os.stat_result) -> float:
     return min(st.st_ctime, st.st_mtime)
 
 
-def newest_log(log_dir: str) -> str | None:
-    """Get-NewestLog: the *.log file in the folder created last."""
+def newest_log(log_dir: str, *, by_mtime: bool = False) -> str | None:
+    """Get-NewestLog: the *.log file in the folder created (or written, with by_mtime) last."""
     try:
-        entries = [e for e in os.scandir(log_dir) if e.name.casefold().endswith(".log") and e.is_file()]
+        entries = list(os.scandir(log_dir))
     except OSError:
         return None
-    if not entries:
-        return None
-    entries.sort(key=lambda e: e.name.casefold())
-    born = [creation_time(e.stat()) for e in entries]
-    return entries[born.index(max(born))].path
+    best_stamp: float | None = None
+    best_name = ""
+    best_path: str | None = None
+    for entry in entries:
+        low = entry.name.casefold()
+        if not low.endswith(".log") or low in _IGNORED_LOGS:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if not S_ISREG(st.st_mode):
+            continue
+        stamp = st.st_mtime if by_mtime else creation_time(st)
+        if best_stamp is None or stamp > best_stamp or (stamp == best_stamp and low < best_name):
+            best_stamp = stamp
+            best_name = low
+            best_path = entry.path
+    return best_path
 
 
 def _n0(value: float) -> str:
@@ -640,32 +659,22 @@ def _read_marker(path: str) -> list[str]:
         return []
 
 
-def watch_logs(config: Config) -> int:
-    """
-    Watch-Logs: follows a run as it happens, across phases. It reads by byte offset, rolls
-    over to any log created after the one it is on, and ends at the marker auto leaves.
-    """
-    stop_file = join_path(config.log_dir, "auto-stopped.txt")
-    done_file = join_path(config.log_dir, "auto-finished.txt")
-    started_at = time.time()
-    journal = auto_journal_file(config)
-    journal_at = 0
-    if os.path.exists(journal):
-        recent = _read_marker(journal)[-6:]
-        if recent:
-            _say("")
-            _say("  Where the sequence is:")
-            for line in recent:
-                _say(f"  | {line}")
-        journal_at = os.path.getsize(journal)
-
-    current = newest_log(config.log_dir)
+def _wait_for_first_log(log_dir: str, started_at: float) -> str | None:
+    current = newest_log(log_dir)
     while not current:
         time.sleep(1)
         if time.time() - started_at > 60:
             _say("No log appeared in 60s — the run never started.")
-            return 1
-        current = newest_log(config.log_dir)
+            return None
+        current = newest_log(log_dir)
+    return current
+
+
+def _watch_logs_loop(config: Config, stop_file: str, done_file: str, journal: str,
+                     journal_at: int, started_at: float) -> int:
+    current = _wait_for_first_log(config.log_dir, started_at)
+    if not current:
+        return 1
 
     tail = 40
     last_data = last_notice = time.time()
@@ -687,8 +696,7 @@ def watch_logs(config: Config) -> int:
                         pending += decoder.decode(data)
                         parts = pending.split("\n")
                         pending = parts[-1]
-                        # $parts[0..($parts.Count - 2)]: with one part, 0..-1 is that part twice.
-                        lines = parts[:-1] if len(parts) > 1 else [parts[0], parts[0]]
+                        lines = parts[:-1]
                         if not primed and tail > 0 and len(lines) > tail:
                             lines = lines[-tail:]
                         for line in lines:
@@ -723,6 +731,31 @@ def watch_logs(config: Config) -> int:
         tail = 0
 
 
+def watch_logs(config: Config) -> int:
+    """
+    Watch-Logs: follows a run as it happens, across phases. It reads by byte offset, rolls
+    over to any log created after the one it is on, and ends at the marker auto leaves.
+    """
+    stop_file = join_path(config.log_dir, "auto-stopped.txt")
+    done_file = join_path(config.log_dir, "auto-finished.txt")
+    started_at = time.time()
+    journal = auto_journal_file(config)
+    journal_at = 0
+    if os.path.exists(journal):
+        recent = _read_marker(journal)[-6:]
+        if recent:
+            _say("")
+            _say("  Where the sequence is:")
+            for line in recent:
+                _say(f"  | {line}")
+        journal_at = os.path.getsize(journal)
+
+    try:
+        return _watch_logs_loop(config, stop_file, done_file, journal, journal_at, started_at)
+    except KeyboardInterrupt:
+        return 0
+
+
 def _follow_journal(journal: str, journal_at: int) -> tuple[int, bool]:
     """
     The whole journal lines written since byte `journal_at`, printed: the new offset, and
@@ -735,12 +768,13 @@ def _follow_journal(journal: str, journal_at: int) -> tuple[int, bool]:
         return journal_at, False
     with open(journal, "rb") as f:
         f.seek(journal_at)
-        chunk = f.read(min(size - journal_at, 256 * 1024)).decode("utf-8", errors="replace")
-    cut = chunk.rfind("\n")
+        raw = f.read(min(size - journal_at, 256 * 1024))
+    cut = raw.rfind(b"\n")
     if cut < 0:
         return journal_at, False
-    journal_at += len(chunk[: cut + 1].encode("utf-8", errors="surrogatepass"))
-    for line in chunk[:cut].split("\n"):
+    text = raw[:cut].decode("utf-8", errors="replace")
+    journal_at += cut + 1
+    for line in text.split("\n"):
         if net_trim(line):
             _say("  | " + line.rstrip("\r"))
     return journal_at, True
@@ -749,6 +783,7 @@ def _follow_journal(journal: str, journal_at: int) -> tuple[int, bool]:
 def invoke_logs(config: Config, follow: bool = False, full: bool = False) -> int:
     """Invoke-Logs: the newest log, as a person reads it; -Follow keeps reading."""
     STATE.full = full
+    reset_stream_clock()
     if follow:
         return watch_logs(config)
     newest = newest_log(config.log_dir)

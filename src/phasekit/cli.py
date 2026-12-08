@@ -629,10 +629,11 @@ def run_status(args: argparse.Namespace) -> int:
                 out.append("              [{}] {}{}".format("x" if t else " ", text,
                                                             loopguard_module.format_compaction_note(row)))
 
-    last = newest_log(cfg.log_dir)
+    last = streams_module.newest_log(cfg.log_dir, by_mtime=True)
     if last:
-        name, mtime = last
-        out += ["", f"  Last log  : {name}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
+        with contextlib.suppress(OSError):
+            mtime = datetime.fromtimestamp(os.stat(last).st_mtime)
+            out += ["", f"  Last log  : {os.path.basename(last)}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
 
     running = git_module.process_count("claude")
     try:
@@ -975,18 +976,6 @@ def run_auto(args: argparse.Namespace) -> int:
     finally:
         gates_module.close_auto_journal()
         set_machine_awake(off=True)
-
-
-def newest_log(log_dir: str) -> tuple[str, datetime] | None:
-    """The `*.log` in the log folder written last, and when: its name and its local time."""
-    try:
-        entries = [e for e in os.scandir(log_dir) if fnmatch.fnmatch(e.name.lower(), "*.log")]
-    except OSError:
-        return None
-    if not entries:
-        return None
-    newest = max(sorted(entries, key=lambda e: e.name), key=lambda e: e.stat().st_mtime)
-    return newest.name, datetime.fromtimestamp(newest.stat().st_mtime)
 
 
 # ---------------------------------------------------------------------------

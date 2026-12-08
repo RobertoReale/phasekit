@@ -39,6 +39,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -628,3 +629,65 @@ def test_user_can_choose_date_format_in_config_and_cli(sandbox, phasekit):
     r = phasekit("dashboard", "-DateFormat", "invalid", env=frozen())
     assert r.code != 0
     assert "dateFormat" in r.output, r.output
+
+
+@pytest.mark.area("streams")
+def test_logs_ignores_auto_progress_and_watchdog_logs(empty_repo, phasekit):
+    logs = setup_logs_repo(empty_repo)
+    put_log(logs / "phase-A.1-20260610-094500.log", fixture("claude.log"), datetime(2026, 6, 10, 9, 54, 16))
+    time.sleep(0.02)
+    put_log(logs / "auto-progress.log", "10:29:00  A.1 : merged\n", datetime(2026, 6, 10, 10, 29, 0))
+    put_log(logs / "watchdog.log", "10:29:05  idle\n", datetime(2026, 6, 10, 10, 29, 5))
+
+    code, out = render(phasekit, "logs", env=frozen())
+    assert code == 0, out
+    assert "phase-A.1-20260610-094500.log" in out, out
+    assert "auto-progress.log" not in out, out
+    assert "watchdog.log" not in out, out
+
+
+@pytest.mark.area("streams")
+def test_logs_follow_handles_partial_lines_split_utf8_and_invalid_journal_bytes(empty_repo, phasekit):
+    logs = setup_logs_repo(empty_repo)
+    phase_log = logs / "phase-A.1-20260610-100000.log"
+    journal = logs / "auto-progress.log"
+    write(phase_log,
+          '{"type":"system","subtype":"init","session_id":"s1","cwd":"."}\n'
+          '{"type":"assistant","timestamp":"2026-06-10T10:00:00.000Z","message":{"content":[{"type":"text","text":"part')
+    write(journal, "10:00:00  boot\n")
+
+    full_env = phasekit.environment()
+    guard_fakes(full_env)
+    proc = subprocess.Popen(
+        phasekit.command + ["logs", "-Follow"],
+        cwd=phasekit.cwd,
+        env=full_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        # Let Watch-Logs / watch_logs prime and read the partial line.
+        time.sleep(2.5)
+        with open(phase_log, "ab") as f:
+            f.write(b'ial line \xf0\x9f')
+        time.sleep(1.3)
+        with open(phase_log, "ab") as f:
+            f.write(b'\x98\x80 done"}]}}\n')
+        with open(journal, "ab") as f:
+            f.write(b"10:00:01  entry \xff\xfe ok\n")
+        time.sleep(1.5)
+        write(logs / "auto-finished.txt", "Finished.\n")
+        out_bytes, err_bytes = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+    out_text = decode_stdout(phasekit.impl, out_bytes)
+    err_text = decode_stdout(phasekit.impl, err_bytes)
+    assert proc.returncode == 0, f"stdout={out_text!r}\nstderr={err_text!r}"
+    assert out_text.count("partial line") == 1, out_text
+    assert "done" in out_text, out_text
+    if phasekit.impl == "python":
+        assert "😀 done" in out_text, out_text
+    assert out_text.count("10:00:01  entry") == 1, out_text
