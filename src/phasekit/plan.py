@@ -96,7 +96,7 @@ def read_phase_prompt(prompts_file: str, phase: str) -> str | None:
         raise FileNotFoundError(f"Prompts file not found: {prompts_file}")
     lines = read_lines(prompts_file)
 
-    heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"\b", _I)
+    heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"(?=$|\s|[:\u2014\u2013-])", _I)
     start = next((i for i, line in enumerate(lines) if heading.search(line)), -1)
     if start < 0:
         return None
@@ -165,10 +165,38 @@ _SKIPPED_PARAGRAPH = (
 )
 
 
+_OPEN_FENCE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+def _step_fence(line: str, fence: tuple[str, int] | None) -> tuple[str, int] | None:
+    """Update active code-fence state `(char, length)` for one Markdown line."""
+    if fence is None:
+        m = _OPEN_FENCE.match(line)
+        if not m:
+            return None
+        marker = m.group(1) or m.group(2)
+        return (marker[0], len(marker))
+    ch, length = fence
+    if re.match(rf"^ {{0,3}}{re.escape(ch)}{{{length},}}[ \t]*$", line):
+        return None
+    return fence
+
+
+def _iter_unfenced(lines: Iterable[str], start: int = 0) -> Iterator[tuple[int, str]]:
+    """Yield `(index, line)` pairs outside Markdown fenced code blocks."""
+    fence: tuple[str, int] | None = None
+    for i, line in enumerate(lines, start=start):
+        next_fence = _step_fence(line, fence)
+        fenced = fence is not None or next_fence is not None
+        fence = next_fence
+        if not fenced:
+            yield i, line
+
+
 def ledger_labels(plan_lines: Iterable[str]) -> CaseInsensitiveDict[str]:
     """Get-LedgerLabels: target -> the label of its first ledger row."""
     labels: CaseInsensitiveDict[str] = CaseInsensitiveDict()
-    for line in plan_lines:
+    for _, line in _iter_unfenced(plan_lines):
         m = _LEDGER_LABEL.search(line)
         if m and m["target"] not in labels:
             labels[m["target"]] = m["label"]
@@ -227,7 +255,7 @@ def plan_outline(plan_lines: Iterable[str]) -> Outline:
     phases: CaseInsensitiveDict[str] = CaseInsensitiveDict()
     targets: CaseInsensitiveDict[Target] = CaseInsensitiveDict()
 
-    for i, line in enumerate(lines):
+    for i, line in _iter_unfenced(lines):
         m = _PHASE_HEADING.search(line)
         if m:
             for key in re.split(r"(?:\s+and\s+|\s*,\s*|\s*/\s*)", m["keys"], flags=_I):
@@ -241,7 +269,10 @@ def plan_outline(plan_lines: Iterable[str]) -> Outline:
 
     for t in targets.values():
         start = t.line + 1
-        end = next((j for j in range(start, len(lines)) if re.search(r"^#{1,3}\s", lines[j])), len(lines))
+        end = next(
+            (j for j, line in _iter_unfenced(lines[start:], start=start) if re.search(r"^#{1,3}\s", line)),
+            len(lines),
+        )
         t.body = lines[start:end]
         t.summary = _summary(t.body)
 
@@ -420,7 +451,7 @@ def _structure_findings(lines: list[str], outline: Outline, labels: list[str], p
     """The headings, the ledger rows and the sections: what a plan needs to be walked at all."""
     out: list[Finding] = []
     headings: CaseInsensitiveDict[list[int]] = CaseInsensitiveDict()
-    for i, line in enumerate(lines):
+    for i, line in _iter_unfenced(lines):
         m = _TARGET_HEADING.search(line)
         if m:
             headings.setdefault(m["target"], []).append(i + 1)
@@ -431,7 +462,7 @@ def _structure_findings(lines: list[str], outline: Outline, labels: list[str], p
                               f"only the first is read, so task {h} would get the text of line {at[0]}. "
                               "Renumber the others"))
 
-    for i, line in enumerate(lines):
+    for i, line in _iter_unfenced(lines):
         m = _LEDGER_ROW.search(line)
         if m:
             if m["id"] in ledger:

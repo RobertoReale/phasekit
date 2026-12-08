@@ -538,7 +538,7 @@ class State:
         if text is None:
             return None
         lines = text.splitlines()
-        heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"\b")
+        heading = re.compile(r"^##\s+(Phase\s+)?" + re.escape(phase) + r"(?=$|\s|[:\u2014\u2013-])")
         start = next((i for i, line in enumerate(lines) if heading.match(line)), -1)
         if start < 0:
             return None

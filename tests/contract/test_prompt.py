@@ -141,7 +141,7 @@ def second_target(repo: Path, phasekit: PhaseKit, sandbox: Path) -> None:
     git(repo, "checkout", "-qb", "plan/phase-A.1")
     write(plan, plan.read_text(encoding="utf-8").replace("- [ ] A.1", "- [x] A.1"))
     git(repo, "commit", "-qam", "A.1 done")
-    r = PhaseKit("pwsh", phasekit.cwd, sandbox)("merge", "A.1")
+    r = PhaseKit("pwsh", phasekit.cwd, sandbox)("merge", "A.1", "-Force")
     assert r.code == 0, r.output
     r = phasekit("lessons", "add", "-Text", "when the suite is slow | run it in the background | evidence: 218 s")
     assert r.code == 0, r.output
@@ -293,3 +293,35 @@ def test_a_prompt_longer_than_the_command_line_reaches_the_agent_whole(empty_rep
     assert int(via[0].split(" ")[0]) <= 8000, via
     assert re.fullmatch(r"prompt-A\.1-\d{8}-\d{6}\.md", Path(via[0].split(" ", 1)[1]).name), via
     assert not list(state.log_dir.glob("prompt-*.md"))
+
+
+@pytest.mark.area("prompt")
+def test_read_phase_prompt_does_not_match_1_1_when_looking_for_1(empty_repo, phasekit, state):
+    write(
+        empty_repo / "PLAN.md",
+        "# Plan\n\n## 1. PHASE 1 - First\n\n### 1.1 - Setup\n\n"
+        "**Problem.** Need setup.\n\n**Done when.** setup is done.\n\n"
+        "## 2. Ledger\n\n- [ ] 1.1 Setup\n",
+    )
+    write(
+        empty_repo / "PROMPTS.md",
+        "# Prompts\n\n## Phase 1.1\n\n```\nSUBTASK_1_1_PROMPT\n```\n\n"
+        "## Phase 1 \u2014 First\n\n```\nPHASE_1_PROMPT\n```\n",
+    )
+    cfg = {
+        "plan": "PLAN.md", "prompts": "PROMPTS.md", "model": "sonnet", "effort": "medium",
+        "notify": False, "gates": [GOOD_GATE], "autoSequence": ["1"],
+    }
+    write(empty_repo / "phasekit.json", json.dumps(cfg, indent=2) + "\n")
+    git(empty_repo, "add", "-A")
+    git(empty_repo, "commit", "-q", "-m", "phase 1 prompt boundary")
+
+    assert state.prompt_block("1") == "PHASE_1_PROMPT"
+    assert state.prompt_block("1.1") == "SUBTASK_1_1_PROMPT"
+
+    r = phasekit("run", "1", "-DryRun")
+    assert r.code == 0, r.output
+    got = prompt_of(r.stdout)
+    assert "PHASE_1_PROMPT" in got, got
+    assert "SUBTASK_1_1_PROMPT" not in got, got
+

@@ -367,3 +367,31 @@ def test_lint_changes_nothing(repo, phasekit):
     assert git(repo, "status", "--porcelain") == before
     assert git(repo, "rev-parse", "HEAD") == head
 
+
+@pytest.mark.area("plan")
+def test_fenced_code_blocks_do_not_truncate_task_sections_or_trigger_headings(repo, phasekit):
+    section = (
+        "### A.1 - Add a setting\n\n"
+        "**Problem.** Users want to choose the interval.\n\n"
+        "```bash\n"
+        "# A bash comment that must not end the section\n"
+        "### A.1 - Not a duplicate heading\n"
+        "- [ ] A.1 Not a duplicate ledger row\n"
+        "```\n\n"
+        "~~~~markdown\n"
+        "```\n"
+        "## Inside a 4-tilde fence\n"
+        "```\n"
+        "~~~~\n\n"
+        "**Done when.** the setting is stored and read."
+    )
+    make(repo, section=section)
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    assert lint_findings(r) == [], r.output
+
+    steps = phasekit("steps", "A.1")
+    assert steps.code == 0, steps.output
+    assert "  **Done when.** the setting is stored and read." in steps.lines, steps.output
+
+

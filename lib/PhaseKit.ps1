@@ -371,7 +371,7 @@ function Read-PhasePrompt {
     $lines = Get-Content -LiteralPath $PromptsFile
 
     $escaped = [regex]::Escape($Phase)
-    $headingPattern = "^##\s+(Phase\s+)?$escaped\b"
+    $headingPattern = "^##\s+(Phase\s+)?$escaped" + '(?=$|\s|[:\u2014\u2013-])'
 
     $start = -1
     for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -6897,6 +6897,25 @@ function Format-ForecastLines {
     return $lines
 }
 
+function Step-MarkdownFence {
+    param(
+        [AllowEmptyString()] [string] $Line,
+        $Fence
+    )
+    if ($null -eq $Fence) {
+        if ($Line -match '^ {0,3}(?:(?<bt>`{3,})[^`]*|(?<tl>~{3,}).*)$') {
+            $marker = if ($Matches['bt']) { $Matches['bt'] } else { $Matches['tl'] }
+            return @{ char = $marker[0]; len = $marker.Length }
+        }
+        return $null
+    }
+    $esc = [regex]::Escape([string] $Fence.char)
+    if ($Line -match ('^ {0,3}' + $esc + '{' + $Fence.len + ',}[ \t]*$')) {
+        return $null
+    }
+    return $Fence
+}
+
 function Get-LedgerLabels {
     <#
         The plan's own words for each target, so the dashboard names a target the way its
@@ -6905,7 +6924,12 @@ function Get-LedgerLabels {
     param([string[]] $PlanLines)
 
     $labels = @{}
+    $fence = $null
     foreach ($line in @($PlanLines)) {
+        $nextFence = Step-MarkdownFence -Line $line -Fence $fence
+        $fenced = ($null -ne $fence) -or ($null -ne $nextFence)
+        $fence = $nextFence
+        if ($fenced) { continue }
         if ($line -match '^\s*- \[( |x)\]\s+(?<target>\S+)\s+(?<label>.+?)\s*$') {
             $key = $Matches['target']
             if (-not $labels.ContainsKey($key)) { $labels[$key] = $Matches['label'] }
@@ -6942,8 +6966,13 @@ function Get-PlanOutline {
     $order = [System.Collections.Generic.List[string]]::new()
     $starts = @{}
 
+    $fence = $null
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
+        $nextFence = Step-MarkdownFence -Line $line -Fence $fence
+        $fenced = ($null -ne $fence) -or ($null -ne $nextFence)
+        $fence = $nextFence
+        if ($fenced) { continue }
 
         if ($line -match '^##\s+(?:[\w]+\.\s*)?PHASE\s+(?<keys>[^—–-]+?)\s*[—–-]+\s*(?<title>.+?)\s*$') {
             $title = $Matches['title']
@@ -6976,8 +7005,12 @@ function Get-PlanOutline {
         $t = $order[$n]
         $from = $starts[$t] + 1
         $to = $lines.Count - 1
+        $fence = $null
         for ($j = $from; $j -lt $lines.Count; $j++) {
-            if ($lines[$j] -match '^#{1,3}\s') { $to = $j - 1; break }
+            $nextFence = Step-MarkdownFence -Line $lines[$j] -Fence $fence
+            $fenced = ($null -ne $fence) -or ($null -ne $nextFence)
+            $fence = $nextFence
+            if (-not $fenced -and $lines[$j] -match '^#{1,3}\s') { $to = $j - 1; break }
         }
         if ($to -lt $from) { $targets[$t].body = @() }
         else { $targets[$t].body = $lines[$from..$to] }
@@ -7176,7 +7209,12 @@ function Test-PlanLint {
     # second, so a numbered chapter written before a task of the same number hands the task
     # the chapter's text - silently, until someone reads the prompt.
     $headings = [ordered]@{}
+    $fence = $null
     for ($i = 0; $i -lt $lines.Count; $i++) {
+        $nextFence = Step-MarkdownFence -Line $lines[$i] -Fence $fence
+        $fenced = ($null -ne $fence) -or ($null -ne $nextFence)
+        $fence = $nextFence
+        if ($fenced) { continue }
         if ($lines[$i] -match '^###\s+(?<target>[A-Za-z0-9]+\.\d+)\s*[—–-]*\s*(?<title>.*?)\s*$') {
             $h = $Matches['target']
             if (-not $headings.Contains($h)) { $headings[$h] = [System.Collections.Generic.List[int]]::new() }
@@ -7192,7 +7230,12 @@ function Test-PlanLint {
 
     # The ledger: every "- [ ] <id> ..." / "- [x] <id> ..." row.
     $ledger = [ordered]@{}
+    $fence = $null
     for ($i = 0; $i -lt $lines.Count; $i++) {
+        $nextFence = Step-MarkdownFence -Line $lines[$i] -Fence $fence
+        $fenced = ($null -ne $fence) -or ($null -ne $nextFence)
+        $fence = $nextFence
+        if ($fenced) { continue }
         if ($lines[$i] -match '^\s*- \[( |x|X)\]\s+(?<id>[A-Za-z0-9]+\.\d+)\b') {
             $id = $Matches['id']
             $ticked = $Matches[1] -ne ' '
