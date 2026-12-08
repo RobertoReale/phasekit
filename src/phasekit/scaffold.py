@@ -9,10 +9,12 @@ folder that has a `templates` folder either way, which is what `{{PHASEKIT}}` na
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -81,11 +83,12 @@ def run_init(dest: Path, *, force: bool, root: Path | None = None) -> str:
 
 
 def draft_prompt(project: str, text: str | None, root: Path | None = None) -> str:
-    """The prompt of `draft`: DRAFT.md with its four placeholders filled."""
+    """The prompt of `draft`: DRAFT.md with its placeholders filled."""
     base = root or install_root()
     prompt = (base / "templates" / "DRAFT.md").read_bytes().decode("utf-8-sig")
     seed = f"\nWhat the person wants, in their own words, to start from:\n{text.strip()}\n" if text else ""
-    return (prompt.replace("{{PROJECT}}", project).replace("{{PHASEKIT}}", str(base))
+    return (prompt.replace("{{PROJECT}}", project).replace("{{PHASEKIT_CMD}}", "phasekit")
+            .replace("{{PHASEKIT}}", str(base))
             .replace("{{TODAY}}", datetime.now().strftime("%Y-%m-%d")).replace("{{SEED}}", seed))
 
 
@@ -94,6 +97,8 @@ def run_draft(text: str | None, dry_run: bool) -> tuple[str, int]:
     Invoke-Draft: the prompt for -DryRun, else an interactive Claude session started with it.
     Returns what to print and the exit code; raises ScaffoldError when claude is missing.
     """
+    from phasekit import limits
+
     prompt = draft_prompt(os.getcwd(), text)
     if dry_run:
         return "\n--- prompt ---\n" + prompt + "\n", 0
@@ -104,4 +109,14 @@ def run_draft(text: str | None, dry_run: bool) -> tuple[str, int]:
           "  Answer in any language; the files are written in English. /exit when you are done.\n", flush=True)
     # Interactive on purpose: a plan is a conversation, and the person's answers are the
     # part no model can supply.
+    if len(prompt) > limits.MAX_COMMAND_LINE_PROMPT:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md",
+                                         prefix="phasekit-draft-", delete=False) as tf:
+            tf.write(prompt)
+            tmp_path = tf.name
+        try:
+            return "", subprocess.call([exe, f"Read {tmp_path} and follow every instruction in it verbatim."])
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
     return "", subprocess.call([exe, prompt])

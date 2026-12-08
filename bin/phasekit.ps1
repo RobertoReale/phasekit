@@ -2911,7 +2911,9 @@ function Invoke-Draft {
     $templates = Join-Path $root 'templates'
     $prompt = (Get-Content -LiteralPath (Join-Path $templates 'DRAFT.md') -Raw)
     $seed = if ($Text) { "`nWhat the person wants, in their own words, to start from:`n$($Text.Trim())`n" } else { '' }
-    $prompt = $prompt.Replace('{{PROJECT}}', (Get-Location).Path).Replace('{{PHASEKIT}}', $root).
+    $prompt = $prompt.Replace('{{PROJECT}}', (Get-Location).Path).
+        Replace('{{PHASEKIT_CMD}}', 'pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"').
+        Replace('{{PHASEKIT}}', $root).
         Replace('{{TODAY}}', (Get-Date -Format 'yyyy-MM-dd')).Replace('{{SEED}}', $seed)
 
     if ($DryRun) {
@@ -2929,6 +2931,17 @@ function Invoke-Draft {
     Write-Host ''
     # Interactive on purpose: a plan is a conversation, and the person's answers are the
     # part no model can supply.
+    if ($prompt.Length -gt $script:MaxCommandLinePrompt) {
+        $tmp = [IO.Path]::Combine([IO.Path]::GetTempPath(), "phasekit-draft-$([guid]::NewGuid().ToString('N')).md")
+        [IO.File]::WriteAllText($tmp, $prompt, (New-Object System.Text.UTF8Encoding $false))
+        try {
+            & claude "Read $tmp and follow every instruction in it verbatim."
+            return $LASTEXITCODE
+        }
+        finally {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
     & claude $prompt
     return $LASTEXITCODE
 }

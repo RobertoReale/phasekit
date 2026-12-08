@@ -2319,12 +2319,10 @@ Packaging only: no module of `src/phasekit` changed, so no contract test changed
   --trusted-publishing always` rather than a third-party publishing action, so the only
   actions it uses are the ones `tests.yml` already uses plus GitHub's artifact actions. It has
   never run. The owner's steps are in `docs/releasing.md`.
-- **Noticed, not changed.** `templates/DRAFT.md` also tells the draft agent to run `pwsh
-  -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`). A wheel has no
-  `bin/phasekit.ps1`, so a draft started from a PyPI install points its agent at a missing
-  script. The template is shared by both implementations, and the contract checks that the
-  draft prompt is that template's text (`tests/contract/test_lessons.py`), so changing its
-  wording is left to the task that makes Python the default (4.4).
+- **Resolved in 1.3.** `templates/DRAFT.md` previously told the draft agent to run `pwsh
+  -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`), which a wheel
+  install lacked. It now uses `{{PHASEKIT_CMD}}`, expanded to `phasekit` in Python and
+  `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"` in `bin/phasekit.ps1`.
   The README's relative links and images do not resolve on PyPI's project page.
 
 ## 4.4 pwsh becomes the legacy version
@@ -2375,12 +2373,11 @@ stderr.
   to `docs/legacy-pwsh.md`, with the support policy and how to move over. The README's reboot
   and watchdog examples are the `python -m phasekit.resilience` ones. `docs/releasing.md` and
   `publish.yml` give their examples as 2.0.0.
-- **Still open, not changed here** (outside this task's blast radius, and a change to both
-  implementations' output): `templates/DRAFT.md` tells `phasekit draft`'s agent to run
-  `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`), which a
-  PyPI install does not have (see 4.3). Fixing it needs a placeholder each implementation fills
-  with its own command, and `expected_draft` in `tests/contract/test_lessons.py` to know it.
-  Likewise the Python refusal on the installation (`run.refuse_installation`) still suggests
+- **Updated in 1.3** (`templates/DRAFT.md` now uses `{{PHASEKIT_CMD}}`, expanded to `phasekit`
+  by `src/phasekit/scaffold.py` and to `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"` by
+  `bin/phasekit.ps1`, with `expected_draft` in `tests/contract/test_lessons.py` branched on
+  `phasekit.impl`). Still open from 4.4:
+  the Python refusal on the installation (`run.refuse_installation`) still suggests
   `pwsh -NoProfile -File ".../bin/phasekit.ps1"`, word for word as pwsh does; and
   `python -m phasekit.resilience` has to be run with the Python phasekit is installed in,
   which for `pipx` and `uvx` is not the `python` on PATH.

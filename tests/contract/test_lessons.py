@@ -572,10 +572,10 @@ def draft(phasekit, cwd: Path, *args: str) -> tuple[int, str]:
     return code, fold(decode_stdout(phasekit.impl, out))
 
 
-def expected_draft(text: str, project: Path, seed_text: str, before: date, after: date) -> str:
+def expected_draft(text: str, project: Path, seed_text: str, before: date, after: date, impl: str = "python") -> str:
     """
     The prompt as the template makes it: DRAFT.md of the installation the prompt names, its
-    four placeholders filled, the date the one of the day the command ran.
+    placeholders filled, the date the one of the day the command ran.
     """
     installed = re.search(r"^phasekit is installed at: (.+)$", text, re.MULTILINE)
     assert installed, text
@@ -586,8 +586,10 @@ def expected_draft(text: str, project: Path, seed_text: str, before: date, after
     assert stated and Path(stated.group(1)).resolve() == project.resolve(), text
     today = re.search(r"^Today: (.+)$", text, re.MULTILINE)
     assert today and today.group(1) in {before.isoformat(), after.isoformat()}, text
+    cmd = "phasekit" if impl == "python" else f'pwsh -NoProfile -File "{root}/bin/phasekit.ps1"'
     prompt = (fold(template.read_bytes().decode("utf-8"))
-              .replace("{{PROJECT}}", stated.group(1)).replace("{{PHASEKIT}}", root)
+              .replace("{{PROJECT}}", stated.group(1)).replace("{{PHASEKIT_CMD}}", cmd)
+              .replace("{{PHASEKIT}}", root)
               .replace("{{TODAY}}", today.group(1)).replace("{{SEED}}", seed_text))
     return "\n--- prompt ---\n" + prompt + "\n"
 
@@ -601,7 +603,7 @@ def test_draft_dry_run_shows_the_prompt_with_the_seed(phasekit, sandbox):
     after = date.today()
     assert code == 0, text
     seed_text = "\nWhat the person wants, in their own words, to start from:\na todo app\nfor two people\n"
-    assert text == expected_draft(text, project, seed_text, before, after)
+    assert text == expected_draft(text, project, seed_text, before, after, impl=phasekit.impl)
     # Nothing started, nothing written: no plan, no repository, no phasekit.json needed.
     assert phasekit.fake_file("calls.txt") == ""
     assert list(project.iterdir()) == []
@@ -615,8 +617,13 @@ def test_draft_dry_run_without_text_has_no_seed(phasekit, sandbox):
     code, text = draft(phasekit, project)
     after = date.today()
     assert code == 0, text
-    assert text == expected_draft(text, project, "", before, after)
+    assert text == expected_draft(text, project, "", before, after, impl=phasekit.impl)
     assert "What the person wants" not in text
     assert "{{" not in text.replace("{{TASK}}", "").replace("{{SECTION}}", "")
+    if phasekit.impl == "python":
+        assert "bin/phasekit.ps1" not in text
+        assert "Run `phasekit lint`" in text
+    else:
+        assert 'bin/phasekit.ps1" lint' in text
     assert phasekit.fake_file("calls.txt") == ""
     assert list(project.iterdir()) == []

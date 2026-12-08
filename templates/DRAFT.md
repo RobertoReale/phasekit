@@ -138,11 +138,11 @@ When the person agrees with the outline, write:
 
 ## Before you hand it over
 
-1. Run `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` and fix every error.
+1. Run `{{PHASEKIT_CMD}} lint` and fix every error.
    Repeat until it reports none. Mention the warnings that remain and why they are fine.
-2. Run `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" steps` and show the person
+2. Run `{{PHASEKIT_CMD}} steps` and show the person
    the outline it prints.
-3. Run `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" gates`. Gates that fail
+3. Run `{{PHASEKIT_CMD}} gates`. Gates that fail
    because the first task has not created what they check are expected; say which.
 4. Do not commit unless the person asks, and do not start the run. Tell them how:
    `phasekit auto -Detach` (with the -Targets you agreed, if any), and
