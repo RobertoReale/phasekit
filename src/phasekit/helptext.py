@@ -34,7 +34,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit lessons drop <id>       retire one by hand (-Text gives the reason)
   phasekit pause                   stop the sequence now; nothing restarts it until resume
   phasekit resume                  carry on where the pause stopped, same conversation
-  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report
+  phasekit version                 which phasekit, python and OS this is; quote it in a bug report
 
 Options
   -Detach          run in a process that survives this terminal closing, then follow it

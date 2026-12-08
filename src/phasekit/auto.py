@@ -42,7 +42,7 @@ from phasekit import prompt as prompt_module
 from phasekit import review as review_module
 from phasekit import run as run_module
 from phasekit import streams as streams_module
-from phasekit.config import Config, atomic_write_bytes, file_lock, ps_str, ps_truthy
+from phasekit.config import Config, atomic_write_bytes, claude_env_command, file_lock, ps_str, ps_truthy
 from phasekit.gates import write_auto_progress, write_host
 from phasekit.lessons import _log_tail, _read_text, ieq
 from phasekit.prompt import _prop
@@ -1339,7 +1339,7 @@ class _Sequence:
 
             who = active_account()
             self.stop(target, f"the Claude login of account {who.name} has expired",
-                      f"Log in again:  $env:CLAUDE_CONFIG_DIR = '{who.dir}'; claude   then /login\n"
+                      f"Log in again:  {claude_env_command(who.dir)}   then /login\n"
                       "  (or switch to an account that works:  phasekit account <name>), then  phasekit resume.\n"
                       f"  Nothing of {target} is lost: its branch and its conversation are kept.")
             return True

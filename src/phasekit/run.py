@@ -135,7 +135,6 @@ def refuse_installation(command: str, config_path: str | None, root: str = ROOT)
         top = git_top_level(directory)
         if not top or (top.lower() != install.lower() if windows else top != install):
             continue
-        bin_path = os.path.join(root, "bin", "phasekit.ps1")
         for line in (
             "",
             f"  phasekit {command} refused: {top} is the phasekit installation this command was loaded from.",
@@ -145,7 +144,7 @@ def refuse_installation(command: str, config_path: str | None, root: str = ROOT)
             "  Work in a separate clone instead, and drive it from this installation:",
             f'    git clone "{top}" ../phasekit-dev',
             "    cd ../phasekit-dev",
-            f'    pwsh -NoProfile -File "{bin_path}" {command}',
+            f"    phasekit {command}",
             "",
             "  -DryRun and the read-only commands (status, check, dashboard, lint, steps, models,",
             "  forecast, spend, logs, version) still work here.",

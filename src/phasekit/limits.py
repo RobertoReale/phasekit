@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from phasekit import accounts, agent, loopguard, models, streams
 from phasekit import prompt as prompt_module
-from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.config import Config, claude_env_command, ps_str, ps_truthy
 from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
 from phasekit.prompt import _has, _prop
@@ -822,7 +822,7 @@ class _Retries:
             write_host("")
             write_host(f"The Claude login has expired (account {who}). Waiting would change nothing.")
             write_host("Log in again, then carry on:")
-            write_host(f"    $env:CLAUDE_CONFIG_DIR = '{accounts.active_account().dir}'; claude      then /login")
+            write_host(f"    {claude_env_command(accounts.active_account().dir)}      then /login")
             write_host(f"    phasekit continue {phase}")
             write_host(f"Full log: {log_path}")
             LIMITS.last_stop_reason = "auth"

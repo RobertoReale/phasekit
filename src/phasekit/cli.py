@@ -280,7 +280,7 @@ def _unique_specs(models: list[NamedModel]) -> str:
 
 
 def _login_fix(directory: str) -> str:
-    return f"$env:CLAUDE_CONFIG_DIR = '{directory}'; claude auth login"
+    return config_module.claude_env_command(directory, "claude auth login")
 
 
 def _named_models(cfg: config_module.Config, seq: list[models_module.SequenceEntry]) -> list[NamedModel]:
@@ -533,7 +533,7 @@ def _live_finding(cfg: config_module.Config, agy_models: list[NamedModel], agy_e
     if denial.denied:
         return DoctorFinding("error", where, f"the read-only run was refused a command: {denial.command}",
                              "agy --version: a new agy may read the allow rule differently "
-                             "(AgyReadOnlyRegex in lib/PhaseKit.ps1)")
+                             "(AGY_READ_ONLY_REGEX in src/phasekit/models.py)")
     if code != 0:
         return DoctorFinding("error", where, f"the read-only run failed (exit {code}): {last}",
                              "run agy yourself with that model: it may need a login or quota")
@@ -674,6 +674,12 @@ def run_status(args: argparse.Namespace) -> int:
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
+    date_fmt = getattr(args, "date_format", None) or cfg.date_format
+    try:
+        fmts = forecast_module.date_formats(date_fmt)
+    except config_module.ConfigError as exc:
+        throw(str(exc))
+        return 1
     out = ["", f"  {cfg.config_path}", f"  Code repo : {cfg.code_dir}",
            f"  Branch    : {git_module.current_branch(cfg)}"]
 
@@ -684,7 +690,7 @@ def run_status(args: argparse.Namespace) -> int:
     paused = resilience_module.pause_state(cfg)
     if paused:
         where = f" at {paused.target}" if paused.target else ""
-        when = f", since {paused.since.strftime('%d/%m %H:%M')}" if paused.since else ""
+        when = f", since {forecast_module.invariant(paused.since, fmts.stamp)}" if paused.since else ""
         out.append(f"  Sequence  : PAUSED{where}{when} - phasekit resume carries on")
 
     dirty = git_module.dirty_lines(cfg).lines
@@ -720,7 +726,7 @@ def run_status(args: argparse.Namespace) -> int:
     if last:
         with contextlib.suppress(OSError):
             mtime = datetime.fromtimestamp(os.stat(last).st_mtime)
-            out += ["", f"  Last log  : {os.path.basename(last)}  ({mtime.strftime('%m/%d/%Y %H:%M:%S')})"]
+            out += ["", f"  Last log  : {os.path.basename(last)}  ({forecast_module.invariant(mtime, fmts.stamp)})"]
 
     running = git_module.process_count("claude")
     try:
@@ -735,7 +741,8 @@ def run_status(args: argparse.Namespace) -> int:
         out.append(f'  waiting   : for your answer at {wait.target}:  phasekit reply {wait.target} -Text "..."')
     elif wait is not None:
         why = "a usage limit" if wait.kind == "limit" else "a dropped connection"
-        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{wait.until:%d/%m %H:%M}")
+        until = forecast_module.invariant(wait.until, fmts.stamp)
+        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{until}")
     out += ["  How far along, and how much longer:  phasekit dashboard", ""]
     write_stdout("\n".join(out) + "\n")
     return 0
@@ -892,7 +899,7 @@ def run_account(args: argparse.Namespace) -> int:
         write_host("")
         write_host(f"  Runs now use account {picked.name}  ({picked.dir})")
         if sys.platform == "win32" and not os.path.exists(os.path.join(picked.dir, ".credentials.json")):
-            write_host(f"  No login found there. Log in once:  $env:CLAUDE_CONFIG_DIR='{picked.dir}'; claude   "
+            write_host(f"  No login found there. Log in once:  {config_module.claude_env_command(picked.dir)}   "
                        "then /login")
         write_host("  A run waiting out a usage limit resumes within a minute; a conversation already")
         write_host("  working keeps its account until it stops. Interactive sessions are not affected.")
@@ -996,7 +1003,7 @@ def _add_account(name: str | None) -> int:
     if added.twins:
         write_host(f"  It holds the same login as {', '.join(added.twins)}: one allowance, nothing gained by")
         write_host("  switching between them. To add another subscription, log in again with")
-        write_host(f"  CLAUDE_CONFIG_DIR={added.dir} claude  then /login with another account.")
+        write_host(f"  {config_module.claude_env_command(added.dir)}  then /login with another account.")
     else:
         write_host("  With \"switchAccounts\": true a run moves to it when another account is spent;")
         write_host(f"  to use it now:  phasekit account {added.name}")
@@ -1845,7 +1852,14 @@ def _reset_loaded_runtime() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     _reset_loaded_runtime()
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    normalized = normalize_argv(raw_argv)
+    head = normalized[: normalized.index("--")] if "--" in normalized else normalized
+    if any(tok in ("-h", "--help") for tok in head):
+        return run_help(argparse.Namespace())
+    if "--version" in head:
+        return run_version(argparse.Namespace())
+    args = build_parser().parse_intermixed_args(normalized)
     word = args.command  # as typed: a detached child is handed the same word
     args.command = resolve_command(args.command)
     # Invariant 1: never a sequence on the installation itself (PLAN.md 0.3). Checked before

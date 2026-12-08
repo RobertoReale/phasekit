@@ -439,7 +439,7 @@ def start_detached(forward: list[str]) -> int:
     write_host("")
     write_host(f"Detached: pid {proc.pid}. It keeps running if you close this window.")
     write_host("Watch it:  phasekit logs -Follow")
-    write_host(f"Stop it:   Stop-Process -Id {proc.pid}")
+    write_host(f"Stop it:   {config_module.stop_pid_hint(proc.pid)}")
     return 0
 
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from phasekit.config import atomic_write_bytes, file_lock, ps_str
+from phasekit.config import atomic_write_bytes, claude_env_command, file_lock, ps_str
 from phasekit.lessons import ieq, lower_invariant, to_json
 from phasekit.plan import CaseInsensitiveDict, read_lines
 from phasekit.prompt import _prop
@@ -672,7 +672,7 @@ def new_account_dir(name: str, home_dir: str | None = None) -> str:
     if os.path.exists(os.path.join(directory, ".credentials.json")) or account_email(directory):
         who = account_email(directory)
         raise AccountError(f"Account {name} already holds a login{f' ({who})' if who else ''}: {directory}. "
-                           f"To log it in again:  CLAUDE_CONFIG_DIR={directory} claude  then /login")
+                           f"To log it in again:  {claude_env_command(directory)}  then /login")
     existed = os.path.exists(directory)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     if os.name != "nt":

@@ -262,9 +262,14 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
     assert r.code == 0, r.output
     lines = r.lines
     assert lines[0].startswith("phasekit ") and lines[0].endswith("plan-driven, unattended agent runs"), r.output
+    version_help = (
+        "  phasekit version                 which phasekit, python and OS this is; quote it in a bug report"
+        if phasekit.impl == "python"
+        else "  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report"
+    )
     for line in (
         "  phasekit init [-Force]           scaffold PLAN.md, PROMPTS.md, phasekit.json here",
-        "  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report",
+        version_help,
         "Options",
         "  -DryRun          print the prompt and the claude command, run nothing",
         "  phasekit gates [-All]            run the project's gates locally, no agent",
@@ -274,3 +279,52 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
         assert line in lines, line
     for command in ("lint", "steps", "status", "check", "models", "doctor", "run", "auto", "merge", "gates", "lessons"):
         assert any(l.startswith(f"  phasekit {command}") for l in lines), command
+
+
+@pytest.mark.area("config")
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_help_flags_exit_zero_and_match_help(sandbox, phasekit, flag):
+    if phasekit.impl != "python":
+        pytest.skip("-h/--help flags are Python-only")
+    expected = phasekit("help", cwd=sandbox)
+    r = phasekit(flag, cwd=sandbox)
+    assert r.code == 0, r.output
+    assert r.stdout == expected.stdout
+
+
+@pytest.mark.area("config")
+def test_version_flag_exits_zero_and_matches_version(sandbox, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("--version flag is Python-only")
+    expected = phasekit("version", cwd=sandbox)
+    r = phasekit("--version", cwd=sandbox)
+    assert r.code == 0, r.output
+    assert r.stdout == expected.stdout
+
+
+@pytest.mark.area("config", "plan")
+def test_status_honors_date_format(repo, phasekit):
+    if phasekit.impl != "python":
+        pytest.skip("status dateFormat formatting is Python-only")
+    set_config(repo, dateFormat="iso")
+    logs = repo / ".phasekit" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    log = logs / "phase-A.1-20260610-094500.log"
+    log.write_text('{"type":"system","subtype":"init"}\n', encoding="utf-8")
+    import os
+    from datetime import datetime
+    ts = datetime(2026, 6, 10, 9, 45, 0).timestamp()
+    os.utime(log, (ts, ts))
+    pause_file = logs / "auto-paused.json"
+    pause_file.write_text(json.dumps({"since": "2026-06-10T10:26:00", "target": "A.1", "command": "auto"}),
+                          encoding="utf-8")
+
+    r = phasekit("status")
+    assert r.code == 0, r.output
+    assert "  Sequence  : PAUSED at A.1, since 2026-06-10 10:26 - phasekit resume carries on" in r.lines, r.output
+    assert "  Last log  : phase-A.1-20260610-094500.log  (2026-06-10 09:45)" in r.lines, r.output
+
+    r_mdy = phasekit("status", "-DateFormat", "mdy")
+    assert r_mdy.code == 0, r_mdy.output
+    assert "  Sequence  : PAUSED at A.1, since 06/10/2026 10:26 - phasekit resume carries on" in r_mdy.lines, r_mdy.output
+    assert "  Last log  : phase-A.1-20260610-094500.log  (06/10/2026 09:45)" in r_mdy.lines, r_mdy.output

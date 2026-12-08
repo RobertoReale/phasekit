@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shlex
 import sys
 import tempfile
 import time
@@ -571,3 +572,20 @@ def file_lock(
         yield
     finally:
         _unlock(fd)
+
+
+def claude_env_command(directory: str, command: str = "claude", platform: str | None = None) -> str:
+    """Format an OS-appropriate command snippet setting CLAUDE_CONFIG_DIR before running `command`."""
+    target = sys.platform if platform is None else platform
+    if target == "win32":
+        escaped = directory.replace("'", "''")
+        return f"$env:CLAUDE_CONFIG_DIR = '{escaped}'; {command}"
+    return f"CLAUDE_CONFIG_DIR={shlex.quote(directory)} {command}"
+
+
+def stop_pid_hint(pid: int, platform: str | None = None) -> str:
+    """Format an OS-appropriate command hint to terminate a background process PID."""
+    target = sys.platform if platform is None else platform
+    if target == "win32":
+        return f"Stop-Process -Id {pid}"
+    return f"kill {pid}"

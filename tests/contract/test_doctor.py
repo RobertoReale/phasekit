@@ -13,6 +13,8 @@ read-only reviewer's argv (invariants 6 and 7); pwsh has no test of it.
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,8 +157,12 @@ def test_doctor_warns_about_two_accounts_with_one_login(repo, phasekit):
     assert r.code == 0, r.output
     assert finding("warning", "accounts main and b", "hold the same Claude login, so they share one allowance "
                    "and switching between them gains nothing") in r.lines, r.output
-    assert fix("log one of them into its own subscription:  $env:CLAUDE_CONFIG_DIR = "
-               f"'{accounts / '.claude-b'}'; claude auth login") in r.lines, r.output
+    target_dir = str(accounts / ".claude-b")
+    if phasekit.impl == "python" and sys.platform != "win32":
+        login_cmd = f"CLAUDE_CONFIG_DIR={shlex.quote(target_dir)} claude auth login"
+    else:
+        login_cmd = f"$env:CLAUDE_CONFIG_DIR = '{target_dir}'; claude auth login"
+    assert fix(f"log one of them into its own subscription:  {login_cmd}") in r.lines, r.output
 
     write(accounts / ".claude-b" / ".claude.json", '{ "oauthAccount": { "accountUuid": "other-login" } }\n')
     r = phasekit("doctor")
@@ -202,8 +208,10 @@ def test_doctor_live_reports_a_refused_command(repo, phasekit):
     command = 'Select-String -Path PLAN.md -Pattern "A.1" | Select-Object -First 5'
     assert finding("error", "-Live agy:gemini-fake", f"the read-only run was refused a command: {command}") \
         in r.lines, r.output
-    assert fix("agy --version: a new agy may read the allow rule differently "
-               "(AgyReadOnlyRegex in lib/PhaseKit.ps1)") in r.lines, r.output
+    regex_where = ("AGY_READ_ONLY_REGEX in src/phasekit/models.py"
+                   if phasekit.impl == "python"
+                   else "AgyReadOnlyRegex in lib/PhaseKit.ps1")
+    assert fix(f"agy --version: a new agy may read the allow rule differently ({regex_where})") in r.lines, r.output
 
 
 @pytest.mark.area("models", "config")
