@@ -1337,6 +1337,7 @@ def release_wake_lock(*, force: bool = False) -> None:
             _WAKE_LOCK.depth -= 1
         if _WAKE_LOCK.depth > 0:
             return
+        had_pipe = _WAKE_LOCK.pipe_w is not None
         if _WAKE_LOCK.pipe_w is not None:
             with contextlib.suppress(OSError):
                 os.close(_WAKE_LOCK.pipe_w)
@@ -1344,15 +1345,21 @@ def release_wake_lock(*, force: bool = False) -> None:
         proc = _WAKE_LOCK.process
         _WAKE_LOCK.process = None
         if proc is not None:
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
+            if had_pipe:
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=2.0)
+                except OSError:
+                    pass
+            else:
                 with contextlib.suppress(OSError):
                     proc.kill()
                 with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                     proc.wait(timeout=2.0)
-            except OSError:
-                pass
         if _WAKE_LOCK.held and sys.platform == "win32":
             with contextlib.suppress(Exception):
                 import ctypes

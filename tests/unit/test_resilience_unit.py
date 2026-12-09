@@ -77,16 +77,20 @@ def test_wake_lock_spawns_single_inhibitor_and_uses_idle_pipe_on_linux(monkeypat
 def test_wake_lock_macos_uses_idle_caffeinate(monkeypatch) -> None:
     resilience.release_wake_lock(force=True)
     spawned: list[list[str]] = []
-    killed: list[bool] = []
+    events: list[str] = []
+    releasing = False
 
     class FakeProc:
         def wait(self, timeout: float | None = None) -> int:
-            if not killed:
+            events.append("wait")
+            if "kill" not in events:
+                if releasing:
+                    raise AssertionError("caffeinate must be killed immediately before wait() on macOS")
                 raise subprocess.TimeoutExpired(cmd="caffeinate", timeout=timeout or 0.5)
             return 0
 
         def kill(self) -> None:
-            killed.append(True)
+            events.append("kill")
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/caffeinate" if name == "caffeinate" else None)
@@ -95,8 +99,10 @@ def test_wake_lock_macos_uses_idle_caffeinate(monkeypatch) -> None:
     try:
         limits.set_machine_awake()
         assert spawned == [["caffeinate", "-i", "-w", str(os.getpid())]]
+        events.clear()
+        releasing = True
         limits.set_machine_awake(off=True)
-        assert killed == [True]
+        assert events == ["kill", "wait"]
     finally:
         resilience.release_wake_lock(force=True)
 
