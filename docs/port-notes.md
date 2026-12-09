@@ -1904,6 +1904,8 @@ the parts that live in the areas it already has.
   `$Config`, and a re-read of `autoSequence` mid-run reads that file.
 - **Wired in `cli.py`:**
   - `auto` (`run_auto`) holds the machine awake for the whole sequence, as pwsh's dispatch does.
+    (Since 2.0 the Python version holds it only with `"keepAwake": true`; its waits, a usage
+    limit and an owner's answer, always hold it: CHANGELOG, 2.0.0.)
     An error is pwsh's uncaught throw: the message on stderr, exit 1. `-Detach` is 3.15's and
     still says "not ported yet".
   - `doctor_findings` takes `skip_lint`, for `Get-DoctorFindings -SkipLint`: the pre-flight does
