@@ -435,16 +435,19 @@ def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
     since_at = launch_moment() if since is None else since
     runner = os.getpid() if runner_pid is None else runner_pid
     guard = StallGuard(stop=threading.Event())
+    # Silence is measured on a clock that stops while the machine sleeps (phasekit.clock): a
+    # night asleep is not an agent that went quiet. It starts now, not when the thread first
+    # runs, which a busy machine can delay.
+    start_growth = clock.awake()
+    start_seen: tuple[int, int] | None = None
+    if os.path.exists(log_path):
+        with contextlib.suppress(OSError):
+            st = os.stat(log_path)
+            start_seen = (st.st_size, st.st_mtime_ns)
 
     def watch() -> None:
-        # Silence is measured on a clock that stops while the machine sleeps (phasekit.clock):
-        # a night asleep is not an agent that went quiet.
-        last_growth = clock.awake()
-        seen: tuple[int, int] | None = None
-        if os.path.exists(log_path):
-            with contextlib.suppress(OSError):
-                st = os.stat(log_path)
-                seen = (st.st_size, st.st_mtime_ns)
+        last_growth = start_growth
+        seen = start_seen
         poll = max(0.5, min(15.0, minutes * 60 / 6))
         while not guard.stop.is_set():
             if guard.stop.wait(round(poll * 1000) / 1000):  # Start-Sleep -Milliseconds ([int] ...)

@@ -151,6 +151,32 @@ def test_stall_guard_trips_after_46_awake_minutes_of_silence(tmp_path: Path,
         agent.stop_stall_guard(guard)
 
 
+def test_stall_guard_counts_silence_from_its_start_not_from_its_thread(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    # A busy machine can start the guard's thread late: the silence before it still counts.
+    clocks = FakeClocks(monkeypatch)
+    kills, _ = _fast_stall_guard(monkeypatch)
+    real_thread = agent.threading.Thread
+
+    class LateThread(real_thread):  # type: ignore[valid-type,misc]
+        def run(self) -> None:
+            time.sleep(0.05)
+            super().run()
+
+    monkeypatch.setattr(agent.threading, "Thread", LateThread)
+    guard = agent.start_stall_guard(str(tmp_path / "run.log"), 45.0, since=time.time(), runner_pid=123)
+    assert guard is not None
+    try:
+        clocks.run(46 * 60.0)  # before the thread has looked at anything
+        deadline = time.monotonic() + 2.0
+        while not guard.stalled and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert guard.stalled
+        assert kills == [4242]
+    finally:
+        agent.stop_stall_guard(guard)
+
+
 def test_stall_guard_counts_silence_from_the_last_growth_of_the_log(tmp_path: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     clocks = FakeClocks(monkeypatch)
