@@ -1,4 +1,4 @@
-﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
