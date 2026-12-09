@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from phasekit import accounts as accounts_module
 from phasekit import cli as cli_module
 from phasekit import config as config_module
@@ -75,7 +77,30 @@ def test_log_regexes_accept_disambiguated_suffix_and_new_log_path_disambiguates(
 
     stats = usage_module.target_log_stats(str(log_dir))
     assert stats["A.1"].attempts == 2
-    assert stats["A.1"].latest_log.endswith(".log")
+    assert stats["A.1"].latest_log.endswith("phase-A.1-20261208-120000-2.log")
+
+    # Even with -10.log, numeric suffix ordering wins over lexicographic order in both summary and stats.
+    tenth = log_dir / "phase-A.1-20261208-120000-10.log"
+    tenth.write_text('{"type":"system","subtype":"compact_boundary"}\n', encoding="utf-8")
+    first.write_text(
+        '{"type":"system","subtype":"compact_boundary"}\n'
+        '{"type":"phasekit","subtype":"loop_guard","state":"looping"}\n',
+        encoding="utf-8",
+    )
+    second.write_text(
+        second.read_text(encoding="utf-8") + '{"type":"phasekit","subtype":"loop_guard","state":"looping"}\n',
+        encoding="utf-8",
+    )
+    tenth.write_text(
+        '{"type":"system","subtype":"compact_boundary"}\n'
+        '{"type":"phasekit","subtype":"loop_guard","state":"progressed"}\n',
+        encoding="utf-8",
+    )
+    comp_ordered = loopguard_module.compaction_summary(str(log_dir))
+    assert comp_ordered["A.1"].compactions == 3
+    assert comp_ordered["A.1"].looping is False
+    stats_ordered = usage_module.target_log_stats(str(log_dir))
+    assert stats_ordered["A.1"].latest_log.endswith("phase-A.1-20261208-120000-10.log")
 
 
 def test_json_key_order_resilience_in_loopguard_usage_and_probe(tmp_path: Path, monkeypatch) -> None:
@@ -101,6 +126,8 @@ def test_json_key_order_resilience_in_loopguard_usage_and_probe(tmp_path: Path, 
         '{"total_cost_usd" : 1.25, "subtype" : "success", "type" : "result"}',
     ]
     log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Set file mtime far in the past (year 2000) so silent mtime fallback fails the assertion below.
+    os.utime(log_file, (946684800, 946684800))
 
     comp = loopguard_module.compaction_summary(str(log_dir))
     assert comp["A.1"].compactions == 1
@@ -110,6 +137,7 @@ def test_json_key_order_resilience_in_loopguard_usage_and_probe(tmp_path: Path, 
     assert len(readings) == 1
     assert readings[0].account == "main"
     assert readings[0].pct == 0.42
+    assert readings[0].t == pytest.approx(usage_module.unix_from_utc_ticks(usage_module.utc_ticks("2026-12-08T13:00:10.000Z")))
 
     parsed = usage_module.read_log_usage(str(log_file))
     assert parsed["usd"] == 1.25

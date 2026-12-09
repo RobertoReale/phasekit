@@ -718,7 +718,7 @@ def utc_ticks(text: str) -> int:
 # The log directory
 # ---------------------------------------------------------------------------
 
-_PHASE_LOG = re.compile(r"^phase-(?P<target>.+)-(?P<stamp>\d{8}-\d{6})(?:-\d+)?\.log$", re.IGNORECASE)
+_PHASE_LOG = re.compile(r"^phase-(?P<target>.+)-(?P<stamp>\d{8}-\d{6})(?:-(?P<seq>\d+))?\.log$", re.IGNORECASE)
 
 
 def _log_files(log_dir: str, prefix: str = "") -> list[os.DirEntry[str]]:
@@ -756,6 +756,7 @@ def target_log_stats(log_dir: str) -> CaseInsensitiveDict[LogStats]:
     it was first and last worked on, and the minutes its attempts spanned, summed.
     """
     stats: CaseInsensitiveDict[LogStats] = CaseInsensitiveDict()
+    latest_seq: CaseInsensitiveDict[int] = CaseInsensitiveDict()
     if not os.path.exists(log_dir):
         return stats
     for f in _log_files(log_dir, "phase-"):
@@ -764,11 +765,13 @@ def target_log_stats(log_dir: str) -> CaseInsensitiveDict[LogStats]:
             continue
         name = m.group("target")
         start = _stamp_ticks(m.group("stamp"))
+        seq = int(m.group("seq")) if m.group("seq") else 1
         wall, _ = file_ticks(f.stat())
         end = start if wall < start else wall
         if name not in stats:
             stats[name] = LogStats(target=name, attempts=0, minutes=0.0, first=start, last=end, latest=start,
                                    latest_log=f.path)
+            latest_seq[name] = seq
         entry = stats[name]
         entry.attempts += 1
         entry.minutes += total_minutes(end - start)
@@ -776,8 +779,9 @@ def target_log_stats(log_dir: str) -> CaseInsensitiveDict[LogStats]:
             entry.first = start
         if end > entry.last:
             entry.last = end
-        if start > entry.latest:
+        if (start, seq) > (entry.latest, latest_seq[name]):
             entry.latest = start
+            latest_seq[name] = seq
             entry.latest_log = f.path
     return stats
 
@@ -894,7 +898,7 @@ def read_log_readings(log_path: str) -> list[LogReading]:
                 if m:
                     account = m.group(1)
                 continue
-            if '"timestamp":"' in line:
+            if '"timestamp"' in line:
                 ts = _TIMESTAMP.match(line)
                 if ts:
                     t = utc_ticks(ts.group(1))

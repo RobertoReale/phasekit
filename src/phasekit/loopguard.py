@@ -383,7 +383,7 @@ class CompactionRow:
     looping: bool = False
 
 
-_LOG_NAME = re.compile(r"^phase-(?P<t>.+)-\d{8}-\d{6}(?:-\d+)?\.log$", re.IGNORECASE)
+_LOG_NAME = re.compile(r"^phase-(?P<t>.+)-(?P<stamp>\d{8}-\d{6})(?:-(?P<seq>\d+))?\.log$", re.IGNORECASE)
 
 
 def _compaction_mark(line: str) -> tuple[bool, str | None]:
@@ -416,16 +416,23 @@ def compaction_summary(log_dir: str, target: str = "") -> dict[str, CompactionRo
     if not log_dir or not os.path.isdir(log_dir):
         return rows
     prefix = f"phase-{git_module.safe_name(target)}-" if target else "phase-"
+    matched: list[tuple[str, re.Match[str]]] = []
     try:
-        names = sorted((e.name for e in os.scandir(log_dir) if e.is_file()
-                        and e.name.lower().startswith(prefix.lower()) and e.name.lower().endswith(".log")),
-                       key=str.lower)
+        for e in os.scandir(log_dir):
+            if e.is_file() and e.name.lower().startswith(prefix.lower()) and e.name.lower().endswith(".log"):
+                m = _LOG_NAME.match(e.name)
+                if m is not None:
+                    matched.append((e.name, m))
     except OSError:
         return rows
-    for name in names:
-        m = _LOG_NAME.match(name)
-        if not m:
-            continue
+    matched.sort(
+        key=lambda item: (
+            item[1].group("stamp"),
+            int(item[1].group("seq")) if item[1].group("seq") else 1,
+            item[0].lower(),
+        )
+    )
+    for name, m in matched:
         t = m.group("t")
         n, state = 0, ""
         try:
