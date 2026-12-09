@@ -43,7 +43,8 @@ try {
     foreach ($k in @('git commit -m x', 'git status > out.txt', 'git log $(Remove-Item x)', 'git show `whoami`',
                      'git log; git push', 'Remove-Item -Recurse .; git status', "git status`ngit push",
                      'git diff --output=x', 'git diff --output x', 'git log --output=x', 'git show --output=x',
-                     'git diff "--output=x"', 'git diff --"output"=x')) {
+                     'git diff "--output=x"', 'git diff --"output"=x',
+                     'git diff \--output=x', 'git diff \--output x', 'git log \--output=x', 'git show \--output=x')) {
         Test-Case "refused : $($k -replace "`n", '\n')" ([regex]::IsMatch($k, $rule)) 'False'
     }
     foreach ($k in @('git diff --output-indicator-new=+', 'git diff --output-indicator-old=-',

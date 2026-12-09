@@ -1,4 +1,4 @@
-# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
+﻿# PhaseKit — shared functions. Dot-sourced by bin/phasekit.ps1, so everything here
 # runs in that script's scope and $script: variables are shared with it.
 
 $ErrorActionPreference = 'Stop'
@@ -2328,7 +2328,7 @@ $script:_AgySqTok = (
     '|-[^-' + $script:_AgyBad + $script:_AgySq + '\\][^' + $script:_AgyBad + $script:_AgySq + ']*)?' + $script:_AgySq
 )
 $script:_AgyToken = (
-    '(([^- \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + ']' +
+    '(([^- \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + '\\]' +
     '|-[^- \t' + $script:_AgyBad + $script:_AgyDq + $script:_AgySq + '\\]' +
     '|--' + $script:_AgyDdBody + ')' + $script:_AgyTail +
     '|-|--(o|ou|out|outp|outpu)?|' + $script:_AgyDqTok + '|' + $script:_AgySqTok + ')'

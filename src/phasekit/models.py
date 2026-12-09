@@ -155,7 +155,7 @@ _AGY_SQ_TOK = (
     rf"|-[^-{_AGY_BAD}{_AGY_SQ}\\][^{_AGY_BAD}{_AGY_SQ}]*)?{_AGY_SQ}"
 )
 _AGY_TOKEN = (
-    rf"(([^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}]|-[^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]|--{_AGY_DD_BODY}){_AGY_TAIL}"
+    rf"(([^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]|-[^- \t{_AGY_BAD}{_AGY_DQ}{_AGY_SQ}\\]|--{_AGY_DD_BODY}){_AGY_TAIL}"
     rf"|-|--(o|ou|out|outp|outpu)?|{_AGY_DQ_TOK}|{_AGY_SQ_TOK})"
 )
 AGY_READ_ONLY_SEGMENT = (
