@@ -207,9 +207,11 @@ keeps the machine from going to sleep on its own while `phasekit auto` runs, and
 when the process ends: Windows' `SetThreadExecutionState`, `caffeinate` on macOS,
 `systemd-inhibit` on Linux. Only idle sleep is held off; closing the lid or choosing Sleep
 still works, so leave a laptop on its charger. And whether or not it is set, a gate that
-failed while the machine was asleep (a jump of the wall clock of half a minute or more) is
-run again, up to three times, without touching its `retries` and without a fix round; the
-output says so on a `SLEPT` line.
+failed while the machine was asleep for half a minute or more is run again, up to three
+times, without touching its `retries` and without a fix round; the output says so on a
+`SLEPT` line. Sleep is read from the system's own clocks (one that stops while the machine
+sleeps, one that does not), so a clock set by hand does not count; the stall guard and the
+loop guard leave the same sleep out of the time they measure.
 
 A reboot is not the only way a process dies, though, and a logon task only helps if
 somebody logs on. Nobody does that over a weekend, so a run left alone wants the other

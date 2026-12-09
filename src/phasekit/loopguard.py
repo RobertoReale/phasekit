@@ -23,11 +23,11 @@ import time
 from dataclasses import dataclass, field
 from stat import S_ISREG
 
+from phasekit import clock, streams
 from phasekit import git as git_module
 from phasekit import prompt as prompt_module
-from phasekit import streams
 from phasekit.config import Config
-from phasekit.gates import SuspendTracker, write_host
+from phasekit.gates import write_host
 from phasekit.usage import NOTE_MARKER, net_double
 
 # Claude Code caps a hook's plain output at 10,000 characters, and over that the context gets a
@@ -181,14 +181,12 @@ class LoopGuard:
     pairs: int = 0
     stretches: int = 0
     idle_seconds: float = 0.0
-    segment_start: float | None = None
+    segment_start: float | None = None  # wall time, for what shows it
+    segment_awake: float | None = None  # clock.awake() at segment_start: a segment's time leaves out sleep
     last_check: float | None = None
     action: str = ""  # what the guard asked for in this attempt: "loop" or "idle"
     looping: bool = False  # acting, until the tree changes
     prompt_files: list[str] = field(default_factory=list)
-    sleep_tracker: SuspendTracker = field(
-        default_factory=lambda: SuspendTracker(time.time(), time.monotonic())
-    )
 
 
 GUARD: LoopGuard | None = None  # $script:LoopGuard: the run in progress
@@ -208,8 +206,15 @@ def begin_segment(guard: LoopGuard | None, started_at: float) -> None:
         return
     guard.action = ""
     guard.segment_start = started_at
+    guard.segment_awake = clock.awake()
     guard.last_check = None
-    guard.sleep_tracker.reset(started_at, time.monotonic())
+
+
+def _segment_seconds(guard: LoopGuard) -> float:
+    """How long the current segment has run with the machine awake."""
+    if guard.segment_awake is None:
+        return 0.0
+    return max(0.0, clock.awake() - guard.segment_awake)
 
 
 def end_segment(guard: LoopGuard | None) -> None:
@@ -217,10 +222,9 @@ def end_segment(guard: LoopGuard | None) -> None:
     if guard is None or not guard.segment_start:
         return
     if not guard.action:
-        now = time.time()
-        guard.sleep_tracker.step(now, time.monotonic())
-        guard.idle_seconds += max(0.0, (now - guard.segment_start) - guard.sleep_tracker.slept)
+        guard.idle_seconds += _segment_seconds(guard)
     guard.segment_start = None
+    guard.segment_awake = None
 
 
 def reset_loop_guard(guard: LoopGuard | None) -> None:
@@ -230,7 +234,6 @@ def reset_loop_guard(guard: LoopGuard | None) -> None:
     guard.last_compact_print = None
     guard.compactions = guard.pairs = guard.stretches = 0
     guard.idle_seconds = 0.0
-    guard.sleep_tracker.reset(time.time(), time.monotonic())
 
 
 def write_loop_guard_mark(guard: LoopGuard | None, state: str) -> None:
@@ -247,9 +250,8 @@ def set_loop_guard_progress(guard: LoopGuard, fingerprint: str) -> None:
     guard.pairs = guard.stretches = 0
     guard.idle_seconds = 0.0
     if guard.segment_start:
-        now = time.time()
-        guard.segment_start = now
-        guard.sleep_tracker.reset(now, time.monotonic())
+        guard.segment_start = time.time()
+        guard.segment_awake = clock.awake()
     if guard.looping:
         guard.looping = False
         write_loop_guard_mark(guard, "working")
@@ -282,8 +284,6 @@ def step_watch(guard: LoopGuard, now: float | None = None) -> str:
     if not guard.no_progress_minutes > 0 or not guard.segment_start:
         return ""
     at = time.time() if now is None else now
-    mono = time.monotonic()
-    guard.sleep_tracker.step(at, mono)
     every = max(1.0, min(30.0, guard.no_progress_minutes * 6))
     if guard.last_check and at - guard.last_check < every:
         return ""
@@ -292,12 +292,12 @@ def step_watch(guard: LoopGuard, now: float | None = None) -> str:
     if fingerprint != guard.print:
         set_loop_guard_progress(guard, fingerprint)
         return ""
-    worked = guard.idle_seconds + max(0.0, (at - guard.segment_start) - guard.sleep_tracker.slept)
+    worked = guard.idle_seconds + _segment_seconds(guard)
     if worked / 60 < guard.no_progress_minutes:
         return ""
     guard.idle_seconds = 0.0
     guard.segment_start = at
-    guard.sleep_tracker.reset(at, mono)
+    guard.segment_awake = clock.awake()
     guard.stretches += 1
     return "idle"
 

@@ -23,12 +23,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from phasekit import clock
 from phasekit.config import Config, _is_rooted, parse_datetime, ps_str, ps_truthy
 from phasekit.git import git, main_branch
 from phasekit.models import SequenceError, auto_sequence
@@ -491,80 +490,37 @@ def gate_changes(config: Config) -> list[str] | None:
         return None
 
 
-# A gate the machine slept through: how long a gap in the wall clock counts as a suspension, and
-# how many times such a gate is run again before its failure stands.
+# A gate the machine slept through: how long a suspension has to last to count, and how many
+# times such a gate is run again before its failure stands.
 SUSPEND_MIN_SECONDS = 30.0
 SUSPEND_RERUNS = 3
-SLEEP_JUMP_MIN_SECONDS = 15.0
-
-
-@dataclass
-class SuspendTracker:
-    """Tracks accumulated system sleep jumps across (wall, monotonic) clock samples."""
-
-    wall_last: float
-    mono_last: float
-    min_jump: float = SLEEP_JUMP_MIN_SECONDS
-    slept: float = 0.0
-
-    def step(self, wall_now: float, mono_now: float) -> float:
-        """Advance clocks, credit jumps >= min_jump as sleep, and return the jump or 0.0."""
-        gap = (wall_now - self.wall_last) - (mono_now - self.mono_last)
-        self.wall_last = wall_now
-        self.mono_last = mono_now
-        if gap >= self.min_jump:
-            self.slept += gap
-            return gap
-        return 0.0
-
-    def reset(self, wall_now: float, mono_now: float) -> None:
-        """Reset accumulated sleep and anchor clocks at the new sample."""
-        self.wall_last = wall_now
-        self.mono_last = mono_now
-        self.slept = 0.0
 
 
 class SuspendWatch:
     """
-    How long the machine was suspended (sleep, hibernation) while a command ran: a thread that
-    wakes every few seconds and adds up every jump of the wall clock well past its interval.
-    A clock set by hand counts too; the worst it costs is one more run of a gate.
+    How long the machine was suspended (sleep, hibernation) while a command ran: how much more
+    a clock that counts sleep advanced than one that does not (phasekit.clock), when that is at
+    least SUSPEND_MIN_SECONDS. A clock set by hand does not count.
     For tests only (tests/README.md): PHASEKIT_TEST_SUSPEND=<seconds> reports that suspension.
     """
 
-    TICK = 2.0
-
     def __init__(self) -> None:
         self.slept = 0.0
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._watch, name="phasekit-suspend-watch", daemon=True)
-        self._wall_last: float | None = None
-        self._mono_last: float | None = None
+        self._start = (0.0, 0.0)
 
     def __enter__(self) -> SuspendWatch:
-        self._wall_last = time.time()
-        self._mono_last = time.monotonic()
-        self._thread.start()
+        self._start = (clock.with_sleep(), clock.awake())
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        self._stop.set()
-        self._thread.join(timeout=5)
+        with_sleep, awake = self._start
+        gap = (clock.with_sleep() - with_sleep) - (clock.awake() - awake)
+        if gap >= SUSPEND_MIN_SECONDS:
+            self.slept += gap
         fake = os.environ.get("PHASEKIT_TEST_SUSPEND")
         if fake:
             with contextlib.suppress(ValueError):
                 self.slept += float(fake)
-
-    def _watch(self) -> None:
-        wall_last = self._wall_last if self._wall_last is not None else time.time()
-        mono_last = self._mono_last if self._mono_last is not None else time.monotonic()
-        tracker = SuspendTracker(wall_last, mono_last, min_jump=SUSPEND_MIN_SECONDS)
-        while True:
-            stopped = self._stop.wait(self.TICK)
-            tracker.step(time.time(), time.monotonic())
-            self.slept = tracker.slept
-            if stopped:
-                break
 
 
 def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = False) -> int:

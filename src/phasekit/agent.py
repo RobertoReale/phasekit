@@ -21,8 +21,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from phasekit import accounts, loopguard, streams
-from phasekit.gates import SuspendTracker, write_host
+from phasekit import accounts, clock, loopguard, streams
+from phasekit.gates import write_host
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import AgentCommand, command_line, convert_to_agent_command
 from phasekit.plan import tail_lines
@@ -437,43 +437,33 @@ def start_stall_guard(log_path: str, minutes: float, since: float | None = None,
     guard = StallGuard(stop=threading.Event())
 
     def watch() -> None:
-        started = time.time()
-        tracker = SuspendTracker(started, time.monotonic())
-        prev_mtime: float | None = None
-        prev_size: int | None = None
+        # Silence is measured on a clock that stops while the machine sleeps (phasekit.clock):
+        # a night asleep is not an agent that went quiet.
+        last_growth = clock.awake()
+        seen: tuple[int, int] | None = None
         if os.path.exists(log_path):
             with contextlib.suppress(OSError):
                 st = os.stat(log_path)
-                prev_mtime = st.st_mtime
-                prev_size = st.st_size
-        last = started
-        slept_at_last = 0.0
+                seen = (st.st_size, st.st_mtime_ns)
         poll = max(0.5, min(15.0, minutes * 60 / 6))
         while not guard.stop.is_set():
             if guard.stop.wait(round(poll * 1000) / 1000):  # Start-Sleep -Milliseconds ([int] ...)
                 break
-            now = time.time()
-            gap = tracker.step(now, time.monotonic())
             limit = minutes
             if os.path.exists(log_path):
                 with contextlib.suppress(OSError):
                     st = os.stat(log_path)
-                    if prev_mtime is None or st.st_mtime > prev_mtime or st.st_size != prev_size:
-                        prev_mtime = st.st_mtime
-                        prev_size = st.st_size
-                        stamp = now if st.st_mtime > now + 60.0 else st.st_mtime
-                        candidate = max(last, stamp)
-                        if candidate > last:
-                            last = candidate
-                            before_sleep = gap > 0 and candidate <= now - gap
-                            slept_at_last = tracker.slept - gap if before_sleep else tracker.slept
+                    now_seen = (st.st_size, st.st_mtime_ns)
+                    if now_seen != seen:
+                        seen = now_seen
+                        last_growth = clock.awake()
                 try:
                     tail = "\n".join(_tail(log_path, 2))
                 except OSError:
                     tail = ""
                 if re.search(AGY_IDLE_PATTERN, tail, re.IGNORECASE):
                     limit = minutes / 5
-            elapsed = max(0.0, (now - last) - (tracker.slept - slept_at_last))
+            elapsed = clock.awake() - last_growth
             if elapsed / 60 < limit:
                 continue
             guard.stalled = True
