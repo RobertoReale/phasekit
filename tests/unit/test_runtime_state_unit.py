@@ -21,7 +21,7 @@ from phasekit import streams as streams_module
 
 
 def test_limit_text_single_canonical_implementation() -> None:
-    assert cli_module.limit_text is plan_module.limit_text
+    assert "limit_text" not in vars(cli_module)  # the CLI calls plan's, it has no copy of its own
     assert plan_module.limit_text(None, 10) == ""
     assert plan_module.limit_text("short", 10) == "short"
     assert plan_module.limit_text("abcdefghij", 5) == "abcd…"

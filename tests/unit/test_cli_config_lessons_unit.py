@@ -17,6 +17,7 @@ from phasekit import accounts as accounts_module
 from phasekit import auto as auto_module
 from phasekit import cli
 from phasekit import config as config_module
+from phasekit import forecast as forecast_module
 from phasekit import gates as gates_module
 from phasekit import lessons as lessons_module
 from phasekit import review as review_module
@@ -50,7 +51,7 @@ def test_run_account_honors_explicit_config_when_cwd_has_none(tmp_path: Path, mo
 
     lines: list[str] = []
     monkeypatch.setattr(gates_module, "write_host", lambda msg: lines.append(msg))
-    monkeypatch.setattr(cli.forecast_module, "format_account_lines", lambda *a, **k: [])
+    monkeypatch.setattr(forecast_module,"format_account_lines", lambda *a, **k: [])
 
     args = argparse.Namespace(
         phase=None, item=None, config=str(cfg_path), date_format=None, live=False,

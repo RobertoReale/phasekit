@@ -19,6 +19,7 @@ from phasekit import config as config_module
 from phasekit import forecast as forecast_module
 from phasekit import git as git_module
 from phasekit import loopguard as loopguard_module
+from phasekit import models as models_module
 from phasekit import resilience as resilience_module
 from phasekit import streams as streams_module
 from phasekit import usage as usage_module
@@ -221,11 +222,11 @@ def test_subprocess_timeout_handling_in_accounts_and_cli(tmp_path: Path, monkeyp
     assert lines == ["agy models timed out after 60s"]
 
     monkeypatch.setattr(
-        cli_module.models_module,
+        models_module,
         "convert_to_agent_command",
         lambda *_a, **_kw: SimpleNamespace(exe="agy", args=["--version"]),
     )
-    monkeypatch.setattr(cli_module.models_module, "command_line", lambda exe, args: [exe, *args])
+    monkeypatch.setattr(models_module, "command_line", lambda exe, args: [exe, *args])
     finding = cli_module._live_finding(cfg, [cli_module.NamedModel("reviewModel", "agy:gemini-fake")], "agy")
     assert finding.level == "error"
     assert finding.where == "-Live agy:gemini-fake"

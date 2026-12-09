@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib
 import os
 import platform
 import re
@@ -24,7 +23,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from phasekit import config as config_module
 
@@ -35,56 +34,9 @@ if TYPE_CHECKING:
     from phasekit import plan as plan_module
     from phasekit import run as run_module
     from phasekit import usage as usage_module
-    from phasekit.plan import limit_text as limit_text
 
-_LAZY_SUBMODULES: dict[str, str] = {
-    "accounts_module": "phasekit.accounts",
-    "agent_module": "phasekit.agent",
-    "auto_module": "phasekit.auto",
-    "forecast_module": "phasekit.forecast",
-    "gates_module": "phasekit.gates",
-    "git_module": "phasekit.git",
-    "lessons_module": "phasekit.lessons",
-    "limits_module": "phasekit.limits",
-    "loopguard_module": "phasekit.loopguard",
-    "models_module": "phasekit.models",
-    "plan_module": "phasekit.plan",
-    "prompt_module": "phasekit.prompt",
-    "resilience_module": "phasekit.resilience",
-    "review_module": "phasekit.review",
-    "run_module": "phasekit.run",
-    "scaffold_module": "phasekit.scaffold",
-    "streams_module": "phasekit.streams",
-    "usage_module": "phasekit.usage",
-}
-
-if not TYPE_CHECKING:
-    def __getattr__(name: str) -> Any:
-        if name in _LAZY_SUBMODULES:
-            mod = importlib.import_module(_LAZY_SUBMODULES[name])
-            globals()[name] = mod
-            return mod
-        if name in ("PauseState", "pause_state"):
-            mod = importlib.import_module("phasekit.resilience")
-            val = getattr(mod, name)
-            globals()[name] = val
-            return val
-        if name == "set_machine_awake":
-            mod = importlib.import_module("phasekit.limits")
-            val = mod.set_machine_awake
-            globals()[name] = val
-            return val
-        if name == "HELP_TEXT":
-            mod = importlib.import_module("phasekit.helptext")
-            val = mod.HELP_TEXT
-            globals()[name] = val
-            return val
-        if name == "limit_text":
-            mod = importlib.import_module("phasekit.plan")
-            val = mod.limit_text
-            globals()[name] = val
-            return val
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+# Every handler imports the other modules it needs itself, when it runs, so a quick command
+# (`--version`) does not pay for loading them all (test_cli_version_skips_heavy_submodule_imports).
 
 # The other names the pwsh command switch accepts. `help` is also what a missing or unknown
 # command runs, as in pwsh (its `default` branch).

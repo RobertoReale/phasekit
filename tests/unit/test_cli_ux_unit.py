@@ -15,6 +15,7 @@ import pytest
 from phasekit import accounts as accounts_module
 from phasekit import cli as cli_module
 from phasekit import config as config_module
+from phasekit import git as git_module
 from phasekit import helptext as helptext_module
 from phasekit import limits as limits_module
 from phasekit import resilience as resilience_module
@@ -162,12 +163,12 @@ def test_run_status_formats_all_three_dates_with_date_format(tmp_path: Path, mon
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(cli_module.git_module, "current_branch", lambda _cfg: "main")
+    monkeypatch.setattr(git_module, "current_branch", lambda _cfg: "main")
 
-    monkeypatch.setattr(cli_module.git_module, "dirty_lines", lambda _cfg: SimpleNamespace(lines=[]))
-    monkeypatch.setattr(cli_module.git_module, "process_count", lambda _name: 0)
+    monkeypatch.setattr(git_module, "dirty_lines", lambda _cfg: SimpleNamespace(lines=[]))
+    monkeypatch.setattr(git_module, "process_count", lambda _name: 0)
     monkeypatch.setattr(
-        cli_module.accounts_module,
+        accounts_module,
         "active_account",
         lambda: accounts_module.Account("main", str(tmp_path / ".claude"), chosen=False),
     )

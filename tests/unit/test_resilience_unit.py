@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from phasekit import auto as auto_module
 from phasekit import cli, config as config_module
 from phasekit import limits, resilience, review, run as run_module
 
@@ -116,7 +117,7 @@ def test_cli_skips_wake_lock_when_keep_awake_is_false_or_dry_run(tmp_path: Path,
     calls: list[bool] = []
     monkeypatch.setattr(resilience, "acquire_wake_lock", lambda **kwargs: calls.append(True) or True)
     monkeypatch.setattr(run_module, "invoke_run", lambda mode, phase, opts: 0)
-    monkeypatch.setattr(cli.auto_module, "invoke_auto", lambda opts: 0)
+    monkeypatch.setattr(auto_module, "invoke_auto", lambda opts: 0)
     monkeypatch.setattr(review, "review", lambda cfg, phase: review.ReviewResult("PASS", "", ""))
 
     def make_args(**overrides: object) -> argparse.Namespace:
