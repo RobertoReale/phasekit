@@ -691,3 +691,35 @@ def test_logs_follow_handles_partial_lines_split_utf8_and_invalid_journal_bytes(
     if phasekit.impl == "python":
         assert "😀 done" in out_text, out_text
     assert out_text.count("10:00:01  entry") == 1, out_text
+
+
+@pytest.mark.area("streams")
+def test_logs_follow_shows_early_stop_note_without_phase_log(empty_repo, phasekit):
+    logs = setup_logs_repo(empty_repo)
+    full_env = phasekit.environment()
+    guard_fakes(full_env)
+    proc = subprocess.Popen(
+        phasekit.command + ["logs", "-Follow"],
+        cwd=phasekit.cwd,
+        env=full_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(2.0)
+        write(logs / "auto-progress.log", "10:00:00  A.1 : could not start: dirty\n")
+        stop = logs / "auto-stopped.txt"
+        write(stop, "A.1 could not start: working tree is dirty\n")
+        future = time.time() + 15.0
+        os.utime(stop, (future, future))
+        out_bytes, err_bytes = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+    out_text = decode_stdout(phasekit.impl, out_bytes)
+    err_text = decode_stdout(phasekit.impl, err_bytes)
+    assert proc.returncode == 1, f"stdout={out_text!r}\nstderr={err_text!r}"
+    assert "working tree is dirty" in out_text, out_text
+    assert "No log appeared in 60s" not in out_text, out_text

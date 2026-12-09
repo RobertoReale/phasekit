@@ -169,3 +169,76 @@ def test_invoke_logs_resets_stream_clock(tmp_path: Path, monkeypatch) -> None:
     assert streams.invoke_logs(cfg) == 0
     assert any("08:15:00  DONE  turns=2" in s for s in said), said
     assert not any("23:59:59" in s for s in said), said
+
+
+def test_watch_logs_reports_early_stop_without_phase_log(tmp_path: Path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path)
+    log_dir = Path(cfg.log_dir)
+    said: list[str] = []
+    monkeypatch.setattr(streams, "_say", said.append)
+
+    polls = 0
+
+    def fake_sleep(_sec: float) -> None:
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            (log_dir / "auto-progress.log").write_text("10:00:00  A.1 : could not start: dirty tree\n", encoding="utf-8")
+            stop = log_dir / "auto-stopped.txt"
+            stop.write_text("A.1 could not start: working tree is dirty\n", encoding="utf-8")
+            future = time.time() + 10.0
+            os.utime(stop, (future, future))
+
+    monkeypatch.setattr(streams.time, "sleep", fake_sleep)
+
+    assert streams.watch_logs(cfg) == 1
+    assert any("could not start: dirty tree" in s for s in said), said
+    assert any("working tree is dirty" in s for s in said), said
+    assert not any("No log appeared in 60s" in s for s in said), said
+
+
+def test_watch_logs_waits_past_60s_while_runner_is_alive(tmp_path: Path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path)
+    log_dir = Path(cfg.log_dir)
+    said: list[str] = []
+    monkeypatch.setattr(streams, "_say", said.append)
+
+    clock = [1000.0]
+    monkeypatch.setattr(streams.time, "time", lambda: clock[0])
+    monkeypatch.setattr(streams, "_runner_alive_here", lambda _c: True)
+
+    polls = 0
+
+    def fake_sleep(_sec: float) -> None:
+        nonlocal polls
+        polls += 1
+        clock[0] += 40.0
+        if polls == 2:
+            # 80s elapsed, still alive: phase log now appears and finishes cleanly.
+            (log_dir / "phase-A.1-20260610-090000.log").write_text(
+                '{"type":"result","subtype":"success","num_turns":1}\n', encoding="utf-8",
+            )
+        elif polls == 3:
+            done = log_dir / "auto-finished.txt"
+            done.write_text("Done.\n", encoding="utf-8")
+            os.utime(done, (clock[0] + 5.0, clock[0] + 5.0))
+
+    monkeypatch.setattr(streams.time, "sleep", fake_sleep)
+
+    assert streams.watch_logs(cfg) == 0
+    assert not any("No log appeared in 60s" in s for s in said), said
+    assert any("Done." in s for s in said), said
+
+
+def test_watch_logs_times_out_after_60s_when_no_runner_or_log(tmp_path: Path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path)
+    said: list[str] = []
+    monkeypatch.setattr(streams, "_say", said.append)
+
+    clock = [1000.0]
+    monkeypatch.setattr(streams.time, "time", lambda: clock[0])
+    monkeypatch.setattr(streams, "_runner_alive_here", lambda _c: False)
+    monkeypatch.setattr(streams.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + 35.0))
+
+    assert streams.watch_logs(cfg) == 1
+    assert any("No log appeared in 60s" in s for s in said), said

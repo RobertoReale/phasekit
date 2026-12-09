@@ -1953,6 +1953,57 @@ function Get-NewestLog {
         Sort-Object CreationTime -Descending | Select-Object -First 1
 }
 
+function Test-WatchEndMarker {
+    param([string] $StopFile, [string] $DoneFile, [datetime] $StartedAt)
+    foreach ($marker in @($StopFile, $DoneFile)) {
+        try {
+            if ((Test-Path -LiteralPath $marker) -and (Get-Item -LiteralPath $marker).LastWriteTime -gt $StartedAt) {
+                Write-Host ''
+                Get-Content -LiteralPath $marker | ForEach-Object {
+                    Write-Host "  $_" -ForegroundColor $(if ($marker -eq $DoneFile) { 'Green' } else { 'Red' })
+                }
+                Write-Host ''
+                return $(if ($marker -eq $DoneFile) { 0 } else { 1 })
+            }
+        }
+        catch { }
+    }
+    return $null
+}
+
+function Read-WatchJournal {
+    param([string] $Journal, [long] $Offset)
+    $advanced = $false
+    if (Test-Path -LiteralPath $Journal) {
+        $jlen = (Get-Item -LiteralPath $Journal).Length
+        # A new sequence truncates it. Reading on from the old offset would
+        # start halfway through the first line of the new run.
+        if ($jlen -lt $Offset) { $Offset = 0L }
+        if ($jlen -gt $Offset) {
+            $jfs = [System.IO.File]::Open($Journal, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                                          [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            try {
+                [void] $jfs.Seek($Offset, [System.IO.SeekOrigin]::Begin)
+                $buf = New-Object byte[] ([int][Math]::Min($jlen - $Offset, 256KB))
+                $n = $jfs.Read($buf, 0, $buf.Length)
+                $cut = if ($n -gt 0) { [Array]::LastIndexOf($buf, [byte] 10, $n - 1) } else { -1 }
+                # Only up to the last newline: the writer may be mid-line, and
+                # half a line shown now is a whole line lost later.
+                if ($cut -ge 0) {
+                    $Offset += $cut + 1
+                    $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $cut)
+                    foreach ($l in ($text -split "`n")) {
+                        if ($l.Trim()) { Write-Host ("  | " + $l.TrimEnd([char] 13)) -ForegroundColor DarkCyan }
+                    }
+                    $advanced = $true
+                }
+            }
+            finally { $jfs.Dispose() }
+        }
+    }
+    return [pscustomobject]@{ offset = $Offset; advanced = $advanced }
+}
+
 function Watch-Logs {
     <#
         Follows the run as it happens, across phases.
@@ -1987,11 +2038,24 @@ function Watch-Logs {
         $journalAt = (Get-Item $journal).Length
     }
 
-    # A detached launch gets here before the child has opened its first log.
+    # A detached launch gets here before the child has opened its first phase log.
     $current = Get-NewestLog -LogDir $Config.logDir
+    $lastLife = $startedAt
     while (-not $current) {
+        $jr = Read-WatchJournal -Journal $journal -Offset $journalAt
+        $journalAt = $jr.offset
+        if ($jr.advanced) { $lastLife = Get-Date }
+        $current = Get-NewestLog -LogDir $Config.logDir
+        if ($current) { break }
+        $ended = Test-WatchEndMarker -StopFile $stopFile -DoneFile $doneFile -StartedAt $startedAt
+        if ($null -ne $ended) { return $ended }
+        $runner = Get-RunnerState -Config $Config
+        if ($runner -and $runner.here -and $runner.alive) { $lastLife = Get-Date }
+        elseif (((Get-Date) - $lastLife).TotalSeconds -gt 60) {
+            Write-Host 'No log appeared in 60s — the run never started.' -ForegroundColor Red
+            return 1
+        }
         Start-Sleep -Seconds 1
-        if (((Get-Date) - $startedAt).TotalSeconds -gt 60) { Write-Host 'No log appeared in 60s — the run never started.' -ForegroundColor Red; return 1 }
         $current = Get-NewestLog -LogDir $Config.logDir
     }
 
@@ -2050,48 +2114,18 @@ function Watch-Logs {
                 $newest = Get-NewestLog -LogDir $Config.logDir
                 if ($newest -and $newest.CreationTime -gt $createdAt) { $rollTo = $newest; break }
 
-                foreach ($marker in @($stopFile, $doneFile)) {
-                    if ((Test-Path $marker) -and (Get-Item $marker).LastWriteTime -gt $startedAt) {
-                        Write-Host ''
-                        Get-Content -LiteralPath $marker | ForEach-Object {
-                            Write-Host "  $_" -ForegroundColor $(if ($marker -eq $doneFile) { 'Green' } else { 'Red' })
-                        }
-                        Write-Host ''
-                        return $(if ($marker -eq $doneFile) { 0 } else { 1 })
-                    }
-                }
+                $ended = Test-WatchEndMarker -StopFile $stopFile -DoneFile $doneFile -StartedAt $startedAt
+                if ($null -ne $ended) { return $ended }
 
                 # The gates, the merge and the push happen without the agent, so none of
                 # them reach a phase log. The sequence writes them to its own journal, and
                 # this is where they get shown: in the gap between one phase log ending and
                 # the next one being created, which is exactly when they happen.
-                if (Test-Path $journal) {
-                    $jlen = (Get-Item $journal).Length
-                    # A new sequence truncates it. Reading on from the old offset would
-                    # start halfway through the first line of the new run.
-                    if ($jlen -lt $journalAt) { $journalAt = 0 }
-                    if ($jlen -gt $journalAt) {
-                        $jfs = [System.IO.File]::Open($journal, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
-                                                      [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
-                        try {
-                            [void] $jfs.Seek($journalAt, [System.IO.SeekOrigin]::Begin)
-                            $buf = New-Object byte[] ([int][Math]::Min($jlen - $journalAt, 256KB))
-                            $n = $jfs.Read($buf, 0, $buf.Length)
-                            $cut = if ($n -gt 0) { [Array]::LastIndexOf($buf, [byte] 10, $n - 1) } else { -1 }
-                            # Only up to the last newline: the writer may be mid-line, and
-                            # half a line shown now is a whole line lost later.
-                            if ($cut -ge 0) {
-                                $journalAt += $cut + 1
-                                $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $cut)
-                                foreach ($l in ($text -split "`n")) {
-                                    if ($l.Trim()) { Write-Host ("  | " + $l.TrimEnd([char] 13)) -ForegroundColor DarkCyan }
-                                }
-                                $lastData = Get-Date
-                                $lastNotice = Get-Date
-                            }
-                        }
-                        finally { $jfs.Dispose() }
-                    }
+                $jr = Read-WatchJournal -Journal $journal -Offset $journalAt
+                $journalAt = $jr.offset
+                if ($jr.advanced) {
+                    $lastData = Get-Date
+                    $lastNotice = Get-Date
                 }
 
                 # Silence is still possible - a usage-limit wait writes nothing anywhere.

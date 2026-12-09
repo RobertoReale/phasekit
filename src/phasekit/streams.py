@@ -672,22 +672,60 @@ def _read_marker(path: str) -> list[str]:
         return []
 
 
-def _wait_for_first_log(log_dir: str, started_at: float) -> str | None:
-    current = newest_log(log_dir)
+def _check_end_marker(stop_file: str, done_file: str, started_at: float) -> int | None:
+    for marker in (stop_file, done_file):
+        try:
+            if os.path.exists(marker) and os.path.getmtime(marker) > started_at:
+                _say("")
+                for line in _read_marker(marker):
+                    _say(f"  {line}")
+                _say("")
+                return 0 if marker == done_file else 1
+        except OSError:
+            pass
+    return None
+
+
+def _runner_alive_here(config: Config) -> bool:
+    from phasekit.auto import runner_state
+
+    state = runner_state(config)
+    return bool(state and state.here and state.alive)
+
+
+def _wait_for_first_log(config: Config, stop_file: str, done_file: str, journal: str,
+                        journal_at: int, started_at: float) -> tuple[str | None, int, int | None]:
+    current = newest_log(config.log_dir)
+    last_life = started_at
     while not current:
-        time.sleep(1)
-        if time.time() - started_at > 60:
+        if os.path.exists(journal):
+            journal_at, advanced = _follow_journal(journal, journal_at)
+            if advanced:
+                last_life = time.time()
+        current = newest_log(config.log_dir)
+        if current:
+            break
+        ended = _check_end_marker(stop_file, done_file, started_at)
+        if ended is not None:
+            return None, journal_at, ended
+        if _runner_alive_here(config):
+            last_life = time.time()
+        elif time.time() - last_life > 60:
             _say("No log appeared in 60s — the run never started.")
-            return None
-        current = newest_log(log_dir)
-    return current
+            return None, journal_at, 1
+        time.sleep(1)
+        current = newest_log(config.log_dir)
+    return current, journal_at, None
 
 
 def _watch_logs_loop(config: Config, stop_file: str, done_file: str, journal: str,
                      journal_at: int, started_at: float) -> int:
-    current = _wait_for_first_log(config.log_dir, started_at)
-    if not current:
-        return 1
+    current, journal_at, early_code = _wait_for_first_log(
+        config, stop_file, done_file, journal, journal_at, started_at,
+    )
+    if early_code is not None:
+        return early_code
+    assert current is not None
 
     tail = 40
     last_data = last_notice = time.time()
@@ -723,13 +761,9 @@ def _watch_logs_loop(config: Config, stop_file: str, done_file: str, journal: st
                 if newest and creation_time(os.stat(newest)) > created_at:
                     roll_to = newest
                     break
-                for marker in (stop_file, done_file):
-                    if os.path.exists(marker) and os.path.getmtime(marker) > started_at:
-                        _say("")
-                        for line in _read_marker(marker):
-                            _say(f"  {line}")
-                        _say("")
-                        return 0 if marker == done_file else 1
+                ended = _check_end_marker(stop_file, done_file, started_at)
+                if ended is not None:
+                    return ended
                 if os.path.exists(journal):
                     journal_at, advanced = _follow_journal(journal, journal_at)
                     if advanced:
