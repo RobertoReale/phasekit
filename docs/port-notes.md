@@ -1468,9 +1468,12 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     of a target decides.
   - The hook's command is the implementation's own: `pwsh -NoProfile [-ExecutionPolicy Bypass]
     -File <bin/phasekit.ps1>` or `<python> -m phasekit`, then `context-notice "<target>"
-    compact|resume -Config "<phasekit.json>"`, paths with forward slashes. The source comes as an
-    argument, one hook entry per matcher, because reading the hook's stdin could hang a run by
-    hand or a test whose stdin never closes.
+    compact|resume -Config "<phasekit.json>"`, quoted for a POSIX shell (Claude Code runs a hook's
+    command in `sh` on macOS and Linux and in Git Bash on Windows; Python quotes it with
+    `shlex.join`), paths with forward slashes, since Git Bash strips backslashes. A Windows host
+    with only PowerShell (no Git Bash) is not supported, in either implementation. The source
+    comes as an argument, one hook entry per matcher, because reading the hook's stdin could hang
+    a run by hand or a test whose stdin never closes.
 - **Deviations from the task's text:**
   - **The cut.** The task says the notes are cut at 30,000 characters. Claude Code caps a hook's
     plain output at 10,000 characters and replaces anything longer with a file path and a

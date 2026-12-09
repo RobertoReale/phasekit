@@ -17,7 +17,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -155,12 +154,20 @@ def context_hook_settings(config: Config, target: str) -> str:
     context notice after every compaction ("compact") and every resume ("resume")
     (https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction). Hooks from
     --settings are added to the project's own, which stay as they are.
+
+    Claude Code hands a hook's command to a shell: `sh -c` on macOS and Linux, Git Bash on
+    Windows (https://code.claude.com/docs/en/hooks). So the command is quoted for a POSIX shell
+    everywhere, and on Windows its paths have forward slashes, which Git Bash keeps (it strips
+    backslashes). A Windows host with no Git Bash, where Claude Code falls back to PowerShell,
+    is not supported, as with the PowerShell implementation.
     """
     config_path = os.path.join(config.config_dir, os.path.basename(config.config_path))
     entries = []
     for source in ("compact", "resume"):
         argv = [sys.executable, "-m", "phasekit", "context-notice", target, source, "-Config", config_path]
-        command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+        if os.name == "nt":
+            argv = [a.replace("\\", "/") for a in argv]
+        command = shlex.join(argv)
         entries.append({"matcher": source, "hooks": [{"type": "command", "command": command, "timeout": 30}]})
     return json.dumps({"hooks": {"SessionStart": entries}}, ensure_ascii=False, separators=(",", ":"))
 
