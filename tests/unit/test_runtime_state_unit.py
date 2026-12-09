@@ -1,4 +1,4 @@
-"""Unit tests for Task 5.1 deduplication, CaseInsensitiveDict consistency, and RuntimeState reset."""
+"""Unit tests for Task 5.1 deduplication, CaseInsensitiveDict consistency, and the runtime state reset."""
 
 from __future__ import annotations
 
@@ -58,12 +58,9 @@ def test_case_insensitive_dict_consistent_folding() -> None:
 
 
 def test_runtime_state_reset_clears_all_seven_globals(tmp_path: Path) -> None:
-    rt = runtime_module.RUNTIME
-    assert rt.streams is streams_module.STATE
-    assert rt.agent is agent_module.AGENT
-    assert rt.limits is limits_module.LIMITS
-    assert rt.login_gone is limits_module.LOGIN_GONE
-    assert rt.last_gate_failures is gates_module.LAST_GATE_FAILURES
+    # Reset in place: whoever holds a module's singleton sees it cleared.
+    held = (streams_module.STATE, agent_module.AGENT, limits_module.LIMITS, limits_module.LOGIN_GONE,
+            gates_module.LAST_GATE_FAILURES)
 
     streams_module.STATE.last_time = datetime(2026, 1, 1, 12, 0, 0)
     streams_module.STATE.full = True
@@ -87,10 +84,11 @@ def test_runtime_state_reset_clears_all_seven_globals(tmp_path: Path) -> None:
     gates_module.AUTO_JOURNAL = str(tmp_path / "auto-progress.log")
     loopguard_module.GUARD = loopguard_module.new_loop_guard(str(tmp_path), 10.0)
 
-    assert rt.auto_journal == gates_module.AUTO_JOURNAL
-    assert rt.loop_guard is loopguard_module.GUARD
-
     runtime_module.reset_runtime_state()
+
+    assert all(a is b for a, b in zip(held, (streams_module.STATE, agent_module.AGENT, limits_module.LIMITS,
+                                             limits_module.LOGIN_GONE, gates_module.LAST_GATE_FAILURES),
+                                      strict=True))
 
     assert streams_module.STATE.last_time is None
     assert streams_module.STATE.full is False
