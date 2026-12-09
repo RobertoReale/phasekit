@@ -269,6 +269,21 @@ def test_usage_limit_that_is_not_a_number(repo, phasekit, key):
     ], r.output
 
 
+@pytest.mark.area("config")
+def test_a_usage_limit_wait_of_zero_minutes_is_refused(repo, phasekit):
+    # With no reset time in the message every retry would wait 0 min, and maxRetries would be
+    # spent in seconds. pwsh ignores a 0 and keeps its default; Python refuses it.
+    if phasekit.impl != "python":
+        pytest.skip("pwsh ignores a zero waitMinutes; Python refuses it")
+    configure(repo, usageLimit={"waitMinutes": 0})
+    r = phasekit("lint")
+    assert r.code == 1, r.output
+    assert "\"usageLimit.waitMinutes\" is '0'. It must be 1 or above." in r.output, r.output
+    configure(repo, usageLimit={"waitMinutes": 1, "maxRetries": 0, "maxContextRestarts": 0})
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+
+
 @pytest.mark.area("plan", "config")
 def test_lint_warns_when_date_format_uses_lowercase_mm_without_hh_or_mm(repo, phasekit):
     if phasekit.impl != "python":

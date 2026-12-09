@@ -437,8 +437,11 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
             val = usage.get(key)
             if val is not None:
                 n = _to_int(val)
-                if n < 0:
-                    raise _fail(f'"usageLimit.{key}" is \'{ps_str(val)}\'. It must be 0 or above.')
+                # A wait of 0 minutes would spend every retry in seconds when the message
+                # names no reset time.
+                least = 1 if key == "waitMinutes" else 0
+                if n < least:
+                    raise _fail(f'"usageLimit.{key}" is \'{ps_str(val)}\'. It must be {least} or above.')
                 setattr(cfg, attr, n)
     if "autoCompact" in raw and ps_truthy(raw["autoCompact"]):
         cfg.auto_compact = raw["autoCompact"]
@@ -510,11 +513,17 @@ def atomic_write_bytes(path: str | Path, data: bytes) -> None:
 
 
 def _try_lock(path: Path) -> int | None:
-    """The lock file open and locked, as a descriptor, or None while another process holds it."""
+    """
+    The lock file open and locked, as a descriptor, or None while another process holds it.
+    A lock file that cannot be opened for any other reason (a read-only folder, a folder that
+    is a file) raises at once: waiting would not change it.
+    """
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-    except OSError:
-        return None  # Windows: pwsh has it open with FileShare.None
+    except PermissionError:
+        if sys.platform == "win32":
+            return None  # pwsh has it open with FileShare.None: a sharing violation
+        raise
     try:
         if sys.platform == "win32":
             import msvcrt

@@ -6,6 +6,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -108,7 +109,34 @@ def test_invoke_auto_applies_opts_effort_to_cfg(tmp_path: Path, monkeypatch) -> 
     assert seen_effort == ["max"]
 
 
-def test_config_rejects_non_finite_and_negative_and_accepts_zero_usage_limit(tmp_path: Path) -> None:
+def test_a_lock_file_that_cannot_be_opened_raises_at_once(tmp_path: Path) -> None:
+    # Its folder is a file: no other process holds this lock, and none ever will.
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("", encoding="utf-8")
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        config_module._try_lock(blocker / "state.lock")
+    with pytest.raises(OSError), config_module.file_lock(blocker / "state.lock"):
+        pass
+    assert time.monotonic() - started < config_module.LOCK_TIMEOUT / 2
+
+
+def test_a_lock_file_open_elsewhere_reads_as_held_only_on_windows(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    # pwsh opens a lock file with FileShare.None: Windows then refuses the open with a sharing
+    # violation (PermissionError), which means "held". Elsewhere it is a real error.
+    def refused(*_args: object, **_kwargs: object) -> int:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(config_module.os, "open", refused)
+    if sys.platform == "win32":
+        assert config_module._try_lock(tmp_path / "state.lock") is None
+    else:
+        with pytest.raises(PermissionError):
+            config_module._try_lock(tmp_path / "state.lock")
+
+
+def test_config_rejects_non_finite_negative_and_zero_wait_usage_limits(tmp_path: Path) -> None:
     (tmp_path / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
     (tmp_path / "PROMPTS.md").write_text("# Prompts\n", encoding="utf-8")
     cfg_path = tmp_path / "phasekit.json"
@@ -132,14 +160,22 @@ def test_config_rejects_non_finite_and_negative_and_accepts_zero_usage_limit(tmp
         json.dumps({
             "plan": "PLAN.md",
             "prompts": "PROMPTS.md",
-            "usageLimit": {"maxRetries": 0, "waitMinutes": 0, "maxContextRestarts": 0},
+            "usageLimit": {"maxRetries": 0, "waitMinutes": 1, "maxContextRestarts": 0},
         }),
         encoding="utf-8",
     )
     cfg = config_module.load_config(str(cfg_path))
     assert cfg.max_retries == 0
-    assert cfg.wait_minutes == 0
+    assert cfg.wait_minutes == 1
     assert cfg.max_context_restarts == 0
+
+    # A wait of 0 minutes would spend every retry in seconds.
+    cfg_path.write_text(
+        json.dumps({"plan": "PLAN.md", "prompts": "PROMPTS.md", "usageLimit": {"waitMinutes": 0}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(config_module.ConfigError, match=r"\"usageLimit.waitMinutes\" is '0'. It must be 1 or above."):
+        config_module.load_config(str(cfg_path))
 
     for bad_key in ("maxRetries", "waitMinutes", "maxContextRestarts"):
         cfg_path.write_text(
