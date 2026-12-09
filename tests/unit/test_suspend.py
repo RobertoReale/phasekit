@@ -91,6 +91,7 @@ def test_start_stall_guard_still_trips_on_real_awake_silence(tmp_path: Path, mon
     log_path = tmp_path / "run.log"
     wall = 1000.0
     mono = 100.0
+    real_monotonic = time.monotonic
     monkeypatch.setattr(agent.time, "time", lambda: wall)
     monkeypatch.setattr(agent.time, "monotonic", lambda: mono)
 
@@ -124,8 +125,8 @@ def test_start_stall_guard_still_trips_on_real_awake_silence(tmp_path: Path, mon
         time.sleep(0.05)
         wall += 46 * 60.0
         mono += 46 * 60.0
-        deadline = time.monotonic() + 2.0
-        while not guard.stalled and time.monotonic() < deadline:
+        deadline = real_monotonic() + 2.0
+        while not guard.stalled and real_monotonic() < deadline:
             time.sleep(0.01)
         assert guard.stalled
         assert kills == [4242]

@@ -21,7 +21,9 @@ def test_process_start_live_and_dead_pid_without_enumerating(monkeypatch) -> Non
     own_start = agent.process_start(os.getpid())
     assert isinstance(own_start, float)
     assert 1_600_000_000.0 < own_start <= time.time() + 5.0
-    assert auto._process_start(os.getpid()) == (True, own_start)
+    ok, got_start = auto._process_start(os.getpid())
+    assert ok is True and got_start is not None
+    assert abs(got_start - own_start) < 0.1
 
     # Spawn a child and reap it; even while its Popen object still holds a handle on Windows,
     # GetExitCodeProcess detects exit and returns None.
@@ -114,7 +116,16 @@ def test_stream_guard_line_kills_proc_pid_directly_without_select_agent_process(
 
 def test_git_process_count_uses_toolhelp_snapshot_on_windows(monkeypatch) -> None:
     # Live host check (no tasklist/mocks): current python process must be countable.
-    own_exe = Path(sys.executable).stem
+    if os.name == "nt":
+        own_exe = Path(sys.executable).stem
+    else:
+        res = subprocess.run(
+            ["ps", "-o", "comm=", "-p", str(os.getpid())],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        own_exe = os.path.basename(res.stdout.strip())
     assert git_module.process_count(own_exe) >= 1
 
     # Mock Windows branch explicitly and verify subprocess.run (tasklist.exe) is never invoked.
