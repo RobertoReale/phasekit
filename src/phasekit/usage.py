@@ -1308,6 +1308,20 @@ def json_compact(value: Any) -> str:
     return _json_text(str(value))
 
 
+def _cache_key_order(entry: Any) -> tuple[int, int]:
+    """Return `(ticks, size)` for a usage cache entry so older parses never overwrite newer ones."""
+    key = _prop(entry, "key") if isinstance(entry, dict) else None
+    if not isinstance(key, str):
+        return -1, -1
+    parts = key.rsplit("|", 2)
+    if len(parts) != 3:
+        return -1, -1
+    try:
+        return int(parts[2]), int(parts[1])
+    except ValueError:
+        return -1, -1
+
+
 def _write_usage_cache(
     cache_path: str,
     log_dir: str,
@@ -1317,7 +1331,11 @@ def _write_usage_cache(
     """Write updated usage cache atomically under a lock, preserving concurrently added entries."""
     with file_lock(f"{cache_path}.lock"):
         disk_cache = _read_usage_cache(cache_path)
-        keep: dict[str, Any] = {name: cache[name] for name in files}
+        keep: dict[str, Any] = {}
+        for name in files:
+            mine = cache[name]
+            disk = disk_cache.get(name)
+            keep[name] = disk if disk is not None and _cache_key_order(disk) > _cache_key_order(mine) else mine
         for name, entry in disk_cache.items():
             if name not in files and os.path.exists(os.path.join(log_dir, name)):
                 keep[name] = entry

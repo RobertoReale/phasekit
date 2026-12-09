@@ -412,6 +412,13 @@ def read_account_limits(accounts: list[Account] | None = None) -> CaseInsensitiv
     return limits
 
 
+def _write_account_limit_records_unlocked(f: str, records: CaseInsensitiveDict[LimitRecord]) -> None:
+    """Serialize and atomically write account limit records; caller holds `f.lock`."""
+    out = {k: {"until": _utc_round_trip(records[k].until), "login": records[k].login}
+           for k in sorted(records, key=_culture_key)}
+    atomic_write_bytes(f, to_json(out).encode("utf-8", errors="replace"))
+
+
 def clear_account_limits(name: str, accounts: list[Account] | None = None) -> None:
     """
     Choosing an account by hand vouches for it (a login renewed, a limit known to be over): the
@@ -420,13 +427,20 @@ def clear_account_limits(name: str, accounts: list[Account] | None = None) -> No
     accounts = claude_accounts() if accounts is None else accounts
     logins = _logins(accounts)
     login = logins.get(name, "")
-    records = read_account_limit_records()
-    past = datetime.now() - timedelta(minutes=1)
-    for other in list(records):
-        held = logins.get(other, "")
-        shares = ieq(other, name) or (login and (ieq(held, login) or ieq(records[other].login, login)))
-        if shares and records[other].until > past:
-            set_account_limited(other, past, accounts)
+    f = account_limits_file()
+    with file_lock(f"{f}.lock"):
+        records = read_account_limit_records()
+        past = datetime.now() - timedelta(minutes=1)
+        changed = False
+        for other in list(records):
+            held = logins.get(other, "")
+            shares = ieq(other, name) or (login and (ieq(held, login) or ieq(records[other].login, login)))
+            if shares and records[other].until > past:
+                a = next((acct for acct in accounts if ieq(acct.name, other)), None)
+                records[other] = LimitRecord(until=past, login=account_login(a.dir if a else None))
+                changed = True
+        if changed:
+            _write_account_limit_records_unlocked(f, records)
 
 
 def _utc_round_trip(at: datetime) -> str:
@@ -451,9 +465,7 @@ def set_account_limited(name: str, until: datetime, accounts: list[Account] | No
         records = read_account_limit_records()
         a = next((a for a in accounts if ieq(a.name, name)), None)
         records[name] = LimitRecord(until=until, login=account_login(a.dir if a else None))
-        out = {k: {"until": _utc_round_trip(records[k].until), "login": records[k].login}
-               for k in sorted(records, key=_culture_key)}
-        atomic_write_bytes(f, to_json(out).encode("utf-8", errors="replace"))
+        _write_account_limit_records_unlocked(f, records)
 
 
 def select_free_account(exclude: str, home_dir: str | None = None) -> Account | None:
@@ -582,7 +594,7 @@ def write_shared_readings(readings: Readings, accounts: list[Account] | None = N
         _write_shared_readings_unlocked(readings, accounts)
 
 
-def share_readings(readings: Readings, now_unix: float) -> Readings:
+def share_readings(readings: Readings, now_unix: float, accounts: list[Account] | None = None) -> Readings:
     """
     `readings` (one project's logs) with every shared reading added, the store brought up to
     date with them in turn. A store that cannot be written costs nothing but the sharing.
@@ -590,14 +602,14 @@ def share_readings(readings: Readings, now_unix: float) -> Readings:
     merged: Readings = CaseInsensitiveDict()
     try:
         with file_lock(f"{account_readings_file()}.lock"):
-            shared = read_shared_readings(now_unix)
+            shared = read_shared_readings(now_unix, accounts)
             merge_readings(merged, shared)
             if merge_readings(merged, readings):
-                _write_shared_readings_unlocked(merged)
+                _write_shared_readings_unlocked(merged, accounts)
             return merged
     except OSError:
         merged = CaseInsensitiveDict()
-        merge_readings(merged, read_shared_readings(now_unix))
+        merge_readings(merged, read_shared_readings(now_unix, accounts))
         merge_readings(merged, readings)
         return merged
 
@@ -637,9 +649,15 @@ def next_account_name(home_dir: str | None = None) -> str:
 _CREATED_ACCOUNT_DIRS: set[str] = set()
 
 
+def _created_dir_key(directory: str) -> str:
+    """Normalize `directory` preserving case on POSIX while folding case on Windows."""
+    trimmed = directory.rstrip("\\/") or directory
+    return os.path.normcase(os.path.abspath(trimmed))
+
+
 def _cleanup_unauthenticated_account_dir(directory: str) -> None:
     """Remove a freshly created or empty account directory if no login credentials were written."""
-    key = _trim_dir(directory)
+    key = _created_dir_key(directory)
     created = key in _CREATED_ACCOUNT_DIRS
     _CREATED_ACCOUNT_DIRS.discard(key)
     if not os.path.isdir(directory):
@@ -678,7 +696,7 @@ def new_account_dir(name: str, home_dir: str | None = None) -> str:
     if os.name != "nt":
         os.chmod(directory, 0o700)
     if not existed:
-        _CREATED_ACCOUNT_DIRS.add(_trim_dir(directory))
+        _CREATED_ACCOUNT_DIRS.add(_created_dir_key(directory))
     return directory
 
 
@@ -700,7 +718,7 @@ def login_new_account(name: str, directory: str, home_dir: str | None = None) ->
         if not email and not login:
             _cleanup_unauthenticated_account_dir(directory)
             return None
-        _CREATED_ACCOUNT_DIRS.discard(_trim_dir(directory))
+        _CREATED_ACCOUNT_DIRS.discard(_created_dir_key(directory))
         if not any(os.path.exists(os.path.join(directory, f)) for f in (".credentials.json", "projects")):
             # A login kept in the system's keychain (macOS) leaves no credentials file: the folder
             # Claude makes for conversations is what marks the directory as an account.

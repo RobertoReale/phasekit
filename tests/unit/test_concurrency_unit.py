@@ -181,3 +181,147 @@ def test_wait_for_owner_writes_machine_and_checks_answer_after_deadline(
     assert sent and "Owner late-boundary answer" in sent[0][1]
     assert not answer_file.exists()
     assert not Path(auto.owner_wait_file(cfg)).exists()
+
+
+def test_probe_accounts_merges_under_readings_lock_without_clobbering_concurrent_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from phasekit import cli as cli_module
+
+    home = tmp_path / "home"
+    claude_home = tmp_path / "claude"
+    acct_main = claude_home / ".claude"
+    acct_b = claude_home / ".claude-b"
+    for d in (acct_main, acct_b):
+        d.mkdir(parents=True)
+        (d / ".credentials.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PHASEKIT_HOME", str(home))
+    monkeypatch.setenv("PHASEKIT_CLAUDE_HOME", str(claude_home))
+
+    now_unix = datetime.now().timestamp()
+    other = CaseInsensitiveDict[CaseInsensitiveDict[AccountReading]]()
+    other_win = CaseInsensitiveDict[AccountReading]()
+    other_win["five_hour"] = AccountReading(pct=0.77, resets_at=now_unix + 3600, t=now_unix + 5)
+    other["b"] = other_win
+
+    # Seed concurrent reading when probe_account finishes, proving _probe_accounts merges inside share_readings lock.
+    def fake_probe(a: accounts.Account, **_kwargs: Any) -> accounts.ProbeResult:
+        if a.name == "main":
+            accounts.write_shared_readings(other)
+            mine = CaseInsensitiveDict[AccountReading]()
+            mine["five_hour"] = AccountReading(pct=0.25, resets_at=now_unix + 3600, t=now_unix + 10)
+            return accounts.ProbeResult(account="main", readings=mine)
+        return accounts.ProbeResult(account=a.name, readings=CaseInsensitiveDict())
+
+    monkeypatch.setattr(accounts, "probe_account", fake_probe)
+    cli_module._probe_accounts([accounts.Account("main", str(acct_main)), accounts.Account("b", str(acct_b))])
+
+    stored = json.loads((home / "account-readings.json").read_text(encoding="utf-8-sig"))
+    assert "main" in stored and "b" in stored
+    assert stored["b"]["windows"]["five_hour"]["used"] == 0.77
+    assert stored["main"]["windows"]["five_hour"]["used"] == 0.25
+
+
+def test_clear_account_limits_uses_single_lock_for_twin_accounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    claude_home = tmp_path / "claude"
+    for folder, uuid in ((".claude", "same-uuid"), (".claude-b", "same-uuid")):
+        d = claude_home / folder
+        d.mkdir(parents=True)
+        (d / ".credentials.json").write_text("{}", encoding="utf-8")
+        (d / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": uuid, "emailAddress": "twin@example.com"}}),
+            encoding="utf-8",
+        )
+    monkeypatch.setenv("PHASEKIT_HOME", str(home))
+    monkeypatch.setenv("PHASEKIT_CLAUDE_HOME", str(claude_home))
+
+    future = datetime.now() + timedelta(hours=2)
+    accounts.set_account_limited("main", future)
+    accounts.set_account_limited("b", future)
+
+    lock_calls = 0
+    real_lock = accounts.file_lock
+
+    def counting_lock(path: str | Path, **kwargs: Any) -> Any:
+        nonlocal lock_calls
+        lock_calls += 1
+        return real_lock(path, **kwargs)
+
+    monkeypatch.setattr(accounts, "file_lock", counting_lock)
+    accounts.clear_account_limits("main")
+
+    assert lock_calls == 1
+    limits_map = accounts.read_account_limits()
+    now = datetime.now()
+    assert set(limits_map) == {"main", "b"}
+    assert all(until <= now for until in limits_map.values())
+
+
+def test_write_usage_cache_keeps_fresher_disk_entry_for_same_file(tmp_path: Path) -> None:
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    name = "phase-A.1-20261208-120000.log"
+    (log_dir / name).write_text("", encoding="utf-8")
+    cache_path = str(log_dir / usage.CACHE_NAME)
+
+    fresher = CaseInsensitiveDict[Any]()
+    fresher[name] = {"key": f"v3|{name}|500|2000", "usage": {"usd": 2.5}}
+    stale = CaseInsensitiveDict[Any]()
+    stale[name] = {"key": f"v3|{name}|100|1000", "usage": {"usd": 0.5}}
+    files: CaseInsensitiveDict[tuple[str, Any]] = CaseInsensitiveDict()
+    files[name] = ("A.1", {"usd": 0.5})
+
+    usage._write_usage_cache(cache_path, str(log_dir), files, fresher)
+    usage._write_usage_cache(cache_path, str(log_dir), files, stale)
+
+    stored = json.loads(Path(cache_path).read_text(encoding="utf-8-sig"))
+    assert stored[name]["key"] == f"v3|{name}|500|2000"
+    assert stored[name]["usage"]["usd"] == 2.5
+
+
+def test_runner_mark_start_and_clear_share_single_lock_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    log_dir = repo / ".phasekit" / "logs"
+    log_dir.mkdir(parents=True)
+    plan = repo / "PLAN.md"
+    plan.write_text("# Plan\n\n### A.1 Task\n\n**Done when.** ok\n\n## Ledger\n\n- [ ] A.1 ok\n", encoding="utf-8")
+    (repo / "PROMPTS.md").write_text("# Prompts\n\n## task\n\nDo {{TASK}}.\n", encoding="utf-8")
+    cfg = Config(
+        config_path=str(repo / "phasekit.json"),
+        config_dir=str(repo),
+        working_dir=str(repo),
+        code_dir=str(repo),
+        plan=str(plan),
+        prompts=str(repo / "PROMPTS.md"),
+        log_dir=str(log_dir),
+        lint_before_auto=False,
+        preflight=False,
+        auto_sequence=["A.1"],
+    )
+
+    seen_locks: list[str] = []
+    real_lock = auto.file_lock
+
+    def recording_lock(path: str | Path, **kwargs: Any) -> Any:
+        seen_locks.append(Path(path).name)
+        return real_lock(path, **kwargs)
+
+    monkeypatch.setattr(auto, "file_lock", recording_lock)
+    monkeypatch.setattr(auto, "open_auto_journal", lambda _cfg: None)
+    monkeypatch.setattr(auto, "write_auto_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(auto, "write_host", lambda *_a, **_k: None)
+
+    seq = auto._Sequence(cfg, auto.AutoOptions())
+    monkeypatch.setattr(seq, "_list_sequence", lambda _s: [])
+    monkeypatch.setattr(seq, "_keep_going_after_reboot", lambda: None)
+    started = seq._start_walk()
+    assert isinstance(started, list) and len(started) == 1
+    assert Path(auto.runner_file(cfg)).exists()
+    auto.clear_runner_mark(cfg)
+    assert not Path(auto.runner_file(cfg)).exists()
+    assert seen_locks == ["auto-running.json.lock", "auto-running.json.lock"]

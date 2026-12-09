@@ -194,12 +194,8 @@ def runner_state(config: Config) -> RunnerState | None:
                        machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv)
 
 
-def set_runner_mark(config: Config, target: str) -> None:
-    """
-    Set-RunnerMark: records this process as the runner, and which target it is on. Called again
-    at every target, so a mark left behind by a killed run names the target it died on. The pid
-    and the moment it started, since pids are handed out again.
-    """
+def _set_runner_mark_unlocked(config: Config, target: str) -> None:
+    """Build and atomically write `auto-running.json`; caller must hold `<runner_file>.lock`."""
     from phasekit.lessons import to_json
 
     pid = os.getpid()
@@ -215,9 +211,18 @@ def set_runner_mark(config: Config, target: str) -> None:
         "config": config.config_path,
         "argv": list(sys.argv),
     }
+    atomic_write_bytes(runner_file(config), to_json(mark).encode("utf-8", errors="replace"))
+
+
+def set_runner_mark(config: Config, target: str) -> None:
+    """
+    Set-RunnerMark: records this process as the runner, and which target it is on. Called again
+    at every target, so a mark left behind by a killed run names the target it died on. The pid
+    and the moment it started, since pids are handed out again.
+    """
     file = runner_file(config)
     with file_lock(f"{file}.lock"):
-        atomic_write_bytes(file, to_json(mark).encode("utf-8", errors="replace"))
+        _set_runner_mark_unlocked(config, target)
 
 
 def clear_runner_mark(config: Config) -> None:
@@ -225,11 +230,13 @@ def clear_runner_mark(config: Config) -> None:
     Clear-RunnerMark: removes the mark, but only if it is this process's. A second runner that
     refused to start must not delete the mark of the one it refused to disturb.
     """
-    state = runner_state(config)
-    if state is not None and state.pid != os.getpid():
-        return
-    with contextlib.suppress(OSError):
-        os.remove(runner_file(config))
+    file = runner_file(config)
+    with file_lock(f"{file}.lock"):
+        state = runner_state(config)
+        if state is not None and state.pid != os.getpid():
+            return
+        with contextlib.suppress(OSError):
+            os.remove(file)
 
 
 # ---------------------------------------------------------------------------
@@ -1058,12 +1065,12 @@ class _Sequence:
             return 0
         sequence = models_module.auto_sequence(cfg, opts.targets)
         if not opts.dry_run:
-            lock_path = Path(gates_module.join_path(cfg.log_dir, "auto-running.lock"))
+            lock_path = Path(f"{runner_file(cfg)}.lock")
             with file_lock(lock_path, error_factory=lambda p: run_module.RunError(
                     f"the runner lock is held by another process ({p})")):
                 if self._another_runner():
                     return 1
-                set_runner_mark(cfg, "(starting)")
+                _set_runner_mark_unlocked(cfg, "(starting)")
             if paused is not None:
                 with contextlib.suppress(OSError):
                     os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))

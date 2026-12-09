@@ -210,3 +210,23 @@ def test_cancelled_login_cleans_up_fresh_account_dir(tmp_path: Path, monkeypatch
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess(args=[], returncode=1))
     assert accounts_module.login_new_account("keep", str(preexisting), home_dir=str(tmp_path)) is None
     assert keep_file.exists()
+
+
+def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    accounts_module._CREATED_ACCOUNT_DIRS.clear()
+    monkeypatch.setattr(os.path, "normcase", lambda p: p)
+    lower = accounts_module.new_account_dir("work", home_dir=str(tmp_path))
+    upper = str(tmp_path / ".claude-Work")
+    assert accounts_module._created_dir_key(upper) != accounts_module._created_dir_key(lower)
+
+    keep = Path(lower) / "keep.txt"
+    keep.write_text("important", encoding="utf-8")
+
+    # Mixed-case path does NOT match the lowercased entry under POSIX normcase, so cleanup keeps non-empty dir.
+    accounts_module._cleanup_unauthenticated_account_dir(upper)
+    assert keep.exists()
+    assert accounts_module._created_dir_key(lower) in accounts_module._CREATED_ACCOUNT_DIRS
+
+    # Exact-case path matches the created set and removes the directory cleanly.
+    accounts_module._cleanup_unauthenticated_account_dir(lower)
+    assert not Path(lower).exists()

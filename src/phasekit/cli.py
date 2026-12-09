@@ -1031,9 +1031,7 @@ def _probe_accounts(accounts: list[accounts_module.Account]) -> None:
         if r.readings:
             found[a.name] = r.readings
     if found:
-        merged = accounts_module.read_shared_readings(usage_module.to_unix(streams_module.now()), accounts)
-        if accounts_module.merge_readings(merged, found):
-            accounts_module.write_shared_readings(merged, accounts)
+        accounts_module.share_readings(found, usage_module.to_unix(streams_module.now()), accounts=accounts)
     write_host("")
 
 
