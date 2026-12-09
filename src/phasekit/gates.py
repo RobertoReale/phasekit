@@ -214,6 +214,15 @@ def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
             os.remove(result)
 
 
+def _run_argv(argv: list[str], cwd: str) -> tuple[int, list[str]]:
+    try:
+        done = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, check=False)
+    except OSError as exc:
+        return 1, [str(exc)]
+    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+
+
 def _run_sh(run: Any, cwd: str) -> tuple[int, list[str]]:
     unbound = _unbindable(run)
     if unbound:
@@ -221,12 +230,7 @@ def _run_sh(run: Any, cwd: str) -> tuple[int, list[str]]:
     sh = "/bin/sh" if os.path.exists("/bin/sh") else shutil.which("sh")
     if not sh:
         return 1, ["sh is not installed (required by gate shell='sh')."]
-    try:
-        done = subprocess.run([sh, "-c", ps_str(run)], cwd=cwd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-    except OSError as exc:
-        return 1, [str(exc)]
-    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+    return _run_argv([sh, "-c", ps_str(run)], cwd)
 
 
 def _run_cmd(run: Any, cwd: str) -> tuple[int, list[str]]:
@@ -238,12 +242,7 @@ def _run_cmd(run: Any, cwd: str) -> tuple[int, list[str]]:
     cmd = shutil.which("cmd") or shutil.which("cmd.exe")
     if not cmd:
         return 1, ["cmd is not installed (required by gate shell='cmd')."]
-    try:
-        done = subprocess.run([cmd, "/d", "/c", ps_str(run)], cwd=cwd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-    except OSError as exc:
-        return 1, [str(exc)]
-    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+    return _run_argv([cmd, "/d", "/c", ps_str(run)], cwd)
 
 
 def run_command(run: Any, cwd: str, shell: str = "auto") -> tuple[int, list[str]]:
