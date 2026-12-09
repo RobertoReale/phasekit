@@ -512,6 +512,23 @@ def atomic_write_bytes(path: str | Path, data: bytes) -> None:
                 os.remove(tmp_path)
 
 
+def read_replaced_bytes(path: str | Path) -> bytes:
+    """
+    The bytes of a file that another process may be replacing (atomic_write_bytes). On Windows
+    a file being replaced refuses to open (access denied) for a moment: read again then, a few
+    times, before the error stands.
+    """
+    attempt = 1
+    while True:
+        try:
+            return Path(path).read_bytes()
+        except PermissionError:
+            if sys.platform != "win32" or attempt >= 6:
+                raise
+            time.sleep(0.05 * attempt)
+            attempt += 1
+
+
 def _try_lock(path: Path) -> int | None:
     """
     The lock file open and locked, as a descriptor, or None while another process holds it.

@@ -34,6 +34,7 @@ from phasekit.config import (
     file_lock,
     ps_str,
     ps_truthy,
+    read_replaced_bytes,
 )
 from phasekit.gates import write_auto_progress, write_host
 from phasekit.plan import tail_lines, text_fingerprint
@@ -159,8 +160,11 @@ def read_lesson_store(config: Config) -> ReadStore:
 
 
 def _read_text(path: Path) -> str:
-    """Get-Content -Raw: a byte order mark picks the encoding, UTF-8 otherwise."""
-    data = path.read_bytes()
+    """
+    Get-Content -Raw: a byte order mark picks the encoding, UTF-8 otherwise. A file that a
+    runner is replacing that moment (its mark, the lessons store) is read again, not lost.
+    """
+    data = read_replaced_bytes(path)
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", errors="replace")
     return data.decode("utf-8-sig", errors="replace")

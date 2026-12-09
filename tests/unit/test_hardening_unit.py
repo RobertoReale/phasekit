@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -233,3 +234,31 @@ def test_subprocess_timeout_handling_in_accounts_and_cli(tmp_path: Path, monkeyp
     assert "agy live check timed out after 120s" in finding.message
 
     assert seen_timeouts == [30, 60, 120]
+
+
+def test_a_file_read_while_another_thread_replaces_it_is_never_refused(tmp_path: Path) -> None:
+    # Real files, real replaces: on Windows a file being replaced refuses to open for a moment
+    # (a plain read_bytes fails dozens of times in a few seconds of this). A runner's mark is
+    # read that way by `pause`, `status` and a second `auto` while the runner rewrites it.
+    import threading
+
+    mark = tmp_path / "auto-running.json"
+    config_module.atomic_write_bytes(mark, b"{}")
+    stop = threading.Event()
+
+    def rewrite() -> None:
+        while not stop.is_set():
+            with contextlib.suppress(PermissionError):  # the writer's own retries are not under test
+                config_module.atomic_write_bytes(mark, b'{"pid": 1}')
+            time.sleep(0.001)
+
+    writer = threading.Thread(target=rewrite, daemon=True)
+    writer.start()
+    try:
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            assert config_module.read_replaced_bytes(mark) in (b"{}", b'{"pid": 1}')
+            time.sleep(0.0005)
+    finally:
+        stop.set()
+        writer.join(5)

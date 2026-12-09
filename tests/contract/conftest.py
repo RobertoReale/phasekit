@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -519,7 +520,18 @@ class State:
         return self.repo / self._setting("logDir", ".phasekit/logs")
 
     def _text(self, path: Path) -> str | None:
-        return path.read_text(encoding="utf-8-sig") if path.exists() else None
+        # A live runner rewrites its state files by replacing them; on Windows a file being
+        # replaced refuses to open (access denied) for a moment. Read again then.
+        for attempt in range(20):
+            try:
+                return path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                return None
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 19:
+                    raise
+                time.sleep(0.05)
+        return None
 
     def _json(self, path: Path) -> Any:
         text = self._text(path)
