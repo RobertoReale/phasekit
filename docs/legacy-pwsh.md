@@ -79,7 +79,7 @@ phasekit auto
 
 `tools/resume-at-logon.ps1` and `tools/watchdog.ps1` are the PowerShell forms of the two
 scheduled tasks the README describes in
-[Unattended sequences](../README.md#unattended-sequences):
+[Unattended sequences](guide.md#unattended-sequences):
 
 ```powershell
 tools/resume-at-logon.ps1 -Install -Push -Config path\to\phasekit.json

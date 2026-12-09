@@ -294,13 +294,33 @@ def _check_wait_break(account: str, account_dir: str | None, login_at_start: str
     return False
 
 
+def _check_watch_claude(log_path: str) -> bool:
+    usable = accounts.usable_claude_account()
+    if usable is None:
+        return False
+    if not ieq(accounts.active_account().name, usable.name):
+        accounts.set_active_account(usable.name)
+    LIMITS.claude_account_back = usable.name
+    _announce_wait_break(
+        log_path,
+        f"{NOTE_MARKER} Claude account {usable.name} is usable again - ending the wait on the "
+        "fallback model and going back to Claude now.",
+        f"  Claude account {usable.name} is usable again - the fallback's wait ends",
+    )
+    return True
+
+
 def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
-                        switch_accounts: bool = False) -> None:
+                        switch_accounts: bool = False, watch_claude: bool = False) -> None:
     """
     Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
     a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
     does not read as a dead run. With `account`, choosing another one with `phasekit account`,
-    changing its login, or clearing its limit record ends the wait at the next look.
+    changing its login, or clearing its limit record ends the wait at the next look. With
+    `switch_accounts`, every account is looked at: one whose record no longer applies is chosen
+    and the wait ends, said in the log and the journal (2026-11-21). With `watch_claude` (a
+    fallback model's wait, Python version only), a Claude account that is usable again ends the
+    wait too: it is made the active one and named in LIMITS.claude_account_back.
     """
     last_note = datetime.now()
     account_dir = None
@@ -315,12 +335,14 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
         left = (deadline - datetime.now()).total_seconds()
         if left <= 0:
             break
+        if watch_claude and _check_watch_claude(log_path):
+            break
         if account and _check_wait_break(account, account_dir, login_at_start, log_path,
                                          switch_accounts, had_active_limit):
             break
         if (datetime.now() - last_note).total_seconds() / 60 >= 15:
             note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
-                    f"(resuming ~{deadline:%H:%M})")
+                    f"(resuming ~{deadline:%d/%m/%Y %H:%M})")
             write_host(note)
             if log_path:
                 _add_content(log_path, note)
@@ -524,12 +546,20 @@ class LimitState:
     limit_fallback_pending: bool = False  # $script:LimitFallbackPending
     limit_fallback_list: list[str] | None = field(default=None)  # $script:LimitFallbackList
     last_stop_reason: str = ""  # $script:LastStopReason
+    # Python version only. Set by `phasekit auto` while the last model of limitFallback waits out
+    # its own reset for a target that started on Claude: the wait then watches the Claude
+    # accounts too, and ends as soon as one is usable, so the target goes back to Claude instead
+    # of waiting hours for the fallback's quota (2026-12-03: a 4h50m wait with an account free).
+    watch_claude_accounts: bool = False
+    claude_account_back: str = ""  # the account found usable, which ended that wait
 
     def reset(self) -> None:
         self.allow_limit_fallback = False
         self.limit_fallback_pending = False
         self.limit_fallback_list = None
         self.last_stop_reason = ""
+        self.watch_claude_accounts = False
+        self.claude_account_back = ""
 
 
 LIMITS = LimitState()
@@ -784,7 +814,7 @@ class _Retries:
         if reason == "auth":
             what = f"The login of account {spent.name} has expired (log in again to use it)."
         else:
-            what = f"Usage limit reached on account {spent.name} (back ~{until:%H:%M})."
+            what = f"Usage limit reached on account {spent.name} (back ~{until:%d/%m/%Y %H:%M})."
         _note(self.log_path, f"{NOTE_MARKER} {what} Carrying on now under account {free.name}, "
                              "in the same conversation.")
         return self.run(_resume(self.live))
@@ -843,21 +873,27 @@ class _Retries:
             return True
         return False
 
-    def _wait_and_resume(self, reason: str, signal: str) -> int:
-        """A dropped connection or a spent allowance: wait, keeping the machine awake, then resume."""
+    def _wait_and_resume(self, reason: str, signal: str) -> int | None:
+        """
+        A dropped connection or a spent allowance: wait, keeping the machine awake, then resume.
+        None when the wait of a fallback model ended because a Claude account is usable again:
+        the run stops here, and `phasekit auto` takes the target back to Claude.
+        """
         cfg = self.cfg
         wait_account = ""
+        watch_claude = (reason != "transient" and LIMITS.watch_claude_accounts
+                        and not ieq(agent.AGENT.backend, "claude"))
         if reason == "transient":
             wait = min(5, self.attempt)
             note = (f"{NOTE_MARKER} Connection dropped. Waiting {wait} min, resuming at "
-                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} "
+                    f"~{datetime.now() + timedelta(minutes=wait):%d/%m/%Y %H:%M} "
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
         else:
             announced = reset_wait_minutes(signal)
             wait = announced if announced else cfg.wait_minutes
             source = "until the announced reset" if announced else "fixed interval"
             note = (f"{NOTE_MARKER} Usage limit reached. Waiting {wait} min ({source}), resuming at "
-                    f"~{datetime.now() + timedelta(minutes=wait):%H:%M} "
+                    f"~{datetime.now() + timedelta(minutes=wait):%d/%m/%Y %H:%M} "
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
             # Only a spent Claude allowance is worth leaving for another account; agy's quota
             # is not a Claude account's.
@@ -879,15 +915,18 @@ class _Retries:
                                     "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
                                     "machine": socket.gethostname()}) + "\n")
         set_machine_awake()
+        LIMITS.claude_account_back = ""
         try:
             wait_until_deadline(deadline, self.log_path,
                                 "" if reason == "transient" else wait_account,
-                                switch_accounts=ps_truthy(cfg.switch_accounts))
+                                switch_accounts=ps_truthy(cfg.switch_accounts), watch_claude=watch_claude)
         finally:
             set_machine_awake(off=True)
             with contextlib.suppress(OSError):
                 os.remove(marker)
 
+        if LIMITS.claude_account_back:
+            return None
         return self.run(_resume(self.live))
 
 

@@ -58,6 +58,24 @@ from phasekit.gates import join_path, round_trip_now, write_host
 # throws away was progress: the branch, the files on disk and the transcript all stay.
 
 
+def resumed_target_file(config: Config) -> str:
+    """`auto-resumed.txt`: the target `phasekit resume` lifted a pause on, read once by the runner it starts."""
+    return join_path(config.log_dir, "auto-resumed.txt")
+
+
+def take_resumed_target(config: Config) -> str:
+    """The target a resume lifted a pause on, and the marker gone; "" when there is none."""
+    path = resumed_target_file(config)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            target = f.read().strip()
+    except OSError:
+        return ""
+    with contextlib.suppress(OSError):
+        os.remove(path)
+    return target
+
+
 def pause_file(config: Config) -> str:
     """Get-PauseFile."""
     return join_path(config.log_dir, "auto-paused.json")
@@ -71,6 +89,8 @@ class PauseState:
     target: str
     command: str
     argv: list[str] | None = None
+    # Why it stopped when the sequence paused itself ("pauseAfter"); empty for `phasekit pause`.
+    reason: str = ""
 
 
 def pause_state(config: Config) -> PauseState | None:
@@ -93,17 +113,33 @@ def pause_state(config: Config) -> PauseState | None:
         return PauseState(None, "", "")
     raw_argv = p.get("argv")
     argv = list(raw_argv) if isinstance(raw_argv, list) and all(isinstance(a, str) for a in raw_argv) else None
-    return PauseState(config_module.parse_datetime(p.get("since")), config_module.ps_str(p.get("target")),
-                      config_module.ps_str(p.get("command")), argv=argv)
+    return PauseState(
+        config_module.parse_datetime(p.get("since")),
+        config_module.ps_str(p.get("target")),
+        config_module.ps_str(p.get("command")),
+        argv=argv,
+        reason=config_module.ps_str(p.get("reason")),
+    )
 
 
-def set_pause_state(config: Config, target: str, command: str, argv: list[str] | None = None) -> None:
-    """Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`."""
+def set_pause_state(
+    config: Config,
+    target: str,
+    command: str,
+    reason: str = "",
+    argv: list[str] | None = None,
+) -> None:
+    """
+    Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`, and
+    the reason when the sequence paused itself (the pwsh version reads the marker and ignores it).
+    """
     from phasekit.lessons import to_json
 
     file = pause_file(config)
     os.makedirs(os.path.dirname(file), exist_ok=True)
     state: dict[str, Any] = {"since": round_trip_now(), "target": target, "command": command}
+    if reason:
+        state["reason"] = reason
     if argv:
         state["argv"] = list(argv)
     with open(file, "wb") as f:
@@ -598,6 +634,11 @@ def invoke_resume(cfg: Config) -> int:
     pause = pause_state(cfg)
     if remove_stale_git_lock(cfg.code_dir):
         write_host("  Removed a .git/index.lock left by the stopped run.")
+    # The runner this starts reads which target the pause stopped at work, so that target's
+    # conversation is resumed even when nothing it did shows on the branch.
+    if pause is not None and pause.target:
+        with contextlib.suppress(OSError), open(resumed_target_file(cfg), "w", encoding="utf-8") as f:
+            f.write(pause.target + "\n")
     _remove(pause_file(cfg))
 
     # Through the logon task when there is one for this sequence: it parents the runner to the

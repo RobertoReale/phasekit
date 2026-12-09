@@ -328,6 +328,11 @@ def main():
     if stall:
         add_content(os.path.join(fake, "times.txt"), "%s %.3f" % (kind, time.time()))
     if first_run and stall in ("hang", "idle", "killhost"):
+        # PK_STALL_INIT=1: the conversation starts (its id is announced) before the silence, as a
+        # real agent's does while it works on files the branch does not track.
+        if env("PK_STALL_INIT") == "1":
+            print(init)
+            sys.stdout.flush()
         if stall == "killhost":
             kill_runner_hosts(fake)
         if stall == "idle":

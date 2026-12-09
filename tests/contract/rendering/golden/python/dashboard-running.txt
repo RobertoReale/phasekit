@@ -1,5 +1,5 @@
 
-  phasekit  repo                                               10/06 10:30
+  phasekit  repo                                          10/06/2026 10:30
 
   █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1 / 3   33%
 
@@ -15,9 +15,9 @@
   left      2 targets
             ~1h 20m at the typical pace
             ~2h 30m at the pace so far: 1h 15m per target, sleep, stops and waits included
-  since     10/06 09:15   (1h 15m elapsed)
+  since     10/06/2026 09:15   (1h 15m elapsed)
 
-  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10:28
+  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10/06/2026 10:28
 
   A █░░ 1/3
 

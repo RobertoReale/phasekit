@@ -576,6 +576,10 @@ class _Sequence:
     attempted: set[str] = field(default_factory=set)
     answered: set[str] = field(default_factory=set)
     arbitrated: set[str] = field(default_factory=set)
+    # Targets this walk found already done: landing them was not this walk's, nor is their pauseAfter.
+    skipped: set[str] = field(default_factory=set)
+    # The target `phasekit pause` stopped, when this walk is its resume: its conversation is kept.
+    paused_target: str = ""
     run_errors: dict[str, int] = field(default_factory=dict)
     run_gave_up: BaseException | None = None  # $script:RunGaveUp
     run_error_journaled: BaseException | None = None  # $script:RunErrorJournaled
@@ -733,6 +737,32 @@ class _Sequence:
 
     # --- limitFallback -----------------------------------------------------------------------
 
+    def _back_to_claude(self, home_model: Any, home_effort: Any, home_session: str | None, account: str) -> int:
+        """
+        The fallback's wait ended because a Claude account is usable again: the step goes back to
+        the model it started on, in its own conversation when that was a Claude one (else in a
+        fresh session over the branch, told it is a continuation). Python version only.
+        """
+        cfg, state = self.cfg, limits_module.LIMITS
+        phase = ps_str(self.phase)
+        self.model, self.effort = home_model, home_effort
+        home_spec = home_model if ps_truthy(home_model) else cfg.model
+        back = models_module.format_model_label(home_spec, home_effort if ps_truthy(home_effort) else cfg.effort)
+        write_auto_progress(f"{phase} : account {account} is usable again - back to {back}")
+        state.allow_limit_fallback = True
+        state.limit_fallback_pending = False
+        if home_session and not re.match(r"(?i)^agy:", home_session):
+            streams_module.STATE.session_id = home_session
+            with contextlib.suppress(Exception):
+                Path(prompt_module.session_file(cfg, phase)).write_bytes((home_session + os.linesep).encode("utf-8"))
+            return self.run_resuming("continue")
+        self.extra_prompt = ("The session on the fallback model stopped to wait for its quota, in the middle of the "
+                             "task; a Claude account is usable again. You continue it; nothing of its work is lost.")
+        try:
+            return self.run_resuming("finish")
+        finally:
+            self.extra_prompt = ""
+
     def run_with_fallback(self, run_mode: str, note: str = "") -> FallbackResult:
         """
         Invoke-RunWithFallback: one step of a target with limitFallback behind it. When every
@@ -804,7 +834,23 @@ class _Sequence:
                         break
                     write_auto_progress(f"{phase} : limitFallback exhausted - waiting for the reset on {source}")
                     state.allow_limit_fallback = False
-                    code = self.run_resuming("continue")
+                    # A step that started on Claude watches the Claude accounts while the fallback
+                    # waits out its own quota: the first one usable again ends that wait.
+                    home_backend = models_module.agent_backend(ps_str(home_spec))
+                    state.watch_claude_accounts = (ieq(home_backend, "claude")
+                                                   and not ieq(models_module.agent_backend(ps_str(current)), "claude"))
+                    state.claude_account_back = ""
+                    try:
+                        code = self.run_resuming("continue")
+                    finally:
+                        state.watch_claude_accounts = False
+                    if state.claude_account_back:
+                        code = self._back_to_claude(home_model, home_effort, home_session, state.claude_account_back)
+                        state.claude_account_back = ""
+                        handed_over = False
+                        if state.limit_fallback_pending:
+                            continue
+                        break
                     # The last fallback's login can go while it waits for its reset: then the step
                     # goes back to where it started, as above.
                     if code != 0 and state.last_stop_reason == "auth" and gone(ps_str(current)):
@@ -913,12 +959,12 @@ class _Sequence:
             "pid": os.getpid(),
             "machine": socket.gethostname(),
         }).encode("utf-8"))
-        write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m %H:%M} (auto-waiting.txt)")
+        write_auto_progress(f"{target} : waiting for the owner until {until:%d/%m/%Y %H:%M} (auto-waiting.txt)")
         write_host("")
-        write_host(f"  {target} waits for you until {until:%d/%m %H:%M}: {owner_wait_note(cfg)}")
+        write_host(f"  {target} waits for you until {until:%d/%m/%Y %H:%M}: {owner_wait_note(cfg)}")
         write_host(f'  Answer:  phasekit reply {target} -Text "your answer"')
         limits_module.notify_owner(cfg, f"phasekit needs you at {target}",
-                                   f"Answer by {until:%d/%m %H:%M} with: phasekit reply {target} -Text \"...\". "
+                                   f"Answer by {until:%d/%m/%Y %H:%M} with: phasekit reply {target} -Text \"...\". "
                                    f"Otherwise {then}. The question: auto-waiting.txt.", kind="attention")
         answer = self._poll_owner_answer(until, hours)
 
@@ -1036,6 +1082,8 @@ class _Sequence:
                 break
             self.attempted.add(item.target.lower())
             code = self._walk_target(item, cli_model, cli_effort)
+            if code is None:
+                code = self._pause_after(item, sequence)
             if code is not None:
                 return code
 
@@ -1051,7 +1099,7 @@ class _Sequence:
 
     def _start_walk(self) -> list[models_module.SequenceEntry] | int:
         """Everything before the first target: the pause, the other runner, the listing, the checks."""
-        from phasekit.resilience import pause_state
+        from phasekit.resilience import pause_state, take_resumed_target
 
         cfg, opts = self.cfg, self.opts
 
@@ -1072,8 +1120,10 @@ class _Sequence:
                     return 1
                 _set_runner_mark_unlocked(cfg, "(starting)")
             if paused is not None:
+                self.paused_target = paused.target or ""
                 with contextlib.suppress(OSError):
                     os.remove(gates_module.join_path(cfg.log_dir, "auto-paused.json"))
+            self.paused_target = take_resumed_target(cfg) or self.paused_target
             # Both markers are how a follower knows the sequence ended, and why.
             for marker in (self.stop_file, self.done_file):
                 with contextlib.suppress(OSError):
@@ -1119,7 +1169,7 @@ class _Sequence:
                 raise run_module.RunError("You cannot call a method on a null-valued expression.")
             write_host("")
             write_host(f"  A sequence is already running here - process {runner.pid}, started "
-                       f"{runner.started:%d/%m %H:%M}, on {runner.target}.")
+                       f"{runner.started:%d/%m/%Y %H:%M}, on {runner.target}.")
             write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
             write_host("  -Force starts anyway, which is almost never what you want.")
             return True
@@ -1147,6 +1197,8 @@ class _Sequence:
                 to_run += 1
             mark = "done" if done else "    "
             note = f"   ({ps_str(s.note)})" if ps_truthy(s.note) else ""
+            if models_module.pause_after_text(s) is not None and not done:
+                note += "   [pauses after, for the owner's check]"
             write_host(f"    [{mark}] {s.target:<6} {ps_str(m)}/{ps_str(e)}{note}")
         write_host("")
         return to_run
@@ -1235,6 +1287,7 @@ class _Sequence:
         self.effort = pick.effort
 
         if self._done(target, item):
+            self.skipped.add(target.lower())
             write_host(f"  {target} already done — skipping.")
             if not opts.dry_run:
                 write_auto_progress(f"{target} already done - skipping")
@@ -1314,6 +1367,12 @@ class _Sequence:
         tree_dirty = bool(git_module.git(cfg.code_dir, "status", "--porcelain").lines)
         has_work = branch_exists and (own_commits > 0 or tree_dirty)
         has_session = os.path.exists(session_file)
+        # A pause stops an agent at work, and its work need not show on the branch: a target that
+        # writes only to ignored folders (an acceptance run under .experiments/) looked like an
+        # empty attempt, and its resume threw the conversation away (2026-12-07).
+        if not has_work and has_session and branch_exists and ieq(self.paused_target, target):
+            write_host(f"  {target} was paused at work - resuming that session.")
+            return "continue"
         mode = "continue" if has_work and has_session else "finish" if has_work else "run"
 
         if has_work:
@@ -1386,8 +1445,8 @@ class _Sequence:
             else:
                 write_host("")
                 write_host(f"  {target} hit a network error — resuming in 2 min (attempt {tries + 1} of 5).")
-                note = (f"network error - resuming in 2 min, at ~{datetime.now() + timedelta(minutes=2):%H:%M} "
-                        f"(attempt {tries + 1} of 5).")
+                at = f"{datetime.now() + timedelta(minutes=2):%d/%m/%Y %H:%M}"
+                note = f"network error - resuming in 2 min, at ~{at} (attempt {tries + 1} of 5)."
                 write_auto_progress(f"{target} : {note}")
                 if log_now:
                     with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
@@ -1652,6 +1711,53 @@ class _Sequence:
             return 1
         return None
 
+    def _pause_after(self, item: models_module.SequenceEntry,
+                     sequence: list[models_module.SequenceEntry]) -> int | None:
+        """
+        "pauseAfter": the target landed in this walk and targets are left, so the sequence stops
+        for a person to check the product as a whole - what no per-target review can judge. It
+        is a pause like `phasekit pause`: nothing restarts it (logon task, watchdog) until
+        `phasekit resume`, which carries on with the same command line. Exit 0: stopping here
+        is the plan, not a failure.
+        """
+        from phasekit.resilience import process_command_line, set_pause_state
+
+        cfg = self.cfg
+        target = item.target
+        what = models_module.pause_after_text(item)
+        if what is None or self.opts.dry_run or target.lower() in self.skipped or not self._done(target, item):
+            return None
+        snapshot = git_module.repo_snapshot(cfg)
+        left = [s.target for s in sequence
+                if not git_module.target_done(cfg, s.target, snapshot, allow_no_commits=s.allow_no_commits)]
+        if not left:
+            return None  # nothing after it: the sequence is complete, and its own notice says so
+        set_pause_state(cfg, left[0], process_command_line(os.getpid()), reason=f"after {target}: {what}")
+        write_auto_progress(f"PAUSED after {target} for the owner's check: {what}")
+        line = self._stats_line()
+        if line:
+            write_auto_progress(f"stats: {line}")
+        write_auto_progress("phasekit resume carries on with " + ", ".join(left))
+        close_auto_journal()
+        clear_runner_mark(cfg)
+        write_host("")
+        write_host(f"PAUSED after {target}, as its pauseAfter asks.")
+        write_host(f"  Check: {what}")
+        write_host(f"  Left: {len(left)} target(s), from {left[0]}. When the check is done:  phasekit resume")
+        limits_module.notify_owner(cfg, f"phasekit paused after {target} for your check",
+                                   f"Check: {what}\n\n{len(left)} target(s) left. Then:  phasekit resume",
+                                   kind="attention")
+        return 0
+
+    def _stats_line(self) -> str:
+        """The one-line statistics of the sequence; never what stops a walk."""
+        from phasekit import stats as stats_module
+
+        try:
+            return stats_module.summary_line(stats_module.collect(self.cfg, self.opts.targets))
+        except Exception:
+            return ""
+
     def _push(self, target: str) -> int | None:
         """-Push: the code repository, then the notes repository that carries the ledger."""
         cfg = self.cfg
@@ -1677,13 +1783,37 @@ class _Sequence:
                                 "Every target ran, verified and merged."])
         Path(self.done_file).write_bytes((text + os.linesep).encode("utf-8"))
         clear_runner_mark(cfg)
+        report = self._final_stats()
+        if report:
+            write_auto_progress(f"stats: {report[0]}")
+        # Last, always: a follower knows the sequence is over by this line.
         write_auto_progress("sequence complete - every target ran, verified and merged")
         close_auto_journal()
         write_host("")
         write_host("Sequence complete. Every target ran, verified and merged.")
+        for line in report[1:]:
+            write_host(line)
+        summary = f"\n\n{report[0]}" if report else ""
         limits_module.notify_owner(cfg, "phasekit: sequence complete",
                                    f"{len(sequence)} target(s) ran, verified and merged into "
-                                   f"{git_module.main_branch(cfg)}.", kind="done")
+                                   f"{git_module.main_branch(cfg)}.{summary}", kind="done")
+
+    def _final_stats(self) -> list[str]:
+        """
+        The statistics of a finished sequence, saved as stats.json and stats.txt in the log
+        folder: its one-line summary, then the report. Empty when they cannot be read - a
+        finished sequence is never failed by its own bookkeeping.
+        """
+        from phasekit import stats as stats_module
+
+        if self.opts.dry_run:
+            return []
+        try:
+            s = stats_module.collect(self.cfg, self.opts.targets)
+            stats_module.save_stats(self.cfg, s)
+            return [stats_module.summary_line(s), *stats_module.format_stats(s)]
+        except Exception:
+            return []
 
 
 def _wildcard(name: str, pattern: str) -> bool:

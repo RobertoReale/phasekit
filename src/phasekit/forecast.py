@@ -87,23 +87,16 @@ class DateFormats:
     range_same_day: str
 
 
-DEFAULT_DATE_FORMATS = DateFormats(
-    stamp="dd/MM HH:mm",
-    forecast="ddd dd/MM HH:mm",
-    reset=RESET_FMT,
-    read_same_day="HH:mm",
-    read_other_day="ddd HH:mm",
-    wait_same_day="HH:mm",
-    wait_other_day="dd/MM HH:mm",
-    range_same_day="HH:mm",
-)
-
-
 def date_formats(spec: str = "") -> DateFormats:
     """Return the DateFormats for a user-supplied preset/pattern, or the defaults when empty."""
     resolved = resolve_date_format(spec)
     if not resolved:
         return DEFAULT_DATE_FORMATS
+    return _expand_date_format(resolved)
+
+
+def _expand_date_format(resolved: str) -> DateFormats:
+    """Every kind of moment in one resolved date format, with the time and, where it helps, the weekday."""
     if "HH" in resolved or "mm" in resolved:
         return DateFormats(
             stamp=resolved,
@@ -127,6 +120,11 @@ def date_formats(spec: str = "") -> DateFormats:
         wait_other_day=with_time,
         range_same_day="HH:mm",
     )
+
+
+# With no "dateFormat" set, every moment reads day/month/year: an hour alone, or a day without
+# its year, leaves the owner guessing which day a reset, a wait or a forecast means.
+DEFAULT_DATE_FORMATS = _expand_date_format("dd/MM/yyyy")
 
 
 def invariant(at: datetime, fmt: str) -> str:

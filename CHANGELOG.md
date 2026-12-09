@@ -25,6 +25,15 @@ set when the release is tagged.
   [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
 - The README installs the Python version first; the PowerShell install moved to
   `docs/legacy-pwsh.md`.
+- **The README fits on a page.** What phasekit is, how to install and start it, the commands,
+  one configuration example and the design in brief; the rest moved, unchanged, to
+  [docs/guide.md](docs/guide.md), [docs/configuration.md](docs/configuration.md) and
+  [docs/sources.md](docs/sources.md).
+- **Every date reads day/month/year by default** (Python version). With no `dateFormat` in
+  `phasekit.json` the dashboard, forecast, account, stats, status and the runner's wait lines
+  print `dd/MM/yyyy HH:mm` instead of a bare `dd/MM` or an hour alone; `status`'s "Last log" no
+  longer prints month/day/year. `dateFormat` and `-DateFormat` (`dmy`, `mdy`, `iso` or a custom
+  pattern) still override it.
 - The dashboard names what each number counts (Python version). **pace** splits a typical
   target into the agent's time and the gates, review and merge after it, from the same
   targets the forecast uses; **left** gives the time at the typical pace (overhead and
@@ -40,6 +49,27 @@ set when the release is tagged.
 
 ### Added
 
+- `phasekit stats [-Json]` (Python version): the whole run in figures, per target and in
+  total. Tokens by kind (new input, cache read and write, output) for the agent, the review
+  and the arbiter; the API price; the time from each target's first run to its merge, split
+  into agent (and its active minutes), review, arbiter and the rest; the time between
+  targets; commits, files and lines from the merge commits; first-round review passes, more
+  review rounds, restarts, arbiter calls and lessons. When every review over five or more
+  targets passed on the first round, it says the reviewer may be too lenient. A completed
+  sequence prints the report, saves `stats.json` and `stats.txt` in the log folder, and puts
+  the one-line summary in the journal and the completion notice.
+- `"pauseAfter"` on an `autoSequence` entry (Python version): once that target has merged
+  and targets are left, the sequence pauses for a person to check the product as a whole,
+  says what to check (journal, notice, `status`, `dashboard`), and `phasekit resume` carries
+  on. `true` or the words of the check; anything else is a lint error. The legacy pwsh
+  version ignores the key.
+- The LESSONS block takes the id after the colon (`CONFIRM: L2 (why)`, `WRONG: L3 - evidence`)
+  and several ids on one CONFIRM line (`CONFIRM: L4, L10, L11`), as agents write them in real
+  runs, where each such line used to be refused and the confirmation lost (Python version). A
+  line with no id is still refused.
+- `phasekit doctor` warns when a PowerShell profile defines a `phasekit` function or alias,
+  which shadows the install in every interactive pwsh (Python version;
+  `PHASEKIT_PWSH_PROFILES` names the profiles to read).
 - The Python implementation (`src/phasekit`, Python 3.10 or later, standard library only),
   ported area by area and held to the same behaviour as the PowerShell version by a
   language-neutral contract (`tests/contract`) that runs against both.
@@ -106,6 +136,20 @@ set when the release is tagged.
 
 ### Fixed
 
+- `phasekit resume` threw away the conversation of a target paused at work when nothing it did
+  showed on the branch (no commit, no change to a tracked file: an acceptance run writing only
+  under an ignored folder), and the target started over. The target the pause stopped now
+  carries on in its conversation (Python version).
+- An account directory logged in again to another subscription kept its old reading under its
+  name; a full weekly window of the former subscription then held every directory of the new
+  one spent until that window reset, and a run waited days past the 5-hour reset it was waiting
+  for. Of one login's readings, the latest now decides (Python version).
+- A run that had handed over to the `limitFallback` model and then met the fallback's own
+  limit waited for the fallback's reset (days, for a weekly limit) even when a Claude account
+  became usable again hours earlier. The wait now polls the Claude accounts and, as soon as one
+  is usable, switches to it and resumes the target on the home model. An account whose weekly
+  window is read as spent (`~/.phasekit/account-readings.json`) also counts as limited until
+  its reset, so it is not switched to (Python version).
 - Two account directories logged in to the same subscription were treated as two
   allowances: `switchAccounts` moved from a spent account to its twin, met the same limit and
   waited anyway, and the dashboard listed the same login twice. A limit now sets aside every

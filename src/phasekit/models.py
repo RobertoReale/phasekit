@@ -47,6 +47,22 @@ class SequenceEntry:
     checkpoint: bool = False
     review: bool | None = None
     tier: str | None = None
+    # "pauseAfter": true, or what to check. Python only: the legacy pwsh version ignores it.
+    pause_after: bool | str | None = None
+
+
+PAUSE_AFTER_DEFAULT = "check the product as it stands before the sequence goes on"
+
+
+def pause_after_text(entry: SequenceEntry) -> str | None:
+    """
+    What the owner is asked to check once this target has merged ("pauseAfter"): the entry's
+    own words, a default for `true`, None when the sequence is not to stop there.
+    """
+    given = entry.pause_after
+    if isinstance(given, str):
+        return given.strip() or None
+    return PAUSE_AFTER_DEFAULT if given is True else None
 
 
 def entry_tier(entry: dict[str, Any]) -> str | None:
@@ -70,8 +86,19 @@ def _entry(given: dict[str, Any]) -> SequenceEntry:
         target=ps_str(given["target"]), model=given.get("model"), effort=given.get("effort"),
         note=given.get("note"), allow_no_commits=ps_truthy(given.get("allowNoCommits")),
         checkpoint=ps_truthy(given.get("checkpoint")), review=optional_bool(given, "review"),
-        tier=entry_tier(given),
+        tier=entry_tier(given), pause_after=entry_pause_after(given),
     )
+
+
+def entry_pause_after(entry: dict[str, Any]) -> bool | str | None:
+    """"pauseAfter": true, false, or a non-empty string; anything else is refused before it runs."""
+    value = entry.get("pauseAfter")
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    raise SequenceError(f"autoSequence entry {ps_str(entry.get('target'))} has pauseAfter {value!r}. "
+                        'It is true, or what the owner checks there ("pauseAfter": "run the app on real data").')
 
 
 def auto_sequence(config: Config, targets: str | list[str] | None = None) -> list[SequenceEntry]:

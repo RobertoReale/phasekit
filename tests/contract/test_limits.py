@@ -287,7 +287,7 @@ def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo,
     assert (source == "fixed interval" and minutes == 45) or (source != "fixed interval" and 0 < minutes <= 722), note.group(0)
     assert "Or carry on now under another account:  phasekit account next" in note.group(0)
     # In the journal too (PLAN.md 1.14): a wait with no line there reads as a stopped runner.
-    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting \d+ min .*resuming at ~\d\d:\d\d", line)
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting \d+ min .*resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d", line)
                for line in state.journal()), state.journal()
 
     switched = time.monotonic()
@@ -441,7 +441,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         proc.wait(timeout=60)
     assert waiting, "the runner ended instead of waiting"
     assert calls(phasekit)[:2] == ["run sonnet medium", "agy-fresh claude-opus-fake "], calls(phasekit)
-    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~\d\d:\d\d",
+    assert any(re.search(r"A\.1 : Usage limit reached\. Waiting 277 min \(until the announced reset\), resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d",
                          line) for line in state.journal()), state.journal()
     assert "[phasekit] Usage limit reached. Waiting 277 min (until the announced reset)" in phase_logs(state)
     if dashboard is not None:
@@ -450,7 +450,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         assert len(now) == 1, dashboard.output
         assert now[0].startswith("  now       A.1") and now[0].endswith("waiting for a reset"), dashboard.output
         # The date is shown when the reset falls on another day.
-        assert re.search(r"usage limit: resumes ~(\d\d/\d\d )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
+        assert re.search(r"usage limit: resumes ~(\d\d/\d\d/\d{4} )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
             dashboard.output
         # Killed mid-wait, the runner left its marker behind: nothing waits any more.
         after = phasekit("dashboard")
@@ -539,6 +539,95 @@ def test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why(empty_
     assert "Why you are taking over" in handover
     assert "allowance ran out" in handover
     assert any(f"handing over to {FALLBACK}" in line for line in state.journal()), state.journal()
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, phasekit, state):
+    """
+    Measured on 2026-12-03: main spent, b spent until 13:30, the fallback's quota spent until
+    16:11. The runner waited for the fallback's reset, never looking at the Claude accounts,
+    though b was usable from 13:30. Now the fallback's wait watches them: b's record runs out,
+    the target goes back to Claude in its own conversation, under b. Python version only.
+    """
+    if phasekit.impl != "python":
+        pytest.skip("the fallback's wait watches the Claude accounts in the Python version")
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    until = (datetime.now(timezone.utc) + timedelta(seconds=40)).isoformat()
+    write(phasekit.home / "account-limits.json", json.dumps({"b": {"until": until, "login": None}}))
+    env = phasekit.environment({"PK_CLAUDE_LIMIT_ACCOUNTS": ".claude", "PK_AGY_LIMIT": "1",
+                                "PK_AGY_RESET": "4h34m50s"})
+    guard_fakes(env)
+    proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
+    try:
+        code = proc.wait(timeout=400)
+    finally:
+        kill_tree(proc)
+    assert code == 0, state.journal()
+    assert merged(empty_repo)
+    # The fallback's quota is met twice (handed over, then resumed to wait out its reset), as
+    # without the watch; then back to Claude, resuming the conversation the target started in.
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake ", "agy-resume claude-opus-fake ",
+                               "resume sonnet medium"], calls(phasekit)
+    assert accounts_used(phasekit)[-1] == ".claude-b", accounts_used(phasekit)
+    assert journal_has(state, "A.1 : account b is usable again - back to sonnet"), state.journal()
+    assert "Claude account b is usable again" in phase_logs(state)
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, phasekit):
+    """
+    Measured on 2026-12-03: an account's record held its 5-hour reset, but its weekly window was
+    read as full until Friday; switching to it at that reset only met the limit again. A window
+    read as full keeps the account out until it resets. Python version only.
+    """
+    if phasekit.impl != "python":
+        pytest.skip("the shared readings decide a switch in the Python version")
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    now = time.time()
+    write(phasekit.home / "account-readings.json", json.dumps({"b": {"login": None, "windows": {
+        "five_hour": {"used": 0.0, "resetsAt": now + 3600, "readAt": now},
+        "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now}}}}))
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake "], calls(phasekit)
+    assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)
+
+
+@pytest.mark.area("streams", "runs")
+def test_a_stale_full_week_under_a_twin_does_not_keep_a_fresh_login_spent(empty_repo, phasekit):
+    """
+    Measured on 2026-12-08: directory b was logged in again to the subscription c holds, and b's
+    old reading (its former login's week, full until Friday) went on counting for c: c's 5-hour
+    reset passed with the run still waiting. Of one login's readings, the latest wins.
+    Python version only.
+    """
+    if phasekit.impl != "python":
+        pytest.skip("the shared readings decide a switch in the Python version")
+    home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    for d in (".claude-b", ".claude-c"):
+        write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "shared-login" } }\n')
+    now = time.time()
+    write(phasekit.home / "account-readings.json", json.dumps({
+        "b": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now - 2 * 86400}}},
+        "c": {"login": "shared-login", "windows": {
+            "five_hour": {"used": 0.0, "resetsAt": now + 3600, "readAt": now - 60},
+            "seven_day": {"used": 0.12, "resetsAt": now + 7 * 86400, "readAt": now - 60}}}}))
+    rows = listed(phasekit)
+    assert "allowance spent" not in rows["c"], rows
+    assert "allowance spent" not in rows["b"], rows
+    # The same full week, read last, still keeps the login out.
+    write(phasekit.home / "account-readings.json", json.dumps({
+        "b": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now}}},
+        "c": {"login": "shared-login", "windows": {
+            "seven_day": {"used": 0.12, "resetsAt": now + 7 * 86400, "readAt": now - 2 * 86400}}}}))
+    rows = listed(phasekit)
+    assert "allowance spent" in rows["c"], rows
 
 
 @pytest.mark.area("streams", "review", "runs", "sequence")

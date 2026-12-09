@@ -221,6 +221,38 @@ _BACKTICKS = re.compile(r"^`(.*)`$")
 _NONE = re.compile(r"^[Nn][Oo][Nn][Ee]\.?$")
 _WHEN = re.compile(rf"^[Ww][Hh][Ee][Nn]{_S}*:?{_S}*")
 _EVIDENCE = re.compile(rf"^[Ee][Vv][Ii][Dd][Ee][Nn][Cc][Ee]{_S}*:?{_S}*")
+# What agents write besides the exact format, and mean the same by (Python version): the id
+# after the colon ("CONFIRM: L2 (why)", "WRONG: L3 - evidence"), and several lessons confirmed
+# on one line ("CONFIRM: L4, L10, L11", "CONFIRM L4 and L10"). Seen in real runs, where each
+# such line was refused and the confirmation lost.
+_ID_LIST = rf"[Ll]\d+(?:{_S}*(?:,|;|&|\band\b){_S}*[Ll]\d+)*"
+# What may stand between the id and the rest: a colon, a hyphen, an en dash or an em dash.
+_AFTER_ID = "[:\\-" + chr(0x2013) + chr(0x2014) + "]?"
+_CONFIRM_MANY = re.compile(rf"^(?P<op>[Cc][Oo][Nn][Ff][Ii][Rr][Mm]){_S}*:?{_S}*(?P<ids>{_ID_LIST})(?!\w)"
+                           rf"{_S}*{_AFTER_ID}{_S}*(?P<body>.*)$")
+_ID_FIRST = re.compile(rf"^(?P<id>[Ll]\d+)(?!\w){_S}*{_AFTER_ID}{_S}*(?P<body>.*)$")
+_ONE_ID = re.compile(r"[Ll]\d+")
+
+
+def _canonical_lines(line: str) -> list[str]:
+    """
+    A line in the exact format ("CONFIRM L4: why"), or the lines it means when the strict
+    format would refuse it for want of an id that is there after all: written after the colon,
+    or several ids for one CONFIRM. Any other line is returned as it is, to be judged as before.
+    """
+    strict = _OP_WITH_COLON.match(line) or _OP_ID_ALONE.match(line)
+    if strict and strict["id"]:
+        return [line]
+    m = _CONFIRM_MANY.match(line)
+    if m:
+        note = net_trim(m["body"])
+        ids = dict.fromkeys(i.upper() for i in _ONE_ID.findall(m["ids"]))
+        return [f"CONFIRM {i}: {note}" if note else f"CONFIRM {i}" for i in ids]
+    if strict and strict["op"].upper() in ("WRONG", "EDIT"):
+        first = _ID_FIRST.match(net_trim(strict["body"]))
+        if first:
+            return [f"{strict['op'].upper()} {first['id'].upper()}: {net_trim(first['body'])}"]
+    return [line]
 
 
 def _lines(text: str) -> list[str]:
@@ -287,49 +319,60 @@ def parse_lesson_ops(text: str | None) -> ParsedOps:
         l = _BACKTICKS.sub(r"\1", _BULLET.sub("", l, count=1), count=1)  # noqa: E741
         if _NONE.match(l):
             continue
-        # The colon may be left out after an id: "CONFIRM L1" alone says all a confirmation
-        # needs to.
-        m = _OP_WITH_COLON.match(l) or _OP_ID_ALONE.match(l)
-        if not m:
-            result.rejected.append(Rejected(l, "not an operation (ADD, CONFIRM, WRONG, EDIT)"))
-            continue
-        op = m["op"].upper()
-        id_ = m["id"].upper() if m["id"] else ""
-        body = net_trim(m["body"])
-        if op not in LESSON_OPS:
-            result.rejected.append(Rejected(l, f"unknown operation '{op}'"))
-            continue
-        if op in ("CONFIRM", "WRONG", "EDIT") and not id_:
-            result.rejected.append(Rejected(l, f"{op} needs a lesson id, such as {op} L3"))
-            continue
-        if op == "ADD" and id_:
-            result.rejected.append(Rejected(l, "ADD takes no id; phasekit assigns one"))
-            continue
-        if op == "WRONG" and not body:
-            result.rejected.append(Rejected(l, "WRONG needs the evidence that the lesson is wrong"))
-            continue
-        entry = LessonOp(op, id_, body)
-        if op in ("ADD", "EDIT"):
-            parts = [net_trim(p) for p in body.split("|")]
-            if len(parts) != 3:
-                result.rejected.append(
-                    Rejected(l, "needs three parts: when <condition> | <lesson> | evidence: <evidence>"))
-                continue
-            entry.when = net_trim(_WHEN.sub("", parts[0], count=1))
-            entry.lesson = parts[1]
-            entry.evidence = net_trim(_EVIDENCE.sub("", parts[2], count=1))
-            fields = {"when": entry.when, "lesson": entry.lesson, "evidence": entry.evidence}
-            missing = [k for k, v in fields.items() if not v]
-            if missing:
-                result.rejected.append(Rejected(l, f"empty: {', '.join(missing)}"))
-                continue
-            long = [f"{k} over {LESSON_LIMITS[k]} characters" for k, v in fields.items()
-                    if net_len(v) > LESSON_LIMITS[k]]
-            if long:
-                result.rejected.append(Rejected(l, ", ".join(long)))
-                continue
-        result.ops.append(entry)
+        for one in _canonical_lines(l):
+            _parse_op_line(one, result, shown=l)
     return result
+
+
+def _parse_op_line(line: str, result: ParsedOps, shown: str) -> None:
+    """
+    One operation line of a LESSONS block, onto `result`: an operation, or a refusal with its
+    reason. A refusal quotes `shown`, the line as the agent wrote it.
+    """
+    # The colon may be left out after an id: "CONFIRM L1" alone says all a confirmation
+    # needs to.
+    m = _OP_WITH_COLON.match(line) or _OP_ID_ALONE.match(line)
+    if not m:
+        result.rejected.append(Rejected(shown, "not an operation (ADD, CONFIRM, WRONG, EDIT)"))
+        return
+    op = m["op"].upper()
+    id_ = m["id"].upper() if m["id"] else ""
+    body = net_trim(m["body"])
+    why = ""
+    if op not in LESSON_OPS:
+        why = f"unknown operation '{op}'"
+    elif op in ("CONFIRM", "WRONG", "EDIT") and not id_:
+        why = f"{op} needs a lesson id, such as {op} L3"
+    elif op == "ADD" and id_:
+        why = "ADD takes no id; phasekit assigns one"
+    elif op == "WRONG" and not body:
+        why = "WRONG needs the evidence that the lesson is wrong"
+    if why:
+        result.rejected.append(Rejected(shown, why))
+        return
+    entry = LessonOp(op, id_, body)
+    if op in ("ADD", "EDIT"):
+        why = _fill_lesson(entry, body)
+        if why:
+            result.rejected.append(Rejected(shown, why))
+            return
+    result.ops.append(entry)
+
+
+def _fill_lesson(entry: LessonOp, body: str) -> str:
+    """The when, lesson and evidence of an ADD or EDIT, onto `entry`: why it is refused, or ''."""
+    parts = [net_trim(p) for p in body.split("|")]
+    if len(parts) != 3:
+        return "needs three parts: when <condition> | <lesson> | evidence: <evidence>"
+    entry.when = net_trim(_WHEN.sub("", parts[0], count=1))
+    entry.lesson = parts[1]
+    entry.evidence = net_trim(_EVIDENCE.sub("", parts[2], count=1))
+    fields = {"when": entry.when, "lesson": entry.lesson, "evidence": entry.evidence}
+    missing = [k for k, v in fields.items() if not v]
+    if missing:
+        return f"empty: {', '.join(missing)}"
+    long = [f"{k} over {LESSON_LIMITS[k]} characters" for k, v in fields.items() if net_len(v) > LESSON_LIMITS[k]]
+    return ", ".join(long)
 
 
 # ---------------------------------------------------------------------------
