@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,9 +32,43 @@ def test_reset_wait_minutes_respects_timezone_and_handles_missing_tz(monkeypatch
     assert limits.reset_wait_minutes("Usage limit reached. resets 5pm (UTC)") == 302
     assert limits.reset_wait_minutes("Usage limit reached. resets 17:00 (GMT)") == 302
 
-    # Unknown timezone or missing tzdata falls back safely to local time without raising.
-    res = limits.reset_wait_minutes("resets 11:55pm (NoSuch/Zone)")
-    assert res is None or res > 0
+    # Unknown timezone or missing tzdata falls back deterministically to local time without raising.
+    local_3h = fake_now_local + timedelta(hours=3)
+    assert limits.reset_wait_minutes(f"resets {local_3h:%I:%M%p} (NoSuch/Zone)") == 182
+
+
+def test_reset_wait_minutes_handles_dst_transition_via_utc(monkeypatch) -> None:
+    # Spring-forward transition: UTC-5 before 2026-03-08 02:00 local (07:00 UTC), UTC-4 at/after.
+    class SpringTZ(tzinfo):
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            if dt is not None and dt.replace(tzinfo=None) >= datetime(2026, 3, 8, 2, 0):
+                return timedelta(hours=-4)
+            return timedelta(hours=-5)
+
+        def dst(self, dt: datetime | None) -> timedelta:
+            if dt is not None and dt.replace(tzinfo=None) >= datetime(2026, 3, 8, 2, 0):
+                return timedelta(hours=1)
+            return timedelta(0)
+
+        def tzname(self, dt: datetime | None) -> str:
+            return "SpringTZ"
+
+    spring_tz = SpringTZ()
+    base_utc = datetime(2026, 3, 8, 6, 0, 0, tzinfo=timezone.utc)  # 01:00 UTC-5
+    fake_now_local = base_utc.astimezone().replace(tzinfo=None)
+
+    class FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fake_now_local
+            return base_utc.astimezone(tz)
+
+    monkeypatch.setattr(limits, "datetime", FakeDateTime)
+    monkeypatch.setattr(limits, "_resolve_tz", lambda name: spring_tz if name == "Test/Spring" else None)
+
+    # 01:00 EST -> 04:00 EDT crosses the spring-forward hour: 2h real time + 2 min margin = 122 min (not 182).
+    assert limits.reset_wait_minutes("resets 4am (Test/Spring)") == 122
 
 
 def test_wait_until_deadline_wakes_early_when_account_limit_is_cleared(tmp_path: Path, monkeypatch) -> None:

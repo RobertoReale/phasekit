@@ -209,13 +209,16 @@ def reset_wait_minutes(log_tail: str) -> int | None:
         return None
     tz = _resolve_tz(found.group(4) or "")
     if tz is not None:
-        now_in_tz = datetime.now().astimezone().astimezone(tz)
-        target_in_tz = now_in_tz.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
-            hours=hour, minutes=minute
-        )
-        if target_in_tz <= now_in_tz:
-            target_in_tz += timedelta(days=1)
-        wait = math.ceil((target_in_tz - now_in_tz).total_seconds() / 60) + 2
+        now_utc = datetime.now().astimezone().astimezone(timezone.utc)
+        now_in_tz = now_utc.astimezone(tz)
+        day = now_in_tz.date()
+        target_in_tz = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+        target_utc = target_in_tz.astimezone(timezone.utc)
+        if target_utc <= now_utc:
+            next_day = day + timedelta(days=1)
+            target_in_tz = datetime(next_day.year, next_day.month, next_day.day, hour, minute, tzinfo=tz)
+            target_utc = target_in_tz.astimezone(timezone.utc)
+        wait = math.ceil((target_utc - now_utc).total_seconds() / 60) + 2
     else:
         now = datetime.now()
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour, minutes=minute)
