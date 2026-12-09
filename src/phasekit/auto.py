@@ -1010,6 +1010,9 @@ class _Sequence:
             return text or None
 
         answer: str | None = None
+        # A wait, not a run: the machine stays awake for the owner's answer whatever "keepAwake"
+        # says, as it does through a usage-limit wait (limits.wait_until_deadline).
+        limits_module.set_machine_awake()
         try:
             while datetime.now() < until:
                 if os.path.exists(answer_file):
@@ -1025,6 +1028,7 @@ class _Sequence:
                         with contextlib.suppress(OSError):
                             os.remove(owner_wait_file(cfg))
         finally:
+            limits_module.set_machine_awake(off=True)
             for f in (owner_wait_file(cfg), owner_wait_note(cfg)):
                 with contextlib.suppress(OSError):
                     os.remove(f)

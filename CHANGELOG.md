@@ -46,6 +46,9 @@ set when the release is tagged.
 - After a run given `-Targets`, FINISHED says how many targets of the sequence it left out.
 - The dashboard's **model** line no longer lists a target whose tier names a model without
   an effort as an exception: it runs on the configured effort, and is shown with it.
+- Runs (`run`, `auto`, `review`) no longer hold the machine awake unless `"keepAwake": true`;
+  waits (a usage limit, an owner's answer under `escalationTimeoutHours`) always do (Python
+  version).
 
 ### Added
 

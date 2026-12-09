@@ -4,11 +4,46 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from phasekit import auto as auto_module
 from phasekit import gates as gates_module
 from phasekit import limits as limits_module
+from phasekit.config import Config
+
+
+def _owner_wait_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[auto_module._Sequence,
+                                                                                   list[bool]]:
+    """A sequence about to wait for its owner, and the wake-lock calls it makes (True: on)."""
+    log_dir = tmp_path / ".phasekit" / "logs"
+    log_dir.mkdir(parents=True)
+    cfg = Config(config_path=str(tmp_path / "phasekit.json"), config_dir=str(tmp_path),
+                 working_dir=str(tmp_path), code_dir=str(tmp_path), log_dir=str(log_dir))
+    calls: list[bool] = []
+    monkeypatch.setattr(limits_module, "set_machine_awake",
+                        lambda off=False, **_kw: calls.append(not off))
+    return auto_module._Sequence(cfg, auto_module.AutoOptions()), calls
+
+
+def test_owner_wait_holds_the_machine_awake_then_lets_it_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seq, calls = _owner_wait_sequence(tmp_path, monkeypatch)
+    Path(auto_module.owner_answer_file(seq.cfg)).write_text("go on", encoding="utf-8")
+    assert seq._poll_owner_answer(datetime.now() - timedelta(seconds=1), 1.0) == "go on"
+    assert calls == [True, False]
+
+
+def test_owner_wait_lets_the_machine_sleep_again_when_reading_the_answer_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq, calls = _owner_wait_sequence(tmp_path, monkeypatch)
+    # A folder where the answer should be: reading it (_take) raises.
+    Path(auto_module.owner_answer_file(seq.cfg)).mkdir()
+    with pytest.raises(OSError):
+        seq._poll_owner_answer(datetime.now() - timedelta(seconds=1), 1.0)
+    assert calls == [True, False]
 
 
 def test_invoke_auto_dry_run_skips_notifications_and_markers(tmp_path: Path, monkeypatch) -> None:

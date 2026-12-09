@@ -203,9 +203,11 @@ that failure spends a fix round on code that was fine. Two things deal with it:
 "keepAwake": true
 ```
 
-keeps the machine from going to sleep on its own while `phasekit auto` runs, and lets it go
-when the process ends: Windows' `SetThreadExecutionState`, `caffeinate` on macOS,
-`systemd-inhibit` on Linux. Only idle sleep is held off; closing the lid or choosing Sleep
+keeps the machine from going to sleep on its own while `phasekit auto` (or `run`, `review`)
+runs, and lets it go when the process ends: Windows' `SetThreadExecutionState`, `caffeinate`
+on macOS, `systemd-inhibit` on Linux. Without it a run holds nothing, but a wait always holds
+the machine awake, set or not: a usage-limit wait, and the wait for your answer under
+`escalationTimeoutHours`. Only idle sleep is held off; closing the lid or choosing Sleep
 still works, so leave a laptop on its charger. And whether or not it is set, a gate that
 failed while the machine was asleep for half a minute or more is run again, up to three
 times, without touching its `retries` and without a fix round; the output says so on a
@@ -725,7 +727,7 @@ phasekit uses whatever is there:
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| Keep the machine awake during a long wait | `SetThreadExecutionState` | `caffeinate -s` | `systemd-inhibit` |
+| Keep the machine awake during a wait (always) and a run (with `keepAwake`) | `SetThreadExecutionState` | `caffeinate -s` | `systemd-inhibit` |
 | Notify when a sequence ends or stops | sound + tray balloon | `afplay` + `osascript` | terminal bell + `notify-send` |
 
 Neither is required. If the mechanism is missing, phasekit says so once and carries on —
