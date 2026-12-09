@@ -510,6 +510,13 @@ newest comes last.
   if git never stopped running. On the development machine, an editor's hung `git status` and
   `git for-each-ref` processes have run since 2026-11-14, and the test skipped. The "lock left
   alone while a git runs" half always runs.
+- **Deviation (Python only, 2026-12-09): a lock older than a minute is stale.** The Python
+  `remove_stale_git_lock` also removes an `index.lock` whose last write is more than 60 s old,
+  whatever git runs on the machine: git holds the lock for milliseconds to seconds, so one that
+  old after the runner was stopped is not live, and one editor polling git no longer keeps every
+  stale lock in place. A younger lock is still removed only while no git runs. The Python half
+  of the test backdates the lock five minutes and needs no git-free moment; pwsh keeps its rule
+  and its retry-then-skip test. The "left alone" test writes a fresh lock.
 - **Cases that only a direct call can reach map to the behaviour they serve.** Their unit checks
   stay in the pwsh files. Get-RunFailureStop with an exception message mid-run, the guard's
   process list, and the 45-minute `stallMinutes` default (it shows only after 45 silent minutes)

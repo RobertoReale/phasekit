@@ -422,14 +422,26 @@ def _index_lock_path(repo_dir: str) -> str:
     return os.path.join(repo_dir, ".git", "index.lock")
 
 
+# Git holds index.lock for milliseconds to seconds: one older than this was left by a git that
+# is gone, whatever other git runs on the machine.
+STALE_GIT_LOCK_SECONDS = 60.0
+
+
 def remove_stale_git_lock(repo_dir: str, is_git_running: bool | None = None) -> bool:
-    """Remove-StaleGitLock: drop `index.lock` while no git runs. Whether one was removed."""
-    running = git_running() if is_git_running is None else is_git_running
-    if running:
-        return False
+    """
+    Remove-StaleGitLock: drop `index.lock` when it is stale, that is older than
+    STALE_GIT_LOCK_SECONDS or left while no git runs on this machine. Whether one was removed.
+    pwsh looks only at the second: one editor polling git there keeps every stale lock in place.
+    """
     lock = _index_lock_path(repo_dir)
-    if not os.path.exists(lock):
+    try:
+        age = time.time() - os.stat(lock).st_mtime
+    except FileNotFoundError:
         return False
+    if age <= STALE_GIT_LOCK_SECONDS:
+        running = git_running() if is_git_running is None else is_git_running
+        if running:
+            return False
     try:
         os.remove(lock)
         return True

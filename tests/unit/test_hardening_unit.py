@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,6 +188,20 @@ def test_remove_stale_git_lock_resolves_worktree_git_path_and_suppresses_fnf(tmp
 
     monkeypatch.setattr(os, "remove", raise_fnf)
     assert git_module.remove_stale_git_lock(str(wt), is_git_running=False) is False
+
+
+def test_remove_stale_git_lock_decides_by_age_while_some_git_runs(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    lock = tmp_path / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")
+    # Fresh: a git that runs may own it.
+    assert git_module.remove_stale_git_lock(str(tmp_path), is_git_running=True) is False
+    assert lock.exists()
+    # Older than a minute: no git holds index.lock that long, whatever else runs.
+    old = time.time() - git_module.STALE_GIT_LOCK_SECONDS - 5
+    os.utime(lock, (old, old))
+    assert git_module.remove_stale_git_lock(str(tmp_path), is_git_running=True) is True
+    assert not lock.exists()
 
 
 def test_subprocess_timeout_handling_in_accounts_and_cli(tmp_path: Path, monkeypatch) -> None:

@@ -260,11 +260,23 @@ def git_runs() -> bool:
 
 
 def test_resume_removes_a_git_lock_left_by_the_stopped_run(repo, phasekit, state):
-    # Only when no git runs anywhere on the machine: Remove-StaleGitLock looks machine-wide
+    lock = repo / ".git" / "index.lock"
+    if phasekit.impl == "python":
+        # Python calls a lock older than a minute stale whatever git runs on the machine
+        # (docs/port-notes.md, 2.6): git holds one for seconds at most.
+        assert phasekit("pause").code == 0
+        write(lock, "")
+        old = time.time() - 5 * 60
+        os.utime(lock, (old, old))
+        r = phasekit("resume")
+        assert "  Removed a .git/index.lock left by the stopped run." in r.lines, r.output
+        assert not lock.exists()
+        assert state.pause() is None
+        return
+    # pwsh: only when no git runs anywhere on the machine: Remove-StaleGitLock looks machine-wide
     # (docs/port-notes.md, 2.6). The tests running beside this one make such a moment luck,
     # so try until one lasts long enough; a machine where some git never ends (an editor's
     # hung `git status`) has none at all, and there the case cannot be shown.
-    lock = repo / ".git" / "index.lock"
     deadline = time.monotonic() + 300
     quiet = False
     while True:
@@ -290,7 +302,8 @@ def test_resume_leaves_a_git_lock_alone_while_a_git_runs(repo, phasekit, state):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         assert phasekit("pause").code == 0
-        write(lock, "")
+        write(lock, "")  # a fresh lock: young enough that a running git may own it
+        os.utime(lock, None)
         r = phasekit("resume")
         assert "  Removed a .git/index.lock left by the stopped run." not in r.lines, r.output
         assert lock.exists()
