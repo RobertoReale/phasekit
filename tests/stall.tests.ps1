@@ -22,10 +22,11 @@ $bin = Join-Path $root 'bin'
 New-Item -ItemType Directory -Path $bin -Force | Out-Null
 $savedPath = $env:PATH
 $savedMode = $env:PK_STALL_MODE
+$savedTalk = $env:PK_STALL_TALK
 
 # A claude that is a process of its own. PK_STALL_MODE says what it does:
 #   hang      the init line, then nothing for five minutes
-#   talk      a line a second for six seconds, then a clean end
+#   talk      a line a second for PK_STALL_TALK seconds (six by default), then a clean end
 #   idle      Antigravity's idle line, then nothing
 #   once      hang on the first call, end cleanly on the next (counted in calls.txt)
 #   work      for a sequence: on the first run write down the runner's console hosts in
@@ -79,7 +80,7 @@ function Get-RunnerHosts {
 }
 '{"type":"system","subtype":"init","session_id":"s1","cwd":"."}'
 switch ($env:PK_STALL_MODE) {
-    'talk' { 1..6 | ForEach-Object { Start-Sleep -Seconds 1; '{"type":"system","subtype":"status","status":"working"}' } }
+    'talk' { 1..$(if ($env:PK_STALL_TALK) { [int] $env:PK_STALL_TALK } else { 6 }) | ForEach-Object { Start-Sleep -Seconds 1; '{"type":"system","subtype":"status","status":"working"}' } }
     'idle' { 'root agent idle; waiting for 2 background task(s) to finish'; Start-Sleep -Seconds 300 }
     'once' { if ($n -eq 1) { Start-Sleep -Seconds 300 } }
     'work' {
@@ -126,8 +127,9 @@ if ($IsWindows) {
 }
 $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
 
-function Invoke-Fake([string] $Mode, [double] $Minutes) {
+function Invoke-Fake([string] $Mode, [double] $Minutes, [int] $Talk = 6) {
     $env:PK_STALL_MODE = $Mode
+    $env:PK_STALL_TALK = $Talk
     Remove-Item -LiteralPath (Join-Path $bin 'calls.txt') -ErrorAction SilentlyContinue
     $log = Join-Path $root "$Mode-$([guid]::NewGuid().ToString('N').Substring(0, 6)).log"
     $script:StallMinutes = $Minutes
@@ -147,13 +149,19 @@ try {
     Test-Case 'a stopped agent is not a success' ($r.code -ne 0) 'True'
     Test-Case 'the log says why' ($r.log -match 'the agent was stuck') 'True'
 
+    # The limits an agent must stay under leave room for starting it: the guard counts from the
+    # launch, and on a loaded machine (the whole suite in parallel) starting the fake's pwsh
+    # alone can take longer than 3 s. Those that must trip keep a short limit: a slow machine
+    # only makes the silence longer. tests/contract uses the same margins.
     Write-Host 'an agent that keeps talking'
-    $r = Invoke-Fake 'talk' 0.05
+    # 30 s of a line a second against a 15 s limit: the talk outlasts the limit.
+    $r = Invoke-Fake 'talk' 0.25 -Talk 30
     Test-Case 'is left alone' "$($r.code)|$($r.stalled)" '0|False'
 
     Write-Host 'Antigravity idling on background tasks'
-    $r = Invoke-Fake 'idle' 0.25
-    Test-Case 'is caught in a fifth of the time' ($r.stalled -and $r.seconds -lt 12) 'True'
+    # 60 s, a fifth of it 12 s: caught well short of the minute, on a loaded machine too.
+    $r = Invoke-Fake 'idle' 1
+    Test-Case 'is caught in a fifth of the time' ($r.stalled -and $r.seconds -lt 40) 'True'
 
     Write-Host 'the guard off'
     $r = Invoke-Fake 'talk' 0
@@ -165,7 +173,8 @@ try {
     $log = Join-Path $root 'once.log'
     $script:SessionId = 's1'
     $script:ContinuePrompt = 'carry on'
-    $cfg = [pscustomobject]@{ maxRetries = 2; maxContextRestarts = 2; waitMinutes = 1; stallMinutes = 0.05; agyCredits = $false
+    # 15 s: the resume has to start and end inside it.
+    $cfg = [pscustomobject]@{ maxRetries = 2; maxContextRestarts = 2; waitMinutes = 1; stallMinutes = 0.25; agyCredits = $false
                               switchAccounts = $false; limitFallback = @() }
     $code = Invoke-AgentWithLimitRetry -Config $cfg -Phase 'X' -FirstArgs @('-p', 'go', '--model', 'sonnet') `
         -LogPath $log -SessionFile (Join-Path $root 'session') -Common @('--model', 'sonnet') 6>$null
@@ -229,7 +238,9 @@ try {
         Set-Content -LiteralPath (Join-Path $repo '.gitignore') -Value "logs/`nhome/`n"
         $cfg = [ordered]@{
             plan = 'PLAN.md'; prompts = 'PROMPTS.md'; logDir = 'logs'; model = 'sonnet'; effort = 'medium'
-            notify = $false; lessons = $false; handoff = $false; review = $false; stallMinutes = 0.05
+            # 15 s: before it hangs, the first call looks up the runner's console hosts, and the
+            # resume does the task with git; both have to fit before the guard steps in.
+            notify = $false; lessons = $false; handoff = $false; review = $false; stallMinutes = 0.25
             gates = @(@{ name = 'work'; cwd = '.'; run = 'if (Test-Path work.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }' })
             autoSequence = @('A.1')
         }
@@ -321,6 +332,7 @@ try {
 finally {
     $env:PATH = $savedPath
     $env:PK_STALL_MODE = $savedMode
+    $env:PK_STALL_TALK = $savedTalk
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 

@@ -207,17 +207,21 @@ try {
 
     Write-Host 'the progress watchdog'
 
-    # 3 s with no change: a nudge in the same conversation, then a fresh one.
-    $p = New-LoopProject 'idle' @{ noProgressMinutes = 0.05 }
-    $r = Invoke-Sequence $p @{ PK_BUSY = '6,6' }
+    # 12 s with no change: a nudge in the same conversation, then a fresh one. The watchdog counts
+    # from the launch, so the fresh conversation's real work must fit in 12 s even on a loaded
+    # machine (3 s did not, under the whole suite in parallel), and both busy stretches must not.
+    # tests/contract uses the same margins.
+    $p = New-LoopProject 'idle' @{ noProgressMinutes = 0.2 }
+    $r = Invoke-Sequence $p @{ PK_BUSY = '30,30' }
     Test-Case 'the run lands' "$($r.code)|$($r.merged)" '0|True'
     Test-Case 'nudged once, then a fresh conversation' (Get-AgentCalls $r) 'run sonnet medium;resume sonnet medium;run sonnet medium'
-    Test-Case 'the nudge says why' ($r.prompts -match 'PHASEKIT LOOP GUARD: you worked 0\.05 min with no change to the files and no new commit') 'True'
-    Test-Case 'the journal says both' "$($r.journal -match 'worked 0\.05 min with no change to the files and no new commit \(first stretch of 2\)')|$($r.journal -match 'fresh conversation \(restart 1 of 2\)')" 'True|True'
+    Test-Case 'the nudge says why' ($r.prompts -match 'PHASEKIT LOOP GUARD: you worked 0\.2 min with no change to the files and no new commit') 'True'
+    Test-Case 'the journal says both' "$($r.journal -match 'worked 0\.2 min with no change to the files and no new commit \(first stretch of 2\)')|$($r.journal -match 'fresh conversation \(restart 1 of 2\)')" 'True|True'
 
     # Busy, and writing one file all the while: work, however long the status stays ` ?? draft.txt`.
-    $p = New-LoopProject 'busy-writing' @{ noProgressMinutes = 0.05 }
-    $r = Invoke-Sequence $p @{ PK_BUSY = '8'; PK_BUSY_WRITE = '1' }
+    # 20 s of it against a 12 s watchdog.
+    $p = New-LoopProject 'busy-writing' @{ noProgressMinutes = 0.2 }
+    $r = Invoke-Sequence $p @{ PK_BUSY = '20'; PK_BUSY_WRITE = '1' }
     Test-Case 'an agent that keeps editing one file is left alone' "$($r.code)|$(Get-AgentCalls $r)|$((Get-LogText $p) -match 'Loop guard')" '0|run sonnet medium|False'
 
     # 0: off.
