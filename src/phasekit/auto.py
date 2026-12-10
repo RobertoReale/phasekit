@@ -42,6 +42,7 @@ from phasekit import prompt as prompt_module
 from phasekit import review as review_module
 from phasekit import run as run_module
 from phasekit import streams as streams_module
+from phasekit import testhooks
 from phasekit.config import Config, atomic_write_bytes, claude_env_command, file_lock, ps_str, ps_truthy
 from phasekit.gates import write_auto_progress, write_host
 from phasekit.lessons import _log_tail, _read_text, ieq
@@ -1455,7 +1456,7 @@ class _Sequence:
                 if log_now:
                     with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
                         handle.write(f"{NOTE_MARKER} A {note}{os.linesep}")
-                time.sleep(limits_module.wait_seconds(120))
+                time.sleep(testhooks.capped_wait(120))
 
             tries += 1
             if not prompt_module.pinned_session(cfg, target):

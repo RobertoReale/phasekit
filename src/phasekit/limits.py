@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from phasekit import accounts, agent, loopguard, models, streams
+from phasekit import accounts, agent, loopguard, models, streams, testhooks
 from phasekit import prompt as prompt_module
 from phasekit.config import Config, claude_env_command, ps_str, ps_truthy
 from phasekit.gates import join_path, write_auto_progress, write_host
@@ -308,19 +308,6 @@ def _check_watch_claude(log_path: str) -> bool:
         f"  Claude account {usable.name} is usable again - the fallback's wait ends",
     )
     return True
-
-
-def wait_seconds(seconds: float) -> float:
-    """
-    How long a runner's wait (a dropped connection, a usage limit, a network error the run gave
-    up on) really lasts: `seconds`, or for tests only (tests/README.md) at most
-    PHASEKIT_TEST_WAIT_SECONDS. What the wait says (its minutes, its resume time) is unchanged.
-    """
-    cap = os.environ.get("PHASEKIT_TEST_WAIT_SECONDS")
-    if cap:
-        with contextlib.suppress(ValueError):
-            return max(0.0, min(seconds, float(cap)))
-    return seconds
 
 
 def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
@@ -917,7 +904,7 @@ class _Retries:
         # (2026-11-19) had no line there, and read as a runner that had stopped without a word.
         self._note_and_journal(note)
 
-        deadline = datetime.now() + timedelta(seconds=wait_seconds(wait * 60))
+        deadline = datetime.now() + timedelta(seconds=testhooks.capped_wait(wait * 60))
         marker = limit_wait_file(cfg.log_dir)
         with contextlib.suppress(OSError):
             # What the dashboard reads: a run waiting out a limit writes nothing for a long

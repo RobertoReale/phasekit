@@ -373,20 +373,25 @@ make a run fail in the same place on purpose:
   output that is exactly this text makes the read fail with "Stream was not readable" (an
   `ArgumentException` in pwsh, a `ValueError` in Python). The fakes print such a line
   (`PK_STREAM_FAULT` in the Python fake, the `fault` mode of `midrun.tests.ps1`'s own stub).
-  The contract leaves it unset unless a test passes it.
+  The contract leaves it unset unless a test passes it. The Python runner reads it in
+  `src/phasekit/testhooks.py`.
 - **A holder of the log** that shares only writing (`PK_LOG_HOLD`, and the `hold` mode of the
   stub): the real cause. Before 1.16 it made the runner stop; now it must not.
 
 **`PHASEKIT_TEST_SUSPEND`**, read by the Python runner's gates, for tests only: every attempt
 of a gate reports that many seconds of suspension, as if the machine had slept through it
-(`test_gates.py`). The contract leaves it unset unless a test passes it.
+(`test_gates.py`). The contract leaves it unset unless a test passes it. It is read in
+`src/phasekit/testhooks.py`.
 
 **`PHASEKIT_TEST_WAIT_SECONDS`**, read by the Python runner, for tests only: a wait for a
 dropped connection, a usage limit or a network error the run gave up on lasts at most that
 many seconds. What the wait says (its minutes, its resume time) does not change. The network
 tests of `test_resilience.py` pass it, since they check what a wait says and what follows,
 not its length; pwsh has no such switch and waits the minutes out. The contract leaves it
-unset unless a test passes it.
+unset unless a test passes it. It is read in `src/phasekit/testhooks.py`.
+
+`src/phasekit/testhooks.py` is the one place the Python runner reads a test-only variable;
+`tests/unit/test_testhooks.py` fails if another module names one.
 
 | `midrun.tests.ps1` section | Contract test (`test_midrun.py`) |
 |---|---|

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from phasekit import clock
+from phasekit import clock, testhooks
 from phasekit.config import Config, _is_rooted, parse_datetime, ps_str, ps_truthy
 from phasekit.git import git, main_branch
 from phasekit.models import SequenceError, auto_sequence
@@ -516,10 +516,7 @@ class SuspendWatch:
         gap = (clock.with_sleep() - with_sleep) - (clock.awake() - awake)
         if gap >= SUSPEND_MIN_SECONDS:
             self.slept += gap
-        fake = os.environ.get("PHASEKIT_TEST_SUSPEND")
-        if fake:
-            with contextlib.suppress(ValueError):
-                self.slept += float(fake)
+        self.slept += testhooks.suspended_seconds()
 
 
 def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = False) -> int:

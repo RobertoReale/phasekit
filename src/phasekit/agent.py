@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from phasekit import accounts, clock, loopguard, streams
+from phasekit import accounts, clock, loopguard, streams, testhooks
 from phasekit.gates import write_host
 from phasekit.lessons import ieq, lower_invariant
 from phasekit.models import AgentCommand, command_line, convert_to_agent_command
@@ -544,7 +544,7 @@ def _stream(cmd: AgentCommand, log_path: str, session_file: str, launched_at: fl
     login_gone = False
     # For tests only (tests/README.md): the line of the agent's that is exactly this text makes
     # the read fail, with the error a holder of the log made pwsh's Add-Content throw (1.16).
-    fault = os.environ.get("PHASEKIT_TEST_STREAM_FAULT") or ""
+    fault = testhooks.stream_fault()
     try:
         with io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline=None) as out:
             for raw in out:
