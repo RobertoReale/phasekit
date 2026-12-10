@@ -15,8 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from phasekit import accounts as accounts_module
-from phasekit import cli as cli_module
 from phasekit import config as config_module
+from phasekit import doctor as doctor_module
 from phasekit import forecast as forecast_module
 from phasekit import git as git_module
 from phasekit import loopguard as loopguard_module
@@ -218,7 +218,7 @@ def test_subprocess_timeout_handling_in_accounts_and_cli(tmp_path: Path, monkeyp
     monkeypatch.setattr(subprocess, "run", fake_timeout)
 
     assert accounts_module.claude_logged_in(str(tmp_path / ".claude")) is False
-    lines, code = cli_module._agy_models_run("agy", ["models"])
+    lines, code = doctor_module._agy_models_run("agy", ["models"])
     assert code == 1
     assert lines == ["agy models timed out after 60s"]
 
@@ -228,7 +228,7 @@ def test_subprocess_timeout_handling_in_accounts_and_cli(tmp_path: Path, monkeyp
         lambda *_a, **_kw: SimpleNamespace(exe="agy", args=["--version"]),
     )
     monkeypatch.setattr(models_module, "command_line", lambda exe, args: [exe, *args])
-    finding = cli_module._live_finding(cfg, [cli_module.NamedModel("reviewModel", "agy:gemini-fake")], "agy")
+    finding = doctor_module._live_finding(cfg, [doctor_module.NamedModel("reviewModel", "agy:gemini-fake")], "agy")
     assert finding.level == "error"
     assert finding.where == "-Live agy:gemini-fake"
     assert "agy live check timed out after 120s" in finding.message

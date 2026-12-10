@@ -1235,7 +1235,7 @@ class _Sequence:
         The same for what the plan cannot say (Get-DoctorFindings -SkipLint). A sequence with
         nothing left to run starts no agent, so it needs none of this.
         """
-        from phasekit.cli import doctor_findings  # the CLI imports this module
+        from phasekit.doctor import doctor_findings  # the CLI imports this module
 
         cfg = self.cfg
         if not ps_truthy(cfg.preflight) or self.opts.dry_run or not to_run:

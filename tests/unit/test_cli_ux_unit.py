@@ -15,6 +15,7 @@ import pytest
 from phasekit import accounts as accounts_module
 from phasekit import cli as cli_module
 from phasekit import config as config_module
+from phasekit import doctor as doctor_module
 from phasekit import git as git_module
 from phasekit import helptext as helptext_module
 from phasekit import limits as limits_module
@@ -68,10 +69,10 @@ def test_all_hint_sites_respect_os_platform(tmp_path: Path, monkeypatch: Any) ->
     assert "CLAUDE_CONFIG_DIR=" in str(exc_info.value)
     assert "$env:CLAUDE_CONFIG_DIR" not in str(exc_info.value)
 
-    # 2. cli._login_fix
-    assert cli_module._login_fix("/home/u/.claude-b") == "CLAUDE_CONFIG_DIR=/home/u/.claude-b claude auth login"
+    # 2. doctor._login_fix
+    assert doctor_module._login_fix("/home/u/.claude-b") == "CLAUDE_CONFIG_DIR=/home/u/.claude-b claude auth login"
     monkeypatch.setattr(sys, "platform", "win32")
-    assert cli_module._login_fix("C:\\u\\.claude-b") == "$env:CLAUDE_CONFIG_DIR = 'C:\\u\\.claude-b'; claude auth login"
+    assert doctor_module._login_fix("C:\\u\\.claude-b") == "$env:CLAUDE_CONFIG_DIR = 'C:\\u\\.claude-b'; claude auth login"
 
     # 3. limits auth stop hint
     monkeypatch.setattr(sys, "platform", "linux")

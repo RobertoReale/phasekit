@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from phasekit import cli, config as config_module, forecast, git as git_module, plan, usage
+from phasekit import config as config_module, dashboard, forecast, git as git_module, plan, usage
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -93,10 +93,10 @@ def test_sequence_spend_and_show_spend_scan_log_dir_in_constant_calls(tmp_path: 
     assert abs(seq_two.usd - 0.12) < 1e-6
 
     calls = 0
-    out_two = cli.show_spend(cfg, "A.1,A.2")
+    out_two = dashboard.show_spend(cfg, "A.1,A.2")
     show_calls_two = calls
     calls = 0
-    out_all = cli.show_spend(cfg, None)
+    out_all = dashboard.show_spend(cfg, None)
     show_calls_all = calls
     assert show_calls_two == show_calls_all
     assert show_calls_all <= 2

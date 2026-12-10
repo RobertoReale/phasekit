@@ -251,7 +251,7 @@ newest comes last.
   account and offers no "phasekit account next".
 - **The doctor**: the same-login warning (accounts grouped by `Get-AccountLogin`) and the agy
   login check (`agy --log-file <tmp> models`, falling back to plain `agy models` when the flag
-  is unknown, and then the login is not judged). Same wording and levels in `cli.py`.
+  is unknown, and then the login is not judged). Same wording and levels in `doctor.py`.
 - **Tests.** pwsh: `models-agy-login.tests.ps1` (next fallback, the reset time, standard input
   closed: the Python fake through `agy.cmd` records `eof`), `models-account-wait.tests.ps1`
   (back to Claude, the wait ended by b's or main's new login, under a minute), shared
@@ -1326,7 +1326,8 @@ newest comes last.
   `Format-AccountLines` and `Get-DashboardFrame`.
 - **`spend`, `forecast [-Json]` and `dashboard [-Watch]`** are wired in `cli.py` (`Show-Spend`,
   `Invoke-Spend`, `Invoke-Forecast`, `Show-Dashboard`, `Invoke-Dashboard`, `Get-ProgressBar`,
-  `Limit-Text`).
+  `Limit-Text`). The renderers (`Show-Spend`, `Show-Dashboard`, `Get-ProgressBar`) have since
+  moved, unchanged, to `dashboard.py`; the handlers stay in `cli.py`.
 - **Deviation: `src/phasekit/auto.py` (new), outside the blast radius.** The dashboard's "runner"
   line is made of `Get-RunnerFile` and `Get-RunnerState`, which belong to the sequence (3.14). Only
   those two are ported, into the module 3.14 names, as 3.9 did with the usage functions. The
@@ -1908,8 +1909,8 @@ the parts that live in the areas it already has.
     limit and an owner's answer, always hold it: CHANGELOG, 2.0.0.)
     An error is pwsh's uncaught throw: the message on stderr, exit 1. `-Detach` is 3.15's and
     still says "not ported yet".
-  - `doctor_findings` takes `skip_lint`, for `Get-DoctorFindings -SkipLint`: the pre-flight does
-    not lint the plan twice.
+  - `doctor_findings` (since moved, unchanged, to `doctor.py`) takes `skip_lint`, for
+    `Get-DoctorFindings -SkipLint`: the pre-flight does not lint the plan twice.
   - `steps` and `plan` now draw. They use the renderers ported with the plan in 3.3
     (`plan.show_steps`), and `steps_frame` reads into those the dashboard frame of 3.11. 3.3
     left the two commands unwired for want of that frame.
@@ -2468,7 +2469,7 @@ the check: 402 passed and 1 skipped (403 tests) before and after.
     error.
   - `streams.write_stream_line` (31): `_write_system_event`, `_write_assistant_content`,
     `_write_result_event`.
-  - `cli.show_dashboard` (29): `_dashboard_on_line`, `_dashboard_now`, `_dashboard_runner`,
+  - `dashboard.show_dashboard` (29): `_dashboard_on_line`, `_dashboard_now`, `_dashboard_runner`,
     `_dashboard_pace`. They append to the same `out`, so a failure half-way still leaves what
     was drawn before it.
   - `limits.invoke_agent_retries` (28): the loop stays; its state (retries, restarts, switches,
