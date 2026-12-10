@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from phasekit import accounts, auto, config, limits, review, usage
+from phasekit import accounts, auto, config, limits, review, sequence_state, usage
 from phasekit.config import Config
 from phasekit.plan import CaseInsensitiveDict
 from phasekit.usage import AccountReading
@@ -141,12 +141,12 @@ def test_wait_for_owner_writes_machine_and_checks_answer_after_deadline(
         escalation_timeout_hours=0.0001,
     )
     seq = auto._Sequence(cfg, auto.AutoOptions())
-    answer_file = Path(auto.owner_answer_file(cfg))
+    answer_file = Path(sequence_state.owner_answer_file(cfg))
     seen_waiting: dict[str, Any] = {}
 
     def fake_notify(*_args: Any, **_kwargs: Any) -> None:
         # Simulate auto-waiting.json inspection and an answer arriving just as the deadline expires.
-        seen_waiting.update(json.loads(Path(auto.owner_wait_file(cfg)).read_text(encoding="utf-8")))
+        seen_waiting.update(json.loads(Path(sequence_state.owner_wait_file(cfg)).read_text(encoding="utf-8")))
         answer_file.write_text("Owner late-boundary answer", encoding="utf-8")
 
     monkeypatch.setattr(limits, "notify_owner", fake_notify)
@@ -180,7 +180,7 @@ def test_wait_for_owner_writes_machine_and_checks_answer_after_deadline(
     assert seen_waiting["target"] == "A.1"
     assert sent and "Owner late-boundary answer" in sent[0][1]
     assert not answer_file.exists()
-    assert not Path(auto.owner_wait_file(cfg)).exists()
+    assert not Path(sequence_state.owner_wait_file(cfg)).exists()
 
 
 def test_probe_accounts_merges_under_readings_lock_without_clobbering_concurrent_writes(
@@ -312,6 +312,7 @@ def test_runner_mark_start_and_clear_share_single_lock_path(
         return real_lock(path, **kwargs)
 
     monkeypatch.setattr(auto, "file_lock", recording_lock)
+    monkeypatch.setattr(sequence_state, "file_lock", recording_lock)
     monkeypatch.setattr(auto, "open_auto_journal", lambda _cfg: None)
     monkeypatch.setattr(auto, "write_auto_progress", lambda *_a, **_k: None)
     monkeypatch.setattr(auto, "write_host", lambda *_a, **_k: None)
@@ -321,7 +322,7 @@ def test_runner_mark_start_and_clear_share_single_lock_path(
     monkeypatch.setattr(seq, "_keep_going_after_reboot", lambda: None)
     started = seq._start_walk()
     assert isinstance(started, list) and len(started) == 1
-    assert Path(auto.runner_file(cfg)).exists()
-    auto.clear_runner_mark(cfg)
-    assert not Path(auto.runner_file(cfg)).exists()
+    assert Path(sequence_state.runner_file(cfg)).exists()
+    sequence_state.clear_runner_mark(cfg)
+    assert not Path(sequence_state.runner_file(cfg)).exists()
     assert seen_locks == ["auto-running.json.lock", "auto-running.json.lock"]

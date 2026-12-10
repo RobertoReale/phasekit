@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from phasekit import agent, auto, git as git_module, loopguard, models, streams
+from phasekit import agent, git as git_module, loopguard, models, sequence_state, streams
 
 
 def test_process_start_live_and_dead_pid_without_enumerating(monkeypatch) -> None:
@@ -21,7 +21,7 @@ def test_process_start_live_and_dead_pid_without_enumerating(monkeypatch) -> Non
     own_start = agent.process_start(os.getpid())
     assert isinstance(own_start, float)
     assert 1_600_000_000.0 < own_start <= time.time() + 5.0
-    ok, got_start = auto._process_start(os.getpid())
+    ok, got_start = sequence_state._process_start(os.getpid())
     assert ok is True and got_start is not None
     assert abs(got_start - own_start) < 0.1
 
@@ -31,7 +31,7 @@ def test_process_start_live_and_dead_pid_without_enumerating(monkeypatch) -> Non
     dead_pid = child.pid
     child.wait(timeout=10)
     assert agent.process_start(dead_pid) is None
-    assert auto._process_start(dead_pid) == (False, None)
+    assert sequence_state._process_start(dead_pid) == (False, None)
 
     del child
     assert agent.process_start(-1) is None

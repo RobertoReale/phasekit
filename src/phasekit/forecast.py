@@ -20,7 +20,6 @@ from datetime import datetime
 from typing import Any
 
 from phasekit import accounts as accounts_module
-from phasekit.auto import RunnerState, _process_start, runner_state
 from phasekit.config import Config, ps_str, ps_truthy, resolve_date_format
 from phasekit.git import RepoSnapshot, repo_snapshot, safe_name, target_done
 from phasekit.lessons import ieq, lower_invariant
@@ -28,6 +27,7 @@ from phasekit.models import SequenceEntry, agent_backend, auto_sequence, resolve
 from phasekit.plan import CaseInsensitiveDict, Outline, ledger_labels, plan_outline, read_lines
 from phasekit.prompt import _prop
 from phasekit.resilience import pause_state
+from phasekit.sequence_state import RunnerState, _process_start, runner_state
 from phasekit.streams import now as phasekit_now
 from phasekit.usage import (
     AccountReading,
@@ -781,8 +781,8 @@ def waiting_state(config: Config) -> Wait | None:
     from the owner (auto-waiting.json, "escalationTimeoutHours") or a usage limit's reset, or a
     dropped connection (auto-limit-wait.json). None when nothing waits.
     """
-    from phasekit.auto import owner_wait_file
     from phasekit.limits import limit_wait_file
+    from phasekit.sequence_state import owner_wait_file
 
     for path, kind in ((owner_wait_file(config), "owner"), (limit_wait_file(config.log_dir), "")):
         m = _wait_marker(path)

@@ -38,8 +38,8 @@ from datetime import datetime, timedelta
 from typing import IO, Any
 
 from phasekit import agent as agent_module
-from phasekit import auto as auto_module
 from phasekit import config as config_module
+from phasekit import orphans as orphans_module
 from phasekit.config import Config
 from phasekit.gates import join_path, round_trip_now, write_host
 from phasekit.scheduler import (
@@ -58,6 +58,7 @@ from phasekit.scheduler import (
     _user,
     task_xml,
 )
+from phasekit.sequence_state import RunnerState, _json_datetime, auto_journal_file, runner_file, runner_state
 
 # ---------------------------------------------------------------------------
 # Pausing
@@ -163,7 +164,7 @@ def process_command_line(pid: int) -> str:
     macOS, '' without one.
     """
     if sys.platform == "win32":
-        return auto_module._command_line(pid) or ""
+        return orphans_module._command_line(pid) or ""
     path = f"/proc/{pid}/cmdline"
     if not os.path.exists(path):
         if sys.platform != "darwin":
@@ -305,13 +306,13 @@ def watchdog_check(config: Config, max_restarts: int = 3, window_minutes: int = 
             restarts = raw.get("restarts") if isinstance(raw, dict) else None
             for r in restarts if isinstance(restarts, list) else [restarts]:
                 with contextlib.suppress(ValueError, OverflowError):
-                    history.append(auto_module._json_datetime(r))
+                    history.append(_json_datetime(r))
         except (OSError, ValueError):
             pass
     # Anything older than the window is not evidence of anything.
     recent = [h for h in history if (now - h).total_seconds() / 60 < window_minutes]
 
-    state = auto_module.runner_state(config)
+    state = runner_state(config)
     if state is None:
         return WatchdogVerdict("idle", "no sequence is running here", len(recent))
     if state.alive:
@@ -513,7 +514,7 @@ def _argv_rest(argv: Sequence[str] | None) -> list[str]:
     return list(argv[1:])
 
 
-def _pause_command(runner: auto_module.RunnerState) -> str:
+def _pause_command(runner: RunnerState) -> str:
     if runner.argv:
         if len(runner.argv) >= 3 and runner.argv[1] == "-m":
             return subprocess.list2cmdline(runner.argv)
@@ -527,7 +528,7 @@ def invoke_pause(cfg: Config) -> int:
     Invoke-Pause: stops the sequence now and keeps it stopped - across a reboot, the logon task
     and the watchdog - until `phasekit resume`.
     """
-    runner = auto_module.runner_state(cfg)
+    runner = runner_state(cfg)
     already = pause_state(cfg)
     write_host("")
 
@@ -536,15 +537,15 @@ def invoke_pause(cfg: Config) -> int:
         stop_process_tree(runner.pid)
         # A command the agent sent to the background hangs from a shell that has already exited,
         # so the tree above never reached it - and it keeps the ports the next gate needs.
-        orphans = (auto_module.orphaned_work(runner.started, [cfg.code_dir, cfg.code_dir.replace("\\", "/")])
+        orphans = (orphans_module.orphaned_work(runner.started, [cfg.code_dir, cfg.code_dir.replace("\\", "/")])
                    if runner.started else [])
         for o in orphans:
             stop_process_tree(o.pid)
         if orphans:
             write_host(f"  Also stopped {len(orphans)} process tree(s) it had left running in the background.")
         # Deliberate, so it must not read as a killed run - the one thing the watchdog restarts.
-        _remove(auto_module.runner_file(cfg))
-        _add_content(auto_module.auto_journal_file(cfg),
+        _remove(runner_file(cfg))
+        _add_content(auto_journal_file(cfg),
                      f"{datetime.now():%H:%M:%S}  PAUSED at {runner.target} - phasekit resume carries on")
         write_host(f"  Paused at {runner.target}. The runner (process {runner.pid}) and everything it started "
                    "are stopped.")
@@ -557,7 +558,7 @@ def invoke_pause(cfg: Config) -> int:
         # Nothing running now, but the logon task or the watchdog could start it later - a dead
         # runner's mark is exactly what the watchdog restarts. The marker holds them.
         set_pause_state(cfg, runner.target if runner is not None else "", "")
-        _remove(auto_module.runner_file(cfg))
+        _remove(runner_file(cfg))
         write_host("  No sequence is running. It is paused anyway, so nothing starts it on its own.")
 
     write_host("  Nothing is lost: the branch, the files on disk and the conversation stay as they are.")
@@ -635,7 +636,7 @@ def invoke_resume(cfg: Config) -> int:
     the work on its branch.
     """
     write_host("")
-    runner = auto_module.runner_state(cfg)
+    runner = runner_state(cfg)
     if runner is not None and runner.alive:
         write_host(f"  The sequence is already running - process {runner.pid}, on {runner.target}.")
         write_host("")
@@ -682,7 +683,7 @@ def invoke_resume(cfg: Config) -> int:
     deadline = time.monotonic() + 40
     while True:
         time.sleep(2)
-        runner = auto_module.runner_state(cfg)
+        runner = runner_state(cfg)
         if (runner is not None and runner.alive) or time.monotonic() >= deadline:
             break
 
@@ -907,7 +908,7 @@ def watchdog_main(argv: Sequence[str]) -> int:
             write_host(f"  Next run  : {row[2]}")
         if opts["Config"]:
             cfg = _resolve_config(opts["Config"])
-            state = auto_module.runner_state(cfg)
+            state = runner_state(cfg)
             if state is None:
                 where = "nothing running"
             elif state.alive:

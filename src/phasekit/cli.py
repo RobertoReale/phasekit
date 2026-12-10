@@ -744,7 +744,7 @@ def run_agent(args: argparse.Namespace) -> int:
 
 def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
     """`reply` to a target a running sequence waits on ("escalationTimeoutHours"): handed to it."""
-    from phasekit import auto as auto_module
+    from phasekit.sequence_state import hand_answer_to_waiting_runner
 
     try:
         cfg = config_module.load_config(args.config)
@@ -754,7 +754,7 @@ def _hand_to_waiting_sequence(args: argparse.Namespace) -> bool:
                 answer = f.read()
     except Exception:
         return False  # the ordinary reply reports whatever is wrong
-    return auto_module.hand_answer_to_waiting_runner(cfg, args.phase, answer)
+    return hand_answer_to_waiting_runner(cfg, args.phase, answer)
 
 
 def run_merge(args: argparse.Namespace) -> int:

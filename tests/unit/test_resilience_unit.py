@@ -285,7 +285,7 @@ def test_start_detached_uses_list2cmdline_and_forward_args_includes_force(monkey
 
 
 def test_set_runner_mark_records_argv_and_pause_resume_prefers_saved_argv(tmp_path: Path, monkeypatch) -> None:
-    from phasekit import auto as auto_module
+    from phasekit import orphans, sequence_state
 
     (tmp_path / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
     (tmp_path / "PROMPTS.md").write_text("# Prompts\n", encoding="utf-8")
@@ -297,19 +297,19 @@ def test_set_runner_mark_records_argv_and_pause_resume_prefers_saved_argv(tmp_pa
 
     saved_argv = ["/venv/phasekit/__main__.py", "auto", "-Force", "-Config", str(cfg_path)]
     monkeypatch.setattr(sys, "argv", saved_argv)
-    monkeypatch.setattr(auto_module, "_process_start", lambda _pid: (True, 1_700_000_000.0))
-    auto_module.set_runner_mark(cfg, "A.1")
+    monkeypatch.setattr(sequence_state, "_process_start", lambda _pid: (True, 1_700_000_000.0))
+    sequence_state.set_runner_mark(cfg, "A.1")
 
-    mark = json.loads(Path(auto_module.runner_file(cfg)).read_text(encoding="utf-8"))
+    mark = json.loads(Path(sequence_state.runner_file(cfg)).read_text(encoding="utf-8"))
     assert mark["argv"] == saved_argv
 
-    monkeypatch.setattr(auto_module, "runner_state", lambda _c: auto_module.RunnerState(
+    monkeypatch.setattr(resilience, "runner_state", lambda _c: sequence_state.RunnerState(
         pid=os.getpid(), target="A.1", started=None, machine=socket.gethostname(),
         here=True, alive=True, argv=saved_argv,
     ))
     monkeypatch.setattr(resilience, "process_command_line", lambda _pid: "broken fallback cmd")
     monkeypatch.setattr(resilience, "stop_process_tree", lambda _pid: None)
-    monkeypatch.setattr(auto_module, "orphaned_work", lambda *_a: [])
+    monkeypatch.setattr(orphans, "orphaned_work", lambda *_a: [])
     monkeypatch.setattr(resilience, "write_host", lambda *a, **k: None)
     assert resilience.invoke_pause(cfg) == 0
 
@@ -324,7 +324,7 @@ def test_set_runner_mark_records_argv_and_pause_resume_prefers_saved_argv(tmp_pa
     Path(resilience.pause_file(cfg)).write_text(json.dumps(paused_data), encoding="utf-8")
 
     started_args: list[str] = []
-    monkeypatch.setattr(auto_module, "runner_state", lambda _c: None)
+    monkeypatch.setattr(resilience, "runner_state", lambda _c: None)
     monkeypatch.setattr(resilience, "remove_stale_git_lock", lambda _d: False)
     monkeypatch.setattr(resilience, "_scheduled_resume_task", lambda _c, _t: False)
     monkeypatch.setattr(

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from phasekit import auto as auto_module
+from phasekit import failures, sequence_state
 from phasekit import gates as gates_module
 from phasekit import limits as limits_module
 from phasekit.config import Config
@@ -30,7 +32,7 @@ def _owner_wait_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tup
 
 def test_owner_wait_holds_the_machine_awake_then_lets_it_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seq, calls = _owner_wait_sequence(tmp_path, monkeypatch)
-    Path(auto_module.owner_answer_file(seq.cfg)).write_text("go on", encoding="utf-8")
+    Path(sequence_state.owner_answer_file(seq.cfg)).write_text("go on", encoding="utf-8")
     assert seq._poll_owner_answer(datetime.now() - timedelta(seconds=1), 1.0) == "go on"
     assert calls == [True, False]
 
@@ -40,7 +42,7 @@ def test_owner_wait_lets_the_machine_sleep_again_when_reading_the_answer_fails(
 ) -> None:
     seq, calls = _owner_wait_sequence(tmp_path, monkeypatch)
     # A folder where the answer should be: reading it (_take) raises.
-    Path(auto_module.owner_answer_file(seq.cfg)).mkdir()
+    Path(sequence_state.owner_answer_file(seq.cfg)).mkdir()
     with pytest.raises(OSError):
         seq._poll_owner_answer(datetime.now() - timedelta(seconds=1), 1.0)
     assert calls == [True, False]
@@ -141,7 +143,7 @@ def test_invoke_auto_closes_journal_and_handles_sigterm_cleanup(tmp_path: Path, 
     monkeypatch.setattr(auto_module, "write_host", lambda *a, **k: None)
 
     def fake_walk(self) -> int:
-        auto_module.open_auto_journal(self.cfg)
+        sequence_state.open_auto_journal(self.cfg)
         assert gates_module.AUTO_JOURNAL is not None
         agent_module.AGENT.active_pid = 424242
         if hasattr(signal, "SIGTERM"):
@@ -176,11 +178,11 @@ def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
     def report(ok: bool, problems: list[str]) -> git_module.PhaseReport:
         return git_module.PhaseReport(ok=ok, branch="plan/phase-A.1", commits=[], notes_commits=[], problems=problems)
 
-    assert not auto_module.test_unfinished_work_stop(report(True, []))
-    assert auto_module.test_unfinished_work_stop(
+    assert not failures.test_unfinished_work_stop(report(True, []))
+    assert failures.test_unfinished_work_stop(
         report(False, ["3 uncommitted change(s) - a task ended without committing"])
     )
-    assert auto_module.test_unfinished_work_stop(
+    assert failures.test_unfinished_work_stop(
         report(
             False,
             [
@@ -190,7 +192,7 @@ def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
             ],
         )
     )
-    assert not auto_module.test_unfinished_work_stop(
+    assert not failures.test_unfinished_work_stop(
         report(
             False,
             [
@@ -199,7 +201,7 @@ def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
             ],
         )
     )
-    assert not auto_module.test_unfinished_work_stop(
+    assert not failures.test_unfinished_work_stop(
         report(
             False,
             [
@@ -208,3 +210,15 @@ def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
             ],
         )
     )
+
+
+def test_import_forecast_does_not_load_the_sequence() -> None:
+    # `status`, `forecast` and `dashboard` read the runner mark through forecast: that must not
+    # pull in the sequence, the run paths or the review.
+    script = (
+        "import sys; "
+        "import phasekit.forecast; "
+        "print('|'.join(m for m in ('phasekit.auto', 'phasekit.run', 'phasekit.review') if m in sys.modules))"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert proc.stdout.strip() == ""

@@ -687,7 +687,7 @@ def _check_end_marker(stop_file: str, done_file: str, started_at: float) -> int 
 
 
 def _runner_alive_here(config: Config) -> bool:
-    from phasekit.auto import runner_state
+    from phasekit.sequence_state import runner_state
 
     state = runner_state(config)
     return bool(state and state.here and state.alive)
