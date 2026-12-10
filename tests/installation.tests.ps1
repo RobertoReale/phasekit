@@ -91,6 +91,7 @@ try {
     git clone -q $install $clone 2>&1 | Out-Null
 
     $phasekit = Join-Path $install 'bin' 'phasekit.ps1'
+    $env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
     $headBefore = (git -C $install rev-parse HEAD).Trim()
 
     Write-Host 'auto on the installation itself, with its own bin/phasekit.ps1'

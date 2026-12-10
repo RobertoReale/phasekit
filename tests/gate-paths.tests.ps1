@@ -175,6 +175,7 @@ try {
     Write-Host 'the command: phasekit gates and -All'
 
     $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+    $env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
     $env:PHASEKIT_HOME = Join-Path $root 'home'
     git -C $repo checkout -q -f main 2>$null
     [ordered]@{ plan = 'PLAN.md'; prompts = 'PROMPTS.md'; logDir = '.phasekit/logs'; gates = @($docs, $always) } |

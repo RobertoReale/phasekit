@@ -22,6 +22,7 @@ function Test-Case($name, $got, $expected) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-lint-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+$env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
 
 $goodPlan = @'
 # Plan

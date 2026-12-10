@@ -226,6 +226,7 @@ try {
     # A whole sequence, detached the way an unattended one runs: on Windows the runner is
     # then the first process of a hidden console of its own, and owns its conhost.exe.
     $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+    $env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
     function New-StallProject([string] $Name) {
         $repo = Join-Path $root $Name
         New-Item -ItemType Directory -Path $repo -Force | Out-Null

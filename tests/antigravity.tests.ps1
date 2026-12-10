@@ -22,6 +22,7 @@ function Test-Case($name, $got, $expected) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-agy-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+$env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
 $sep = [IO.Path]::PathSeparator
 $savedPath = $env:PATH
 $env:PATH = $fakeAgy + $sep + $fakeClaude + $sep + $env:PATH

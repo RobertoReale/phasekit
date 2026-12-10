@@ -32,6 +32,7 @@ function Test-RealClock {
 }
 
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+$env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
 $saved = $env:PHASEKIT_NOW
 $root = Join-Path ([IO.Path]::GetTempPath()) ('phasekit-clock-test-' + [guid]::NewGuid().ToString('N'))
 

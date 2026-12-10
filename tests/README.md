@@ -23,7 +23,9 @@ pwsh -NoProfile -File tests/review.tests.ps1        # one file
 - **In CI** each file is one `::group::`, printed when it finishes, and a failing file also
   gets an `::error::` line.
 - **No legacy note.** The runner sets `PHASEKIT_NO_LEGACY_NOTE=1`, so the line
-  `bin/phasekit.ps1` prints on stderr since 2.0.0 is in no file's output;
+  `bin/phasekit.ps1` prints on stderr since 2.0.0 is in no file's output; every file that
+  starts the CLI sets it too, next to `$phasekit`, so a file run on its own
+  (`pwsh -NoProfile -File tests/<name>.tests.ps1`) sees the same output.
   `version.tests.ps1` clears it to check the note itself.
 
 The slowest files were split by scenario group so that no single file sets the wall time.

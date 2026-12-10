@@ -128,6 +128,7 @@ function Test-Alive([int[]] $Ids) { @($Ids | Where-Object { Get-Process -Id $_ -
 
 # A sequence of one task, A.1, in a temporary repository: no review, no lessons, one gate.
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'
+$env:PHASEKIT_NO_LEGACY_NOTE = '1'  # as tools/run-tests.ps1 sets it: the same output run on its own
 function New-MidrunProject([string] $Name) {
     $repo = Join-Path $root $Name
     New-Item -ItemType Directory -Path $repo -Force | Out-Null
