@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -260,6 +261,104 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# A process the test learned of by its pid (a detached runner, a fake agent)
+# ---------------------------------------------------------------------------
+# Windows hands a pid on to a new process within seconds on a busy machine: a pid alone, looked
+# up later, can be anybody's, and killing "the runner" in a test's clean-up can then kill an
+# unrelated process tree. A pid is therefore paired with when its process started.
+
+def process_start(pid: int) -> int | None:
+    """
+    When the live process `pid` started, as a number to compare (Windows: its creation time,
+    a FILETIME), or None when no running process has that pid. Off Windows 0 for any live pid:
+    pids there come back only after the whole range has been used, so the pid is the process.
+    """
+    if pid <= 0:
+        return None
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return None
+        return 0
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k.CloseHandle(h)
+
+
+@dataclass(frozen=True)
+class Proc:
+    """
+    A process by its pid and its start (process_start). A start of None: the process was gone
+    when the test learned its pid, so whatever has that pid now is another process.
+    """
+    pid: int
+    start: int | None
+
+    @property
+    def alive(self) -> bool:
+        return self.start is not None and process_start(self.pid) == self.start
+
+
+def seen(pid: int) -> Proc:
+    """The process `pid` as it is now: call it when the pid is learned, while it still runs."""
+    return Proc(pid, process_start(pid))
+
+
+def marked(mark: Mapping[str, Any] | None) -> Proc | None:
+    """
+    The runner a mark (auto-running.json) names, as a Proc: its process only while that process
+    started when the mark's pidStart says (within 2 s, as the runner itself checks a mark).
+    None with no mark or no pid in it.
+    """
+    if not mark or not isinstance(mark.get("pid"), int):
+        return None
+    pid = mark["pid"]
+    now = process_start(pid)
+    if now is None or os.name != "nt":
+        return Proc(pid, now)
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?", str(mark.get("pidStart") or ""))
+    if not m:
+        return Proc(pid, None)
+    base, fraction, zone = m.groups()
+    at = datetime.fromisoformat(base + "." + (fraction or "0")[:6].ljust(6, "0") + ("+00:00" if zone == "Z" else zone or ""))
+    started = (now - 116444736000000000) / 1e7  # FILETIME: 100 ns since 1601
+    return Proc(pid, now if abs(started - at.timestamp()) < 2 else None)
+
+
+def recorded(line: str) -> Proc:
+    """A process a fake wrote down as "<kind> <pid> <start>" (tests/fakes/_fake.py, own_start)."""
+    parts = line.split()
+    return Proc(int(parts[1]), int(parts[2]))
+
+
+def kill_procs(procs: Iterable[Proc | None]) -> None:
+    """Kill each process, and what it started, that is still the one the test meant."""
+    for p in procs:
+        if p is not None and p.alive:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)] if os.name == "nt" else ["kill", "-9", str(p.pid)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
 
 
 def run_bounded(argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int, bytes, bytes]:

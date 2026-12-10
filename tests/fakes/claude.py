@@ -33,17 +33,21 @@ import uuid
 sys.dont_write_bytecode = True  # no __pycache__ left in tests/fakes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fake import (add_content, arguments, branch_target, count_calls, env, get_arg, git,  # noqa: E402
-                   has_arg, list_env, read_prompt, set_content, setup_output, tick_a1, tick_target)
+                   has_arg, list_env, own_start, read_prompt, set_content, setup_output, tick_a1, tick_target)
 
 
+# Every pid in pids.txt comes with its process's start (_fake.process_start): "<kind> <pid> <start>".
 ORPHAN = r"""
 import subprocess, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[3])
+from _fake import process_start
 flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", sys.argv[1]],
                      creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True)
 with open(sys.argv[2], "a", encoding="utf-8") as f:
-    f.write("orphan %d\n" % p.pid)
+    f.write("orphan %d %d\n" % (p.pid, process_start(p.pid)))
 """
 
 
@@ -63,8 +67,9 @@ def start_orphan(fake):
     once: its parent is gone, so stopping the runner's tree does not reach it (Windows only).
     """
     pids = os.path.join(fake, "pids.txt")
-    add_content(pids, "agent %d" % os.getpid())
-    subprocess.run([sys.executable, "-c", ORPHAN, os.getcwd(), pids], stdin=subprocess.DEVNULL,
+    add_content(pids, "agent %d %d" % (os.getpid(), own_start()))
+    subprocess.run([sys.executable, "-c", ORPHAN, os.getcwd(), pids, os.path.dirname(os.path.abspath(__file__))],
+                   stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -388,7 +393,7 @@ def main():
                 '"session_id":"' + sid + '"}')
 
     if pick("PK_STREAM_FAULT") > 0:
-        add_content(os.path.join(fake, "pids.txt"), "fault %d" % os.getpid())
+        add_content(os.path.join(fake, "pids.txt"), "fault %d %d" % (os.getpid(), own_start()))
         for part in range(1, 21):
             print(say("Reading part %d of the sources." % part))
         print(STREAM_FAULT)

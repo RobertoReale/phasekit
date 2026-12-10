@@ -75,7 +75,7 @@ $say = { param($text) '{"type":"assistant","message":{"content":[{"type":"text",
 switch ($env:PK_MIDRUN_MODE) {
     'fault' {
         if ($n -le [int] $env:PK_MIDRUN_FAULTS) {
-            Add-Content -LiteralPath (Join-Path $dir 'pids.txt') -Value "fault $PID"
+            Add-Content -LiteralPath (Join-Path $dir 'pids.txt') -Value "fault $PID $((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)"
             '{"type":"system","subtype":"stream_fault"}'
             1..90 | ForEach-Object { Start-Sleep -Seconds 1; & $say 'Still working.' }
             Add-Content -LiteralPath (Join-Path $dir 'outlasted.txt') -Value "$n"
@@ -121,10 +121,20 @@ if ($IsWindows) {
 $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
 
 function Read-Lines([string] $Path) { @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue) }
+# "<pid> <start ticks>": Windows hands a pid on to another process within seconds on a busy
+# machine, so a pid alone, looked up later, can be anybody's. A process counts as the agent
+# only while it has the pid and the start the agent wrote down.
 function Get-FaultPids([string] $Dir) {
-    @(Read-Lines (Join-Path $Dir 'pids.txt') | Where-Object { $_ -match '^fault (\d+)$' } | ForEach-Object { [int] ($_ -split ' ')[1] })
+    @(Read-Lines (Join-Path $Dir 'pids.txt') | Where-Object { $_ -match '^fault \d+ \d+$' } | ForEach-Object { ($_ -split ' ', 2)[1] })
 }
-function Test-Alive([int[]] $Ids) { @($Ids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count }
+function Test-Alive([string[]] $Ids) {
+    @($Ids | Where-Object {
+        $id, $ticks = $_ -split ' '
+        $p = Get-Process -Id ([int] $id) -ErrorAction SilentlyContinue
+        $start = try { $p.StartTime.ToUniversalTime().Ticks } catch { $null }
+        $p -and $start -eq [long] $ticks
+    }).Count
+}
 
 # A sequence of one task, A.1, in a temporary repository: no review, no lessons, one gate.
 $phasekit = Join-Path $PSScriptRoot '..' 'bin' 'phasekit.ps1'

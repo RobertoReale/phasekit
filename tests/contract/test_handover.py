@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import (IMPLS, PhaseKit, add_plan, contains_in_order, git, guard_fakes, item_areas, kill_tree,
-                      read_ported, write)
+from conftest import (IMPLS, PhaseKit, Proc, add_plan, contains_in_order, git, guard_fakes, item_areas,
+                      kill_procs, kill_tree, marked, read_ported, seen, write)
 
 pytestmark = pytest.mark.area("sequence", "resilience", "runs", "streams")
 
@@ -107,29 +107,9 @@ def kill(proc: subprocess.Popen) -> None:
         pass
 
 
-def alive(pid: int) -> bool:
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    import ctypes
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
-    k.CloseHandle(h)
-    return bool(ok) and code.value == 259  # STILL_ACTIVE
-
-
-def kill_pids(pids) -> None:
-    for pid in pids:
-        if pid and alive(pid):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)] if os.name == "nt" else ["kill", "-9", str(pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+def alive(p: Proc | None) -> bool:
+    """Still running, and still the process the test learned of (conftest.Proc)."""
+    return p is not None and p.alive
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +277,7 @@ def test_a_limit_wait_cut_off_is_carried_on_by_the_other_on_another_account(empt
 
 def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(empty_repo, first, second, state):
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
-    leftovers: list[int] = []
+    leftovers: list[Proc | None] = []
     try:
         r = first("auto", "-Detach", "-NoFollow",
                   env={"PK_STALL": "hang", "PK_STALL_SECONDS": "900", "PK_BUSY_WRITE": "1"})
@@ -305,7 +285,8 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         m = re.search(r"Detached: pid (\d+)\.", r.output)
         assert m, r.output
         runner = int(m.group(1))
-        leftovers.append(runner)
+        runner_proc = seen(runner)
+        leftovers.append(runner_proc)
         wait_for("the detached runner's agent to start its work",
                  lambda: ((state.runner() or {}).get("pid") == runner and state.session("A.1")
                           and (empty_repo / "draft.txt").exists()))
@@ -313,7 +294,7 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         r = first("pause")
         assert r.code == 0, r.output
         assert f"  Paused at A.1. The runner (process {runner}) and everything it started are stopped." in r.lines, r.output
-        wait_for("the paused runner to end", lambda: not alive(runner), timeout=60)
+        wait_for("the paused runner to end", lambda: not alive(runner_proc), timeout=60)
         marker = state.pause()
         assert marker["target"] == "A.1" and " auto" in marker["command"], marker
         pinned = state.session("A.1")
@@ -337,7 +318,7 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
                       r"on (A\.1|\(starting\))\.", r.output)
         if m:
             assert r.code == 0, r.output
-            leftovers.append(int(m.group(1)))
+            leftovers.append(seen(int(m.group(1))))
         else:
             # Resume waits 40 s for the new runner's mark; on a loaded machine it can come later.
             assert r.code == 1, r.output
@@ -347,7 +328,7 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         def ended() -> bool:
             mark = state.runner()
             if mark:
-                leftovers.append(int(mark["pid"]))
+                leftovers.append(marked(mark))
             return state.finished() is not None or state.stopped() is not None
         wait_for("the resumed sequence to end", ended,
                  detail=f"--- resume said ---\n{r.output}--- the pause marker was ---\n{marker}")
@@ -359,7 +340,7 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         assert pinned in resumed_sessions(state), phase_logs(state)
         finished_cleanly(state, empty_repo)
     finally:
-        kill_pids(leftovers)
+        kill_procs(leftovers)
 
 
 # ---------------------------------------------------------------------------

@@ -10,16 +10,14 @@ from PLAN.md 3.13; the resumes of a sequence need the sequence area too (3.14).
 """
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from conftest import add_plan, contains_in_order, git, write
+from conftest import Proc, add_plan, contains_in_order, git, kill_procs, recorded, write
 
 WINDOWS = pytest.mark.skipif(os.name != "nt", reason="a share mode is a Windows thing")
 # The line PK_STREAM_FAULT prints: STREAM_FAULT in tests/fakes/claude.py.
@@ -27,28 +25,12 @@ STREAM_FAULT = '{"type":"system","subtype":"stream_fault"}'
 HEADER = "[phasekit] The run stopped on an error: Stream was not readable."
 
 
-def alive(pid: int) -> bool:
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
-    k.CloseHandle(h)
-    return bool(ok) and code.value == 259  # STILL_ACTIVE
+def alive(p: Proc) -> bool:
+    """Still running, and still the process the fake wrote down (conftest.Proc)."""
+    return p.alive
 
 
-def kill(pids) -> None:
-    for pid in pids:
-        if pid and alive(pid):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)] if os.name == "nt" else ["kill", "-9", str(pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+kill = kill_procs
 
 
 def fault(phasekit, *args: str, faults: str = "1", **env):
@@ -61,8 +43,8 @@ def kinds(phasekit) -> list[str]:
     return [line.split(" ")[0] for line in phasekit.fake_file("calls.txt").splitlines() if line.strip()]
 
 
-def fault_pids(phasekit) -> list[int]:
-    return [int(line.split()[1]) for line in phasekit.fake_file("pids.txt").splitlines() if line.startswith("fault ")]
+def fault_pids(phasekit) -> list[Proc]:
+    return [recorded(line) for line in phasekit.fake_file("pids.txt").splitlines() if line.startswith("fault ")]
 
 
 def merged(repo: Path) -> bool:
@@ -91,7 +73,7 @@ def the_error(lines: list[str]) -> list[str]:
 @pytest.mark.area("streams", "runs")
 def test_an_error_mid_stream_stops_the_agent_and_the_log_says_where_it_was_thrown(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    pids: list[int] = []
+    pids: list[Proc] = []
     try:
         r = fault(phasekit, "run", "A.1")
         pids = fault_pids(phasekit)
@@ -133,7 +115,7 @@ def test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run(empt
 @pytest.mark.area("streams", "runs", "sequence", "resilience")
 def test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    pids: list[int] = []
+    pids: list[Proc] = []
     try:
         r = fault(phasekit, "auto")
         pids = fault_pids(phasekit)
@@ -160,7 +142,7 @@ def test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_
 @pytest.mark.area("streams", "runs", "sequence", "resilience")
 def test_a_third_error_mid_stream_is_the_stop_with_the_whole_error(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    pids: list[int] = []
+    pids: list[Proc] = []
     try:
         r = fault(phasekit, "auto", faults="1,1,1")
         pids = fault_pids(phasekit)

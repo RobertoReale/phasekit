@@ -14,7 +14,6 @@ wait for it to end, and kill whatever is left of it when they fail.
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
@@ -28,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ROOT, add_plan, contains_in_order, git, run_bounded, write
+from conftest import ROOT, Proc, add_plan, contains_in_order, git, kill_procs, marked, recorded, run_bounded, seen, write
 
 pytestmark = pytest.mark.area("sequence", "resilience")
 
@@ -59,21 +58,9 @@ def prompt_of(phasekit, kind: str, n: int = 1) -> str:
     return phasekit.fake_file("prompts.txt").split(f"=== {kind}\n")[n].split("\n=== ")[0]
 
 
-def alive(pid: int) -> bool:
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
-    k.CloseHandle(h)
-    return bool(ok) and code.value == 259  # STILL_ACTIVE
+def alive(p: Proc | None) -> bool:
+    """Still running, and still the process the test learned of (conftest.Proc)."""
+    return p is not None and p.alive
 
 
 def wait_for(what: str, predicate, timeout: float = 300, step: float = 1) -> None:
@@ -84,11 +71,7 @@ def wait_for(what: str, predicate, timeout: float = 300, step: float = 1) -> Non
         time.sleep(step)
 
 
-def kill(pids) -> None:
-    for pid in pids:
-        if pid and alive(pid):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)] if os.name == "nt" else ["kill", "-9", str(pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+kill = kill_procs
 
 
 def undashed(lines: list[str]) -> list[str]:
@@ -105,8 +88,8 @@ def detached_pid(output: str) -> int:
     return int(m.group(1))
 
 
-def fake_pids(phasekit) -> list[int]:
-    return [int(line.split()[1]) for line in phasekit.fake_file("pids.txt").splitlines() if line.strip()]
+def fake_pids(phasekit) -> list[Proc]:
+    return [recorded(line) for line in phasekit.fake_file("pids.txt").splitlines() if line.strip()]
 
 
 def pwsh(*command: str) -> str:
@@ -196,12 +179,13 @@ def test_resume_leaves_a_live_runner_alone(repo, phasekit, state):
 @WINDOWS
 def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_repo, phasekit, state):
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
-    leftovers: list[int] = []
+    leftovers: list[Proc | None] = []
     try:
         r = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="hang", PK_STALL_INIT=1, PK_ORPHAN=1)
         assert r.code == 0, r.output
         runner = detached_pid(r.output)
-        leftovers.append(runner)
+        runner_proc = seen(runner)
+        leftovers.append(runner_proc)
         wait_for("the orphan to start", lambda: "orphan " in phasekit.fake_file("pids.txt"), 120)
         wait_for("the conversation to be pinned", lambda: bool(list(state.log_dir.glob("phase-A.1.session"))), 60)
         leftovers += fake_pids(phasekit)
@@ -227,7 +211,7 @@ def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_r
                       r"on (A\.1|\(starting\))\.", r.output)
         if m:
             assert r.code == 0, r.output
-            leftovers.append(int(m.group(1)))
+            leftovers.append(seen(int(m.group(1))))
         else:
             assert r.code == 1, r.output
             assert "  Started through the command the paused runner was started with, but no runner has " \
@@ -236,7 +220,7 @@ def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_r
         def ended() -> bool:
             mark = state.runner()
             if mark:
-                leftovers.append(int(mark["pid"]))
+                leftovers.append(marked(mark))
             return state.finished() is not None or state.stopped() is not None
         wait_for("the resumed sequence to end", ended)
         wait_for("the resumed runner to exit", lambda: not any(alive(p) for p in leftovers), 60)
@@ -378,24 +362,23 @@ def test_the_watchdog_restarts_a_killed_runner(empty_repo, phasekit, state, befo
     set_mark(state)
     if before:
         write(state.log_dir / "auto-watchdog.json", json.dumps({"restarts": recent(*before)}) + "\n")
-    runner = None
+    runner_proc = None
     try:
         code, out = watchdog(phasekit, empty_repo, **ALIVE_PAST_THE_START_CHECK)
         assert code == 0, out
         assert "Detached:" in out, out
         runner = detached_pid(out)
+        runner_proc = seen(runner)
         assert re.search(rf"^{STAMP}  restarting: process 999999 was killed while on A\.1$", out, re.MULTILINE), out
         assert len(state.watchdog()["restarts"]) == count, state.watchdog()
         assert re.fullmatch(rf"{STAMP}  restart   process 999999 was killed while on A\.1\n",
                             (state.log_dir / "watchdog.log").read_text(encoding="utf-8-sig")), out
-        wait_for("the relaunched runner to end", lambda: not alive(runner))
+        wait_for("the relaunched runner to end", lambda: not alive(runner_proc))
         assert state.finished() is not None, state.stopped()
         assert state.runner() is None
         assert merged(empty_repo)
     finally:
-        mark = state.runner()
-        mark_pid = int(mark["pid"]) if mark and isinstance(mark.get("pid"), int) and mark["pid"] != 999999 else None
-        kill([runner, mark_pid])
+        kill([runner_proc, marked(state.runner())])
 
 
 def test_the_watchdog_forwards_saved_targets(empty_repo, phasekit, state):
@@ -410,20 +393,19 @@ def test_the_watchdog_forwards_saved_targets(empty_repo, phasekit, state):
     git(empty_repo, "commit", "-q", "-am", "two targets")
     write(state.log_dir / "auto-targets.txt", "A.1\n")
     set_mark(state, target="A.1")
-    runner = None
+    runner_proc = None
     try:
         code, out = watchdog(phasekit, empty_repo, **ALIVE_PAST_THE_START_CHECK)
         assert code == 0, out
         assert "Detached:" in out, out
         runner = detached_pid(out)
-        wait_for("the targeted relaunch to end", lambda: not alive(runner))
+        runner_proc = seen(runner)
+        wait_for("the targeted relaunch to end", lambda: not alive(runner_proc))
         assert state.finished() is not None, state.stopped()
         assert state.ledger() == {"A.1": True, "A.2": False}, state.ledger()
         assert calls(phasekit) == ["run sonnet medium"]
     finally:
-        mark = state.runner()
-        mark_pid = int(mark["pid"]) if mark and isinstance(mark.get("pid"), int) and mark["pid"] != 999999 else None
-        kill([runner, mark_pid])
+        kill([runner_proc, marked(state.runner())])
 
 
 def test_the_watchdog_honors_notify_false_when_giving_up(empty_repo, phasekit, state):
@@ -784,19 +766,20 @@ def test_a_detached_runner_survives_the_guard_and_carries_on(empty_repo, phaseki
     # The guard stops the agent only: the runner keeps its console, so git and the gates
     # still start, the target merges and the sequence finishes (1.13).
     add_plan(empty_repo, {"stallMinutes": 0.25}, good=True)
-    runner = None
+    runner_proc = None
     try:
         r = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="hang")
         assert r.code == 0, r.output
         runner = detached_pid(r.output)
-        wait_for("the detached runner to end", lambda: not alive(runner))
+        runner_proc = seen(runner)
+        wait_for("the detached runner to end", lambda: not alive(runner_proc))
         assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
         assert state.finished() is not None, state.stopped()
         assert state.stopped() is None
         assert state.runner() is None
         assert merged(empty_repo)
     finally:
-        kill([runner])
+        kill([runner_proc])
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a console host is a Windows process")
@@ -806,13 +789,14 @@ def test_a_runner_that_lost_its_console_stops_and_keeps_its_mark(empty_repo, pha
     # mark for the watchdog to restart it. -Config puts the repository on the runner's
     # command line, which the fake checks before it touches anything.
     add_plan(empty_repo, {"stallMinutes": 0.25}, good=True)
-    runner = None
+    runner_proc = None
     try:
         r = auto(phasekit, "-Config", empty_repo / "phasekit.json", "-Detach", "-NoFollow",
                  PK_STALL="killhost", PK_STALL_SECONDS=90)
         assert r.code == 0, r.output
         runner = detached_pid(r.output)
-        wait_for("the detached runner to end", lambda: not alive(runner))
+        runner_proc = seen(runner)
+        wait_for("the detached runner to end", lambda: not alive(runner_proc))
         hosts = phasekit.fake_file("hosts.txt").splitlines()
         assert not [h for h in hosts if h.startswith("refused")], hosts
         assert f"runner {runner}" in hosts, hosts
@@ -824,7 +808,7 @@ def test_a_runner_that_lost_its_console_stops_and_keeps_its_mark(empty_repo, pha
         assert state.runner() is not None
         assert not merged(empty_repo)
     finally:
-        kill([runner])
+        kill([runner_proc])
 
 
 # ===========================================================================
@@ -965,12 +949,13 @@ def test_logs_shows_a_dead_session_as_failed_with_its_error(repo, phasekit, stat
 def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark(empty_repo, phasekit, state):
     python_only(phasekit)
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
-    leftovers: list[int] = []
+    leftovers: list[Proc | None] = []
     try:
         first = auto(phasekit, "-Detach", "-NoFollow", PK_STALL="talk", PK_STALL_SECONDS=12)
         assert first.code == 0, first.output
         runner = detached_pid(first.output)
-        leftovers.append(runner)
+        runner_proc = seen(runner)
+        leftovers.append(runner_proc)
         wait_for(
             "the first runner's mark and journal",
             lambda: (state.runner() or {}).get("pid") == runner
@@ -990,7 +975,7 @@ def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark
         assert journal_after is not None
         assert journal_after[:len(journal_before)] == journal_before
 
-        wait_for("the first runner to end", lambda: not alive(runner))
+        wait_for("the first runner to end", lambda: not alive(runner_proc))
         assert state.finished() is not None, state.stopped()
         assert merged(empty_repo)
     finally:
@@ -1015,13 +1000,14 @@ def test_force_detach_and_pause_resume_preserve_spaces_in_config_path(empty_repo
     assert phasekit("pause", "-Config", str(spaced_cfg)).code == 0
     assert state.pause() is not None
 
-    leftovers: list[int] = []
+    leftovers: list[Proc | None] = []
     try:
         r = auto(phasekit, "-Force", "-Detach", "-NoFollow", "-Config", str(spaced_cfg),
                  PK_STALL="hang", PK_BUSY_WRITE="1")
         assert r.code == 0, r.output
         runner = detached_pid(r.output)
-        leftovers.append(runner)
+        runner_proc = seen(runner)
+        leftovers.append(runner_proc)
         wait_for("the detached runner with spaced config",
                  lambda: (state.runner() or {}).get("pid") == runner and (empty_repo / "draft.txt").exists(), 60)
         mark = state.runner()
@@ -1030,21 +1016,21 @@ def test_force_detach_and_pause_resume_preserve_spaces_in_config_path(empty_repo
 
         p = phasekit("pause", "-Config", str(spaced_cfg))
         assert p.code == 0, p.output
-        wait_for("the paused runner to stop", lambda: not alive(runner), 60)
+        wait_for("the paused runner to stop", lambda: not alive(runner_proc), 60)
 
         res = phasekit("resume", "-Config", str(spaced_cfg))
         assert state.pause() is None
         m = re.search(r"Resumed through .* - process (\d+),", res.output)
         if m:
-            leftovers.append(int(m.group(1)))
+            leftovers.append(seen(int(m.group(1))))
 
         def ended() -> bool:
             cur = state.runner()
             if cur:
-                leftovers.append(int(cur["pid"]))
+                leftovers.append(marked(cur))
             return state.finished() is not None or state.stopped() is not None
         wait_for("the resumed runner to finish", ended)
-        wait_for("the resumed runner to exit", lambda: not any(alive(pid) for pid in leftovers), 60)
+        wait_for("the resumed runner to exit", lambda: not any(alive(p) for p in leftovers), 60)
         assert state.finished() is not None, state.stopped()
         assert merged(empty_repo)
     finally:

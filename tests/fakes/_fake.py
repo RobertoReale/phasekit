@@ -9,6 +9,40 @@ import subprocess
 import sys
 
 
+def process_start(pid):
+    """
+    When process `pid` started (Windows: its creation time, a FILETIME), 0 off Windows or when
+    it cannot be read. Written next to a pid in pids.txt: Windows hands a pid on to another
+    process within seconds, and the contract tests compare the two before they call a pid
+    alive or kill it (tests/contract/conftest.py, Proc).
+    """
+    if os.name != "nt":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return 0
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
+            return 0
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k.CloseHandle(h)
+
+
+def own_start():
+    """This process's start, as process_start gives it."""
+    return process_start(os.getpid())
+
+
 def setup_output():
     """UTF-8 and bare LF on stdout and stderr, as the real CLIs write and the runner reads."""
     for stream in (sys.stdout, sys.stderr):
