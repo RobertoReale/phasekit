@@ -1153,7 +1153,7 @@ class _Sequence:
         without the person having to set it up; with "keepAwake": true, no idle sleep while
         this process runs.
         """
-        from phasekit import resilience
+        from phasekit import resilience, wakelock
 
         cfg, opts = self.cfg, self.opts
         if not opts.dry_run:
@@ -1161,7 +1161,7 @@ class _Sequence:
         if ps_truthy(cfg.resume_at_logon):
             resilience.register_resume_at_logon(cfg, bool(opts.push), bool(opts.dry_run))
         if ps_truthy(cfg.keep_awake):
-            resilience.keep_awake(bool(opts.dry_run))
+            wakelock.keep_awake(bool(opts.dry_run))
             if not opts.dry_run:
                 self._woke = True
 
@@ -1869,7 +1869,7 @@ def invoke_auto(opts: AutoOptions) -> int:
         if installed_sigterm:
             signal.signal(signal.SIGTERM, prev_sigterm)
         if sequence._woke:
-            from phasekit import resilience as resilience_module
+            from phasekit import wakelock as wakelock_module
 
-            resilience_module.release_wake_lock()
+            wakelock_module.release_wake_lock()
         gates_module.close_auto_journal()

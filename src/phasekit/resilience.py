@@ -25,29 +25,39 @@ where the script only prints how to set one up (PLAN.md 3.15 asks for the three)
 from __future__ import annotations
 
 import contextlib
-import getpass
 import hashlib
 import os
 import plistlib
 import re
-import shutil
-import socket
 import subprocess
 import sys
-import tempfile
-import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import IO, Any
-from xml.sax.saxutils import escape as xml_escape
 
 from phasekit import agent as agent_module
 from phasekit import auto as auto_module
 from phasekit import config as config_module
 from phasekit.config import Config
 from phasekit.gates import join_path, round_trip_now, write_host
+from phasekit.scheduler import (
+    Registration,
+    _apply_registration,
+    _decode,
+    _launch_agents_dir,
+    _platform_name,
+    _print_registration,
+    _run_quiet,
+    _schtasks_row,
+    _schtasks_xml,
+    _systemd_quote,
+    _systemd_user_dir,
+    _tool_python,
+    _user,
+    task_xml,
+)
 
 # ---------------------------------------------------------------------------
 # Pausing
@@ -688,197 +698,6 @@ def invoke_resume(cfg: Config) -> int:
 
 
 # ---------------------------------------------------------------------------
-# The scheduler: Task Scheduler, launchd, systemd
-# ---------------------------------------------------------------------------
-
-def _run_quiet(argv: list[str]) -> subprocess.CompletedProcess[bytes] | None:
-    """A native command, its output captured, no window; None when it cannot start."""
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
-                              creationflags=flags)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _decode(raw: bytes) -> str:
-    """What schtasks, launchctl or systemctl printed: UTF-16 with its BOM, UTF-8, else the console's code page."""
-    if raw.startswith(b"\xff\xfe"):
-        return raw.decode("utf-16", errors="replace")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("mbcs" if sys.platform == "win32" else "latin-1", errors="replace")
-
-
-def _schtasks_xml(name: str) -> str | None:
-    """`schtasks /Query /TN <name> /XML`: the task's definition, None when there is no such task."""
-    done = _run_quiet(["schtasks", "/Query", "/TN", name, "/XML"])
-    if done is None or done.returncode != 0:
-        return None
-    return _decode(done.stdout)
-
-
-def _schtasks_row(name: str) -> list[str] | None:
-    """
-    The first row of `schtasks /Query /TN <name> /V /FO CSV /NH`. Its headers are in the
-    system's language, so the columns are taken by position: 2 next run, 3 status, 5 last run,
-    6 last result, 8 task to run.
-    """
-    import csv
-
-    done = _run_quiet(["schtasks", "/Query", "/TN", name, "/V", "/FO", "CSV", "/NH"])
-    if done is None or done.returncode != 0:
-        return None
-    rows = [r for r in csv.reader(_decode(done.stdout).splitlines()) if r]
-    return rows[0] if rows and len(rows[0]) > 8 else None
-
-
-def _user() -> str:
-    """$env:USERNAME, else the login name."""
-    return os.environ.get("USERNAME") or os.environ.get("USER") or getpass.getuser()
-
-
-def _xml_text(value: str) -> str:
-    return xml_escape(value, {'"': "&quot;"})
-
-
-def task_xml(*, description: str, trigger: str, command: str, arguments: str, working_dir: str,
-             execution_limit: str) -> str:
-    """
-    The Task Scheduler definition Register-ScheduledTask makes of the scripts' action, trigger
-    and settings: the current user, only while logged on, no elevation and no stored password;
-    on batteries too, started late when the moment was missed, one instance at a time.
-    """
-    user = f"{os.environ.get('USERDOMAIN', socket.gethostname())}\\{_user()}"
-    lines = [
-        '<?xml version="1.0" encoding="UTF-16"?>',
-        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
-        "  <RegistrationInfo>",
-        f"    <Description>{_xml_text(description)}</Description>",
-        "  </RegistrationInfo>",
-        "  <Triggers>",
-        *[f"    {line}" for line in trigger.replace("{user}", _xml_text(user)).splitlines()],
-        "  </Triggers>",
-        "  <Principals>",
-        '    <Principal id="Author">',
-        f"      <UserId>{_xml_text(user)}</UserId>",
-        "      <LogonType>InteractiveToken</LogonType>",
-        "      <RunLevel>LeastPrivilege</RunLevel>",
-        "    </Principal>",
-        "  </Principals>",
-        "  <Settings>",
-        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
-        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
-        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
-        "    <StartWhenAvailable>true</StartWhenAvailable>",
-        f"    <ExecutionTimeLimit>{execution_limit}</ExecutionTimeLimit>",
-        "  </Settings>",
-        '  <Actions Context="Author">',
-        "    <Exec>",
-        f"      <Command>{_xml_text(command)}</Command>",
-        f"      <Arguments>{_xml_text(arguments)}</Arguments>",
-        f"      <WorkingDirectory>{_xml_text(working_dir)}</WorkingDirectory>",
-        "    </Exec>",
-        "  </Actions>",
-        "</Task>",
-    ]
-    return "\r\n".join(lines) + "\r\n"
-
-
-def _systemd_quote(arg: str) -> str:
-    """One word of a systemd command line or assignment: quoted when it must be, % and $ doubled."""
-    arg = arg.replace("%", "%%").replace("$", "$$")
-    if arg and not re.search(r"[\s\"'\\;]", arg):
-        return arg
-    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def _launch_agents_dir() -> str:
-    return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
-
-
-def _systemd_user_dir() -> str:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "systemd", "user")
-
-
-def _tool_python() -> str:
-    """
-    The interpreter a scheduled task starts. On Windows pythonw.exe, beside python.exe, so the
-    task opens no console window; elsewhere this one.
-    """
-    exe = sys.executable
-    if sys.platform == "win32":
-        windowless = os.path.join(os.path.dirname(exe), "pythonw.exe")
-        if os.path.exists(windowless):
-            return windowless
-    return exe
-
-
-def _platform_name() -> str:
-    if sys.platform == "win32":
-        return "windows"
-    return "macos" if sys.platform == "darwin" else "linux"
-
-
-@dataclass
-class Registration:
-    """What -Install registers: the files written and the commands run, in order."""
-
-    files: list[tuple[str, str]]  # path, content
-    commands: list[list[str]]
-    xml: str | None = None  # the Task Scheduler definition, handed to schtasks through a temporary file
-
-
-def _print_registration(reg: Registration, what: str) -> None:
-    write_host("")
-    write_host(f"  Dry run: nothing is registered. {what} would:")
-    for path, content in reg.files:
-        write_host("")
-        write_host(f"  write {path}:")
-        write_host("")
-        for line in content.splitlines():
-            write_host(f"    {line}")
-    if reg.xml is not None:
-        write_host("")
-        write_host("  hand Task Scheduler this definition:")
-        write_host("")
-        for line in reg.xml.splitlines():
-            write_host(f"    {line}")
-    for argv in reg.commands:
-        write_host("")
-        write_host(f"  run   {subprocess.list2cmdline(argv)}")
-    write_host("")
-
-
-def _apply_registration(reg: Registration) -> None:
-    """Writes the files and runs the commands; the first command that fails is the error."""
-    for path, content in reg.files:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
-    xml_file = None
-    try:
-        if reg.xml is not None:
-            fd, xml_file = tempfile.mkstemp(prefix="phasekit-task-", suffix=".xml")
-            with os.fdopen(fd, "wb") as f:
-                f.write(b"\xff\xfe" + reg.xml.encode("utf-16-le"))
-        for argv in reg.commands:
-            argv = [xml_file if a == "{xml}" and xml_file else a for a in argv]
-            done = _run_quiet(argv)
-            if done is None:
-                raise RuntimeError(f"{argv[0]} could not be started")
-            if done.returncode != 0:
-                said = (_decode(done.stdout) + _decode(done.stderr)).strip()
-                raise RuntimeError(f"{subprocess.list2cmdline(argv)} failed (exit {done.returncode}): {said}")
-    finally:
-        if xml_file:
-            with contextlib.suppress(OSError):
-                os.remove(xml_file)
-
-
-# ---------------------------------------------------------------------------
 # The tools' command line
 # ---------------------------------------------------------------------------
 
@@ -1244,184 +1063,6 @@ def register_resume_at_logon(cfg: Config, push: bool, dry_run: bool) -> None:
     if _resume_task_for(cfg, platform, RESUME_TASK):
         with contextlib.suppress(RuntimeError, OSError):
             _resume_uninstall(platform, RESUME_TASK, False)
-
-
-# SetThreadExecutionState: ES_CONTINUOUS | ES_SYSTEM_REQUIRED.
-_ES_CONTINUOUS = 0x80000000
-_ES_SYSTEM_REQUIRED = 0x00000001
-_ES_KEEP_AWAKE = _ES_CONTINUOUS | _ES_SYSTEM_REQUIRED
-_KEPT_AWAKE_MSG = "  keepAwake: the machine will not go to sleep on its own while this sequence runs."
-_NOT_KEPT_AWAKE_MSG = (
-    "  keepAwake: this machine could not be kept awake; the sequence runs, but a sleep pauses it."
-)
-
-
-@dataclass
-class _WakeLockState:
-    depth: int = 0
-    held: bool = False
-    warned: bool = False
-    process: subprocess.Popen[bytes] | None = None
-    pipe_w: int | None = None
-
-
-_WAKE_LOCK = _WakeLockState()
-_WAKE_LOCK_MUTEX = threading.Lock()
-
-
-def _warn_awake_unavailable(message: str, quiet: bool) -> None:
-    if not quiet and not _WAKE_LOCK.warned:
-        write_host(message)
-        _WAKE_LOCK.warned = True
-
-
-def _spawn_wake_process(command: list[str], use_pipe: bool, quiet: bool) -> bool:
-    r_fd: int | None = None
-    w_fd: int | None = None
-    try:
-        if use_pipe:
-            r_fd, w_fd = os.pipe()
-        proc = subprocess.Popen(
-            command,
-            stdin=r_fd if r_fd is not None else subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except (OSError, ValueError):
-        for fd in (r_fd, w_fd):
-            if fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
-        _warn_awake_unavailable(f"  {command[0]} would not start - a long wait may be cut short by sleep.", quiet)
-        return False
-
-    if r_fd is not None:
-        with contextlib.suppress(OSError):
-            os.close(r_fd)
-
-    try:
-        proc.wait(timeout=0.5)
-        held = False
-    except subprocess.TimeoutExpired:
-        held = True
-
-    if held:
-        _WAKE_LOCK.process = proc
-        _WAKE_LOCK.pipe_w = w_fd
-        return True
-
-    if w_fd is not None:
-        with contextlib.suppress(OSError):
-            os.close(w_fd)
-    _warn_awake_unavailable(f"  {command[0]} would not start - a long wait may be cut short by sleep.", quiet)
-    return False
-
-
-def _start_wake_inhibitor(quiet: bool) -> bool:
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            kernel32 = getattr(ctypes, "windll").kernel32  # noqa: B009 - windll exists on Windows only
-            return bool(kernel32.SetThreadExecutionState(_ES_KEEP_AWAKE))
-        except Exception:
-            _warn_awake_unavailable(
-                "  Could not ask Windows to stay awake - a long wait may be cut short by sleep.",
-                quiet,
-            )
-            return False
-
-    if sys.platform == "darwin":
-        command: list[str] | None = ["caffeinate", "-i", "-w", str(os.getpid())]
-        use_pipe = False
-    elif sys.platform.startswith("linux"):
-        command = [
-            "systemd-inhibit",
-            "--what=idle",
-            "--who=phasekit",
-            "--why=a phasekit sequence is running",
-            "--mode=block",
-            "--",
-            "cat",
-        ]
-        use_pipe = True
-    else:
-        command = None
-        use_pipe = False
-
-    if command is None or shutil.which(command[0]) is None:
-        what = f"{command[0]} is not installed" if command else "this platform offers no way to ask"
-        _warn_awake_unavailable(
-            f"  Cannot keep the machine awake ({what}). A long wait may be cut short by sleep.",
-            quiet,
-        )
-        return False
-    return _spawn_wake_process(command, use_pipe, quiet)
-
-
-def acquire_wake_lock(*, quiet: bool = False) -> bool:
-    """Acquire or increment the process-wide idle wake lock."""
-    with _WAKE_LOCK_MUTEX:
-        _WAKE_LOCK.depth += 1
-        if _WAKE_LOCK.depth == 1:
-            _WAKE_LOCK.held = _start_wake_inhibitor(quiet=quiet)
-        return _WAKE_LOCK.held
-
-
-def release_wake_lock(*, force: bool = False) -> None:
-    """Decrement the wake lock depth and release the platform inhibitor when zero."""
-    with _WAKE_LOCK_MUTEX:
-        if force:
-            _WAKE_LOCK.depth = 0
-        elif _WAKE_LOCK.depth > 0:
-            _WAKE_LOCK.depth -= 1
-        if _WAKE_LOCK.depth > 0:
-            return
-        had_pipe = _WAKE_LOCK.pipe_w is not None
-        if _WAKE_LOCK.pipe_w is not None:
-            with contextlib.suppress(OSError):
-                os.close(_WAKE_LOCK.pipe_w)
-            _WAKE_LOCK.pipe_w = None
-        proc = _WAKE_LOCK.process
-        _WAKE_LOCK.process = None
-        if proc is not None:
-            if had_pipe:
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    with contextlib.suppress(OSError):
-                        proc.kill()
-                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                        proc.wait(timeout=2.0)
-                except OSError:
-                    pass
-            else:
-                with contextlib.suppress(OSError):
-                    proc.kill()
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    proc.wait(timeout=2.0)
-        if _WAKE_LOCK.held and sys.platform == "win32":
-            with contextlib.suppress(Exception):
-                import ctypes
-
-                kernel32 = getattr(ctypes, "windll").kernel32  # noqa: B009 - windll exists on Windows only
-                kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
-        _WAKE_LOCK.held = False
-
-
-def keep_awake(dry_run: bool) -> None:
-    """
-    "keepAwake": true. The machine does not go to sleep on its own while this process runs: a
-    sequence makes no progress asleep, and a suite that measures real time fails across a
-    suspension. Only idle sleep is held off; a sleep the person chooses (the lid, the menu)
-    still happens. It ends with the process, so nothing is left to undo.
-    """
-    if dry_run:
-        write_host("  keepAwake: dry run, the machine is left as it is.")
-        return
-    held = acquire_wake_lock(quiet=True)
-    write_host(_KEPT_AWAKE_MSG if held else _NOT_KEPT_AWAKE_MSG)
 
 
 def resume_registration(cfg: Config, platform: str, task_name: str, push: bool, delay_minutes: int) -> Registration:

@@ -14,11 +14,11 @@ from pathlib import Path
 
 from phasekit import auto as auto_module
 from phasekit import cli, config as config_module
-from phasekit import limits, resilience, review, run as run_module
+from phasekit import limits, resilience, review, run as run_module, wakelock
 
 
 def test_wake_lock_spawns_single_inhibitor_and_uses_idle_pipe_on_linux(monkeypatch) -> None:
-    resilience.release_wake_lock(force=True)
+    wakelock.release_wake_lock(force=True)
     closed_fds: list[int] = []
     spawned: list[tuple[list[str], object]] = []
     waits: list[float | None] = []
@@ -46,7 +46,7 @@ def test_wake_lock_spawns_single_inhibitor_and_uses_idle_pipe_on_linux(monkeypat
 
     try:
         limits.set_machine_awake(quiet=True)
-        resilience.keep_awake(dry_run=False)
+        wakelock.keep_awake(dry_run=False)
         limits.set_machine_awake()
 
         assert len(spawned) == 1
@@ -66,17 +66,17 @@ def test_wake_lock_spawns_single_inhibitor_and_uses_idle_pipe_on_linux(monkeypat
 
         limits.set_machine_awake(off=True)
         assert 102 not in closed_fds
-        resilience.release_wake_lock()
+        wakelock.release_wake_lock()
         assert 102 not in closed_fds
         limits.set_machine_awake(off=True)
         assert closed_fds == [101, 102]
         assert len(waits) == 2
     finally:
-        resilience.release_wake_lock(force=True)
+        wakelock.release_wake_lock(force=True)
 
 
 def test_wake_lock_macos_uses_idle_caffeinate(monkeypatch) -> None:
-    resilience.release_wake_lock(force=True)
+    wakelock.release_wake_lock(force=True)
     spawned: list[list[str]] = []
     events: list[str] = []
     releasing = False
@@ -105,17 +105,17 @@ def test_wake_lock_macos_uses_idle_caffeinate(monkeypatch) -> None:
         limits.set_machine_awake(off=True)
         assert events == ["kill", "wait"]
     finally:
-        resilience.release_wake_lock(force=True)
+        wakelock.release_wake_lock(force=True)
 
 
 def test_cli_skips_wake_lock_when_keep_awake_is_false_or_dry_run(tmp_path: Path, monkeypatch) -> None:
-    resilience.release_wake_lock(force=True)
+    wakelock.release_wake_lock(force=True)
     cfg_path = tmp_path / "phasekit.json"
     (tmp_path / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
     (tmp_path / "PROMPTS.md").write_text("# Prompts\n", encoding="utf-8")
 
     calls: list[bool] = []
-    monkeypatch.setattr(resilience, "acquire_wake_lock", lambda **kwargs: calls.append(True) or True)
+    monkeypatch.setattr(wakelock, "acquire_wake_lock", lambda **kwargs: calls.append(True) or True)
     monkeypatch.setattr(run_module, "invoke_run", lambda mode, phase, opts: 0)
     monkeypatch.setattr(auto_module, "invoke_auto", lambda opts: 0)
     monkeypatch.setattr(review, "review", lambda cfg, phase: review.ReviewResult("PASS", "", ""))
@@ -154,7 +154,7 @@ def test_cli_skips_wake_lock_when_keep_awake_is_false_or_dry_run(tmp_path: Path,
 
     assert cli.run_agent(make_args(dry_run=False)) == 0
     assert len(calls) == 1
-    resilience.release_wake_lock(force=True)
+    wakelock.release_wake_lock(force=True)
 
 
 def test_watchdog_once_respects_notify_false_and_true(tmp_path: Path, monkeypatch) -> None:

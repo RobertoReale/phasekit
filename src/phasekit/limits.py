@@ -480,14 +480,14 @@ def notify_owner(cfg: Config, title: str, message: str, kind: Literal["done", "a
 def set_machine_awake(off: bool = False, *, quiet: bool = False) -> None:
     """
     Set-MachineAwake: delegates wake-lock management to the shared controller in
-    `phasekit.resilience` so nested callers share one idle inhibitor.
+    `phasekit.wakelock` so nested callers share one idle inhibitor.
     """
-    from phasekit import resilience as resilience_module
+    from phasekit import wakelock as wakelock_module
 
     if off:
-        resilience_module.release_wake_lock()
+        wakelock_module.release_wake_lock()
     else:
-        resilience_module.acquire_wake_lock(quiet=quiet)
+        wakelock_module.acquire_wake_lock(quiet=quiet)
 
 
 # ---------------------------------------------------------------------------
