@@ -1455,7 +1455,7 @@ class _Sequence:
                 if log_now:
                     with contextlib.suppress(Exception), open(log_now, "a", encoding="utf-8", newline="") as handle:
                         handle.write(f"{NOTE_MARKER} A {note}{os.linesep}")
-                time.sleep(120)
+                time.sleep(limits_module.wait_seconds(120))
 
             tries += 1
             if not prompt_module.pinned_session(cfg, target):

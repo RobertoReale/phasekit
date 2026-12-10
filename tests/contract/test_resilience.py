@@ -833,10 +833,16 @@ def test_a_session_id_with_a_gateway_status_in_it_is_no_network_error(empty_repo
     assert not any("hit a network error" in line for line in r.lines), r.output
 
 
+# What these tests check is what a network wait says and what comes after it, not its length:
+# the Python runner waits a second instead of its minutes (PHASEKIT_TEST_WAIT_SECONDS,
+# tests/README.md); pwsh, the legacy version, has no such switch and waits them out.
+SHORT_WAITS = {"PHASEKIT_TEST_WAIT_SECONDS": 1}
+
+
 def test_a_gateway_status_is_still_a_network_error(empty_repo, phasekit, state):
     # A 503 on its own is the network: waited out and resumed, never "no network error".
     add_plan(empty_repo, good=True)
-    r = auto(phasekit, PK_TRANSIENT="upstream returned 503 Service Unavailable")
+    r = auto(phasekit, PK_TRANSIENT="upstream returned 503 Service Unavailable", **SHORT_WAITS)
     assert r.code == 0, r.output
     assert not any("no network error in the log" in line for line in r.lines), r.output
     assert kinds(phasekit) == ["run", "resume"], calls(phasekit)
@@ -872,7 +878,7 @@ def test_a_dead_session_drops_the_pin_and_a_fresh_session_finishes_the_work(empt
 
 def test_a_dropped_connection_is_waited_out_and_resumed(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    r = auto(phasekit, PK_TRANSIENT="API Error: Connection error.")
+    r = auto(phasekit, PK_TRANSIENT="API Error: Connection error.", **SHORT_WAITS)
     assert r.code == 0, r.output
     assert any(re.search(r"Connection dropped\. Waiting 1 min, resuming at ~(?:\d\d/\d\d/\d{4} )?\d\d:\d\d \(attempt 1 of \d+\)\.", line)
                for line in r.lines), r.output
@@ -882,7 +888,7 @@ def test_a_dropped_connection_is_waited_out_and_resumed(empty_repo, phasekit, st
 
 def test_a_network_error_the_run_gave_up_on_is_resumed_by_the_sequence(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
-    r = auto(phasekit, PK_TRANSIENT="API Error: stream stalled mid-stream")
+    r = auto(phasekit, PK_TRANSIENT="API Error: stream stalled mid-stream", **SHORT_WAITS)
     assert r.code == 0, r.output
     assert "  A.1 hit a network error - resuming in 2 min (attempt 1 of 5)." in undashed(r.lines), r.output
     assert kinds(phasekit) == ["run", "resume"], calls(phasekit)

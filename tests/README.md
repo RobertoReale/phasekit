@@ -381,6 +381,13 @@ make a run fail in the same place on purpose:
 of a gate reports that many seconds of suspension, as if the machine had slept through it
 (`test_gates.py`). The contract leaves it unset unless a test passes it.
 
+**`PHASEKIT_TEST_WAIT_SECONDS`**, read by the Python runner, for tests only: a wait for a
+dropped connection, a usage limit or a network error the run gave up on lasts at most that
+many seconds. What the wait says (its minutes, its resume time) does not change. The network
+tests of `test_resilience.py` pass it, since they check what a wait says and what follows,
+not its length; pwsh has no such switch and waits the minutes out. The contract leaves it
+unset unless a test passes it.
+
 | `midrun.tests.ps1` section | Contract test (`test_midrun.py`) |
 |---|---|
 | when to resume | `test_an_error_mid_stream_is_resumed_in_the_same_conversation_and_the_target_merges`, `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error` |

@@ -208,3 +208,13 @@ def test_unfinished_work_stop_allows_unticked_only_when_no_commits() -> None:
             ],
         )
     )
+
+
+def test_a_wait_lasts_its_own_length_unless_a_test_caps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PHASEKIT_TEST_WAIT_SECONDS", raising=False)
+    assert limits_module.wait_seconds(120) == 120
+    monkeypatch.setenv("PHASEKIT_TEST_WAIT_SECONDS", "1")
+    assert limits_module.wait_seconds(120) == 1
+    assert limits_module.wait_seconds(0.5) == 0.5  # a cap, never a longer wait
+    monkeypatch.setenv("PHASEKIT_TEST_WAIT_SECONDS", "soon")
+    assert limits_module.wait_seconds(120) == 120
