@@ -42,3 +42,17 @@ def capped_wait(seconds: float) -> float:
         with contextlib.suppress(ValueError):
             return max(0.0, min(seconds, float(cap)))
     return seconds
+
+
+def capped_poll(seconds: float) -> float:
+    """
+    How long a runner sleeps between two looks while it waits (the next look of a usage-limit
+    wait, of a wait for the owner's answer): `seconds`, or for tests only (tests/README.md) at
+    most PHASEKIT_TEST_POLL_SECONDS. The cap is never under 0.1 s, so a cap of 0 is no busy
+    loop; a poll already shorter than that is left as it is, since a cap never lengthens one.
+    """
+    cap = os.environ.get("PHASEKIT_TEST_POLL_SECONDS")
+    if cap:
+        with contextlib.suppress(ValueError):
+            return min(seconds, max(0.1, float(cap)))
+    return seconds

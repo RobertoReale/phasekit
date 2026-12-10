@@ -25,6 +25,27 @@ def test_a_wait_lasts_its_own_length_unless_a_test_caps_it(monkeypatch: pytest.M
     assert testhooks.capped_wait(120) == 120
 
 
+def test_a_poll_lasts_its_own_length_unless_a_test_caps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PHASEKIT_TEST_POLL_SECONDS", raising=False)
+    assert testhooks.capped_poll(60) == 60
+    monkeypatch.setenv("PHASEKIT_TEST_POLL_SECONDS", "2")
+    assert testhooks.capped_poll(60) == 2
+    assert testhooks.capped_poll(1) == 1  # a cap, never a longer poll
+    monkeypatch.setenv("PHASEKIT_TEST_POLL_SECONDS", "soon")
+    assert testhooks.capped_poll(60) == 60
+    monkeypatch.setenv("PHASEKIT_TEST_POLL_SECONDS", "")
+    assert testhooks.capped_poll(60) == 60
+
+
+def test_a_capped_poll_is_never_under_a_tenth_of_a_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    for cap in ("0", "-5", "0.01"):
+        monkeypatch.setenv("PHASEKIT_TEST_POLL_SECONDS", cap)
+        assert testhooks.capped_poll(60) == 0.1, cap  # no busy loop
+    # The floor is the cap's, not the poll's: one already shorter is left as it is.
+    monkeypatch.setenv("PHASEKIT_TEST_POLL_SECONDS", "0")
+    assert testhooks.capped_poll(0.05) == 0.05
+
+
 def test_the_stream_fault_is_the_line_the_variable_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PHASEKIT_TEST_STREAM_FAULT", raising=False)
     assert testhooks.stream_fault() == ""

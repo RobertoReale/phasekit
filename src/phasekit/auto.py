@@ -284,7 +284,7 @@ class _Sequence:
                     with contextlib.suppress(Exception):
                         streams_module.add_log_line(log, f"{NOTE_MARKER} Resuming the same conversation in {label}, "
                                                          f"at ~{at} (error {of}).")
-                time.sleep(wait)
+                time.sleep(testhooks.capped_wait(wait))
                 streams_module.STATE.session_id = pinned
                 how = "continue"
 
@@ -584,7 +584,7 @@ class _Sequence:
                         answer = _take()
                     if answer:
                         break
-                time.sleep(poll)
+                time.sleep(testhooks.capped_poll(poll))
             if not answer:
                 with file_lock(f"{answer_file}.lock"):
                     answer = _take()

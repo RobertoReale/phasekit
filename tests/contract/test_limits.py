@@ -260,6 +260,12 @@ def test_directories_logged_in_to_one_subscription_share_its_allowance(empty_rep
 
 # --- a usage limit waited out -------------------------------------------------------------
 
+# What the tests that end a wait check is what ends it and what comes after, not how soon the
+# runner looks: the wait itself is not shortened (above), but the Python runner looks every 2 s
+# instead of every 60 s (PHASEKIT_TEST_POLL_SECONDS, tests/README.md); pwsh, the legacy version,
+# has no such switch and looks every 60 s.
+SHORT_POLLS = {"PHASEKIT_TEST_POLL_SECONDS": "2"}
+
 
 # The tests below drive `auto`: they wait for the run and sequence ports (PLAN.md 3.13, 3.14).
 @pytest.mark.area("streams", "runs", "sequence")
@@ -272,7 +278,8 @@ def test_a_usage_limit_is_waited_out_until_another_account_is_chosen(empty_repo,
     add_plan(empty_repo, {"usageLimit": {"waitMinutes": 45}}, good=True)
     add_accounts(phasekit)
     result = {}
-    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")))
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude",
+                                                                  **SHORT_POLLS)))
     runner.start()
     note = None
     deadline = time.monotonic() + 300
@@ -474,7 +481,8 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     # Chosen by name, so the run sets CLAUDE_CONFIG_DIR and the fake reads that directory's login.
     assert phasekit("account", "main").code == 0
     result = {}
-    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_LOGINS="shared-login")))
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_LOGINS="shared-login",
+                                                                  **SHORT_POLLS)))
     runner.start()
     deadline = time.monotonic() + 300
     while runner.is_alive() and time.monotonic() < deadline and not journal_has(state, "Usage limit reached. Waiting"):
@@ -556,7 +564,7 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
     until = (datetime.now(timezone.utc) + timedelta(seconds=40)).isoformat()
     write(phasekit.home / "account-limits.json", json.dumps({"b": {"until": until, "login": None}}))
     env = phasekit.environment({"PK_CLAUDE_LIMIT_ACCOUNTS": ".claude", "PK_AGY_LIMIT": "1",
-                                "PK_AGY_RESET": "4h34m50s"})
+                                "PK_AGY_RESET": "4h34m50s", **SHORT_POLLS})
     guard_fakes(env)
     proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))

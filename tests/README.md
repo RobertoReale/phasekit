@@ -384,11 +384,23 @@ of a gate reports that many seconds of suspension, as if the machine had slept t
 `src/phasekit/testhooks.py`.
 
 **`PHASEKIT_TEST_WAIT_SECONDS`**, read by the Python runner, for tests only: a wait for a
-dropped connection, a usage limit or a network error the run gave up on lasts at most that
-many seconds. What the wait says (its minutes, its resume time) does not change. The network
-tests of `test_resilience.py` pass it, since they check what a wait says and what follows,
-not its length; pwsh has no such switch and waits the minutes out. The contract leaves it
-unset unless a test passes it. It is read in `src/phasekit/testhooks.py`.
+dropped connection, a usage limit, a network error the run gave up on, or the resume after an
+error mid-run (30 s, then 2 min) lasts at most that many seconds. What the wait says (its
+minutes, its resume time, "resuming the same conversation in 30 s") does not change. The
+network tests of `test_resilience.py` and every test of `test_midrun.py` pass it, since they
+check what a wait says and what follows, not its length; pwsh has no such switch and waits
+the minutes out. The contract leaves it unset unless a test passes it. It is read in
+`src/phasekit/testhooks.py`.
+
+**`PHASEKIT_TEST_POLL_SECONDS`**, read by the Python runner, for tests only: while it waits,
+the runner looks again at most every that many seconds, never under 0.1 s: the next look of
+a usage-limit wait (every 60 s, for a switch of account, a new login or a usable Claude
+account) and of a wait for the owner's answer (every 30 s at most). A poll already shorter is
+left as it is. The wait's own length does not change, and neither do the polls of the stall
+guard and the loop guard, which are part of what their tests measure. The account-wait tests
+of `test_limits.py` and `test_owner_wait.py`'s answer given while it waits pass it; pwsh has
+no such switch and looks every 60 s. The contract leaves it unset unless a test passes it.
+It is read in `src/phasekit/testhooks.py`.
 
 `src/phasekit/testhooks.py` is the one place the Python runner reads a test-only variable;
 `tests/unit/test_testhooks.py` fails if another module names one.

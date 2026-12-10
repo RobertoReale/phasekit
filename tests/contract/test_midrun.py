@@ -34,7 +34,10 @@ kill = kill_procs
 
 
 def fault(phasekit, *args: str, faults: str = "1", **env):
-    full = {"PK_STREAM_FAULT": faults, "PHASEKIT_TEST_STREAM_FAULT": STREAM_FAULT}
+    # What these tests check is what a resume says and what comes after it, not its length:
+    # the Python runner waits a second instead of its 30 s and 2 min (PHASEKIT_TEST_WAIT_SECONDS,
+    # tests/README.md); pwsh, the legacy version, has no such switch and waits them out.
+    full = {"PK_STREAM_FAULT": faults, "PHASEKIT_TEST_STREAM_FAULT": STREAM_FAULT, "PHASEKIT_TEST_WAIT_SECONDS": "1"}
     full.update({k: str(v) for k, v in env.items()})
     return phasekit(*args, env=full)
 

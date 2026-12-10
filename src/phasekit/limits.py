@@ -348,7 +348,7 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
                 _add_content(log_path, note)
             last_note = datetime.now()
         # [int] rounds half to even, as round() does.
-        time.sleep(min(poll_seconds, max(1, round(left))))
+        time.sleep(testhooks.capped_poll(min(poll_seconds, max(1, round(left)))))
 
 
 # ---------------------------------------------------------------------------

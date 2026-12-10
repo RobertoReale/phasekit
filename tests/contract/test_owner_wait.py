@@ -107,11 +107,17 @@ def test_without_the_setting_an_escalation_stops_at_once(empty_repo, phasekit, s
 
 # --- the owner answers while it waits ------------------------------------------------------
 
+# What this checks is that an answer reaches the waiting runner, not how soon it looks: the
+# runner looks every 2 s instead of every 30 s (PHASEKIT_TEST_POLL_SECONDS, tests/README.md).
+SHORT_POLLS = {"PHASEKIT_TEST_POLL_SECONDS": 2}
+
+
 def test_an_answer_given_while_it_waits_is_handed_to_the_runner(empty_repo, phasekit, state):
     python_only(phasekit)
     add_plan(empty_repo, {"arbiter": True, "escalationTimeoutHours": 1}, good=True)
     result: dict[str, object] = {}
-    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_ASK=1, PK_ARBITER="ESCALATE")))
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_ASK=1, PK_ARBITER="ESCALATE",
+                                                                  **SHORT_POLLS)))
     runner.start()
     try:
         waiting = state.log_dir / "auto-waiting.json"
