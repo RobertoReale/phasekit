@@ -438,8 +438,9 @@ def start_hidden(exe: str, arguments: str, env: dict[str, str]) -> subprocess.Po
 def forward_args(command: str, args: Any) -> list[str]:
     """
     What legacy/pwsh/bin/phasekit.ps1's dispatch hands a detached child: the same command minus -Detach.
-    Only these parameters travel, each when it is set (a 0 is not): -DryRun, -Force, -Full and
-    the rest are left behind, as pwsh leaves them.
+    Only these parameters travel, each when it is set (a 0 is not), and -Force (which pwsh left
+    behind); -Full and the rest are left behind, as pwsh leaves them. -DryRun is never detached
+    (cli.main), so it has nothing to travel to.
     """
     fwd = [command]
     if args.phase:

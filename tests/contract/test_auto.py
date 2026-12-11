@@ -341,3 +341,15 @@ def test_auto_dry_run_is_strictly_side_effect_free(empty_repo, phasekit, state):
         assert calls(phasekit) == []
     finally:
         server.shutdown()
+
+
+def test_a_dry_run_with_detach_runs_here_and_starts_nothing(empty_repo, phasekit, state):
+    # The detached child was handed the command without -DryRun: a real sequence, in the background.
+    add_plan(empty_repo, {}, good=True)
+    r = phasekit("auto", "-DryRun", "-Detach", "-NoFollow")
+    assert r.code == 0, r.output
+    assert "  -DryRun runs here, in this terminal, and changes nothing: -Detach is ignored." in r.lines, r.output
+    assert "Dry run complete. Nothing ran or changed (1 target(s))." in r.lines, r.output
+    assert not any(l.startswith("Detached: pid") for l in r.lines), r.output
+    assert state.runner() is None
+    assert calls(phasekit) == []

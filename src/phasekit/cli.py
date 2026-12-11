@@ -1109,7 +1109,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
             return 1
     # Detaching forwards the same command minus -Detach, so the child does the real work. Any
-    # command detaches, as in pwsh; inside a detached runner -Detach is ignored.
+    # command detaches, as in pwsh; inside a detached runner -Detach is ignored. A dry run is not
+    # detached: the child is not handed -DryRun, so pwsh's detached dry run was a real run.
     if args.detach and not os.environ.get("PHASEKIT_DETACHED"):
-        return run_detached(args, word)
+        if not getattr(args, "dry_run", False):
+            return run_detached(args, word)
+        print("  -DryRun runs here, in this terminal, and changes nothing: -Detach is ignored.", flush=True)
     return HANDLERS[args.command](args)
