@@ -231,6 +231,8 @@ FIX_ROUNDS_TAIL = ('Each entry is "same", a model ("opus"), a model and effort (
      "tier 'hard' is 'opus max'. Write a model (\"sonnet\"), a model and effort (\"opus/xhigh\") or \"agy:<id>\"."),
     ({"limitFallback": ["sonnet", "bad model"]}, "\"limitFallback\" has 'bad model', which is not a model name."),
     ({"fixRounds": ["same", "opus please"]}, "\"fixRounds\" has 'opus please'. " + FIX_ROUNDS_TAIL),
+    ({"gates": [{"name": "slow", "cwd": ".", "run": "x", "timeoutMinutes": -1}]},
+     "gate 'slow' \"timeoutMinutes\" is '-1'. It must be a number of minutes, 0 for no limit."),
 ])
 def test_every_validation_error(repo, phasekit, settings, message):
     configure(repo, **settings)

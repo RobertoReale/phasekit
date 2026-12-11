@@ -178,7 +178,52 @@ def _signed(code: int) -> int:
     return code - 2**32 if code >= 2**31 else code
 
 
-def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
+# A gate that runs longer than this is stopped and fails ("timeoutMinutes" sets it per gate, 0 is
+# no limit). Without one, a gate that never ends - a deadlocked test, a server waiting on a port,
+# a watch mode - held an unattended sequence for ever, and nothing said so.
+GATE_TIMEOUT_MINUTES = 120.0
+# The exit code of a gate stopped at its limit, as GNU timeout's.
+GATE_TIMED_OUT = 124
+
+
+def gate_timeout_minutes(gate: Any) -> float | None:
+    """A gate's time limit in minutes ("timeoutMinutes", else the default), or None for no limit."""
+    raw = _field(gate, "timeoutMinutes")
+    minutes = GATE_TIMEOUT_MINUTES if raw is None or raw == "" else float(ps_str(raw))
+    return minutes if minutes > 0 else None
+
+
+def timed_out_line(minutes: float) -> str:
+    """The last line of a gate stopped at its limit."""
+    return (f"phasekit stopped this gate after {minutes:g} min, its time limit, with everything it "
+            'started (raise "timeoutMinutes" on the gate, or 0 for no limit)')
+
+
+def _wait_bounded(proc: subprocess.Popen[bytes], minutes: float | None) -> bool:
+    """
+    Wait for a gate's process; past `minutes` of time awake, stop it and its whole tree. Whether
+    it ended by itself. A machine asleep in between does not use up the limit (phasekit.clock).
+    """
+    if minutes is None:
+        proc.wait()
+        return True
+    start = clock.awake()
+    while True:
+        try:
+            proc.wait(timeout=1.0)
+            return True
+        except subprocess.TimeoutExpired:
+            if clock.awake() - start < minutes * 60:
+                continue
+        from phasekit import agent  # agent imports this module
+
+        agent.stop_process_tree(proc.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=30)
+        return False
+
+
+def _run_pwsh(pwsh: str, run: Any, cwd: str, minutes: float | None = None) -> tuple[int, list[str]]:
     fd, result = tempfile.mkstemp(prefix="phasekit-gate-", suffix=".txt")
     os.close(fd)
     try:
@@ -192,9 +237,12 @@ def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
             # host and error streams as CLIXML.
             args = [pwsh, "-NoProfile", "-NonInteractive", "-OutputFormat", "Text",
                     "-EncodedCommand", _encoded(_WRAPPER)]
-            done = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, check=False)
+            proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
         except OSError as exc:
             return 1, [str(exc)]
+        if not _wait_bounded(proc, minutes):
+            assert minutes is not None
+            return GATE_TIMED_OUT, [timed_out_line(minutes)]
         try:
             with open(result, encoding="utf-8", newline="") as f:
                 text = f.read()
@@ -202,7 +250,7 @@ def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
             text = ""
         if not text:
             # The wrapper never got to write: pwsh itself failed.
-            return (_signed(done.returncode) or 1), []
+            return (_signed(proc.returncode) or 1), []
         parts = text.split("\0")
         try:
             code = int(parts[0])
@@ -214,41 +262,59 @@ def _run_pwsh(pwsh: str, run: Any, cwd: str) -> tuple[int, list[str]]:
             os.remove(result)
 
 
-def _run_argv(argv: list[str], cwd: str) -> tuple[int, list[str]]:
-    try:
-        done = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, check=False)
-    except OSError as exc:
-        return 1, [str(exc)]
-    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+def _run_captured(command: str | list[str], cwd: str, minutes: float | None, *,
+                  shell: bool = False) -> tuple[int, list[str]]:
+    """
+    A gate's command with stdout and stderr together, written to a temporary file rather than
+    a pipe: a server the gate left running in the background keeps a pipe open, and reading it
+    to the end then never returns; a file is read once the gate itself has ended.
+    """
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(command, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT)
+        except OSError as exc:
+            return 1, [str(exc)]
+        finished = _wait_bounded(proc, minutes)
+        out.seek(0)
+        lines = out.read().decode("utf-8", errors="replace").splitlines()
+    if not finished:
+        assert minutes is not None
+        return GATE_TIMED_OUT, [*lines, timed_out_line(minutes)]
+    return _signed(proc.returncode), lines
 
 
-def _run_sh(run: Any, cwd: str) -> tuple[int, list[str]]:
+def _run_argv(argv: list[str], cwd: str, minutes: float | None = None) -> tuple[int, list[str]]:
+    return _run_captured(argv, cwd, minutes)
+
+
+def _run_sh(run: Any, cwd: str, minutes: float | None = None) -> tuple[int, list[str]]:
     unbound = _unbindable(run)
     if unbound:
         return 1, [unbound]
     sh = "/bin/sh" if os.path.exists("/bin/sh") else shutil.which("sh")
     if not sh:
         return 1, ["sh is not installed (required by gate shell='sh')."]
-    return _run_argv([sh, "-c", ps_str(run)], cwd)
+    return _run_argv([sh, "-c", ps_str(run)], cwd, minutes)
 
 
-def _run_cmd(run: Any, cwd: str) -> tuple[int, list[str]]:
+def _run_cmd(run: Any, cwd: str, minutes: float | None = None) -> tuple[int, list[str]]:
     unbound = _unbindable(run)
     if unbound:
         return 1, [unbound]
     if sys.platform == "win32":
-        return _run_in_shell(ps_str(run), cwd)
+        return _run_in_shell(ps_str(run), cwd, minutes)
     cmd = shutil.which("cmd") or shutil.which("cmd.exe")
     if not cmd:
         return 1, ["cmd is not installed (required by gate shell='cmd')."]
-    return _run_argv([cmd, "/d", "/c", ps_str(run)], cwd)
+    return _run_argv([cmd, "/d", "/c", ps_str(run)], cwd, minutes)
 
 
-def run_command(run: Any, cwd: str, shell: str = "auto") -> tuple[int, list[str]]:
+def run_command(run: Any, cwd: str, shell: str = "auto", minutes: float | None = None) -> tuple[int, list[str]]:
     """
     One attempt of a gate: (exit code, output items), dispatched according to `shell`
-    ("auto", "native", "pwsh", "sh", or "cmd").
+    ("auto", "native", "pwsh", "sh", or "cmd"). Past `minutes` the gate is stopped and fails with
+    GATE_TIMED_OUT; None is no limit.
     """
     sys.stdout.flush()
     mode = (shell or "auto").strip().lower()
@@ -256,24 +322,24 @@ def run_command(run: Any, cwd: str, shell: str = "auto") -> tuple[int, list[str]
         pwsh = pwsh_executable()
         if pwsh is None:
             return 1, ["pwsh is not installed (required by gate shell='pwsh')."]
-        return _run_pwsh(pwsh, run, cwd)
+        return _run_pwsh(pwsh, run, cwd, minutes)
     if mode == "sh":
-        return _run_sh(run, cwd)
+        return _run_sh(run, cwd, minutes)
     if mode == "cmd":
-        return _run_cmd(run, cwd)
+        return _run_cmd(run, cwd, minutes)
     if mode == "native":
         if sys.platform != "win32":
-            return _run_sh(run, cwd)
+            return _run_sh(run, cwd, minutes)
         pwsh = pwsh_executable()
-        return _run_pwsh(pwsh, run, cwd) if pwsh is not None else _run_cmd(run, cwd)
+        return _run_pwsh(pwsh, run, cwd, minutes) if pwsh is not None else _run_cmd(run, cwd, minutes)
     if mode == "auto":
         pwsh = pwsh_executable()
         if pwsh is not None:
-            return _run_pwsh(pwsh, run, cwd)
+            return _run_pwsh(pwsh, run, cwd, minutes)
         unbound = _unbindable(run)
         if unbound:
             return 1, [unbound]
-        return _run_in_shell(ps_str(run), cwd)
+        return _run_in_shell(ps_str(run), cwd, minutes)
     return 1, [f"Unsupported gate shell: '{shell}'."]
 
 
@@ -290,13 +356,8 @@ def _unbindable(run: Any) -> str | None:
     return None
 
 
-def _run_in_shell(run: str, cwd: str) -> tuple[int, list[str]]:
-    try:
-        done = subprocess.run(run, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, check=False)
-    except OSError as exc:
-        return 1, [str(exc)]
-    return _signed(done.returncode), done.stdout.decode("utf-8", errors="replace").splitlines()
+def _run_in_shell(run: str, cwd: str, minutes: float | None = None) -> tuple[int, list[str]]:
+    return _run_captured(run, cwd, minutes, shell=True)
 
 
 # ---------------------------------------------------------------------------
@@ -568,10 +629,14 @@ def run_gates(config: Config, gates: list[Any] | None = None, by_path: bool = Fa
         attempt = 1
         asleep_reruns = 0
         code, out = 0, list[str]()
+        minutes = gate_timeout_minutes(g)
         while attempt <= attempts:
             with SuspendWatch() as watch:
-                code, out = run_command(run, where, shell=shell)
+                code, out = run_command(run, where, shell=shell, minutes=minutes)
             if code == 0:
+                break
+            # A gate stopped at its limit hangs: another attempt would only wait as long again.
+            if minutes is not None and out and out[-1] == timed_out_line(minutes):
                 break
             # A suite that measures real time cannot pass across a suspension, and its failure
             # says nothing about the code: run it again, and leave `retries` untouched.

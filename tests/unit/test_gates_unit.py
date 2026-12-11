@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -85,11 +83,11 @@ def test_config_validates_top_level_and_per_gate_shell(tmp_path: Path) -> None:
 def test_run_command_dispatches_shell_modes_and_per_gate_override(tmp_path: Path, monkeypatch) -> None:
     seen: list[tuple[object, bool]] = []
 
-    def fake_run(cmd, **kwargs):
-        seen.append((cmd, bool(kwargs.get("shell", False))))
-        return SimpleNamespace(returncode=0, stdout=b"ok\n")
+    def fake_run(cmd, cwd, minutes, *, shell=False):
+        seen.append((cmd, bool(shell)))
+        return 0, ["ok"]
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(gates_module, "_run_captured", fake_run)
 
     # POSIX native uses /bin/sh (or sh) instead of pwsh even if pwsh is on PATH.
     monkeypatch.setattr(sys, "platform", "linux")
@@ -122,7 +120,8 @@ def test_run_command_dispatches_shell_modes_and_per_gate_override(tmp_path: Path
 
     # run_gates passes per-gate shell override over config.shell.
     dispatched: list[str] = []
-    monkeypatch.setattr(gates_module, "run_command", lambda run, cwd, shell="auto": dispatched.append(shell) or (0, []))
+    monkeypatch.setattr(gates_module, "run_command",
+                        lambda run, cwd, shell="auto", minutes=None: dispatched.append(shell) or (0, []))
     monkeypatch.setattr(gates_module, "_test_path", lambda p: p)
     monkeypatch.setattr(gates_module, "write_host", lambda *a, **k: None)
     cfg = config_module.Config(

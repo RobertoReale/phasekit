@@ -117,6 +117,44 @@ def test_retries_runs_a_failing_gate_again_and_says_so(repo, phasekit):
     assert gate_line("FAIL", "count", COUNTING + "  (exit 3)") in r.lines
 
 
+def test_a_gate_past_its_time_limit_is_stopped_with_what_it_started_and_fails_once(repo, phasekit):
+    import os
+    import sys
+    import threading
+    import time
+
+    from conftest import seen
+
+    # The sleeper is a grandchild (the shell starts it): stopping only the shell would leave it.
+    sleeper = (f'"{sys.executable}" -c "import os, time; open(\'runs.txt\', \'a\').write(\'x\'); '
+               f'open(\'sleeper.pid\', \'w\').write(str(os.getpid())); time.sleep(600)"')
+    shell = "cmd" if os.name == "nt" else "sh"
+    set_config(repo, gates=[{"name": "hang", "cwd": ".", "shell": shell, "run": sleeper,
+                             "timeoutMinutes": 0.05, "retries": 2}])
+    result = {}
+    started = time.monotonic()
+    runner = threading.Thread(target=lambda: result.update(r=phasekit("gates")))
+    runner.start()
+    pid_file = repo / "sleeper.pid"
+    while not (pid_file.exists() and pid_file.read_text(encoding="utf-8").strip()) and runner.is_alive():
+        time.sleep(0.1)
+    proc = seen(int(pid_file.read_text(encoding="utf-8")))
+    runner.join(240)
+    assert not runner.is_alive(), "phasekit gates did not return"
+    r = result["r"]
+    assert time.monotonic() - started < 120, r.output
+    assert r.code == 1, r.output
+    assert gate_line("FAIL", "hang", sleeper + "  (exit 124)") in r.lines, r.output
+    assert any("phasekit stopped this gate after 0.05 min, its time limit" in l for l in r.lines), r.output
+    # Not retried: another attempt would only hang as long again.
+    assert (repo / "runs.txt").read_text(encoding="utf-8") == "x"
+    assert not any("FLAKY" in l for l in r.lines), r.output
+    deadline = time.monotonic() + 30
+    while proc.alive and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not proc.alive, "the gate's own child outlived it"
+
+
 def test_a_gate_that_passes_on_a_retry_passes_and_says_on_which_attempt(repo, phasekit):
     set_config(repo, gates=[{"name": "flaky", "cwd": ".", "run": FLAKY, "retries": 1}])
     r = phasekit("gates")

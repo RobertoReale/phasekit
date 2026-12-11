@@ -453,18 +453,26 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
             gate_name = ps_str(g.get("name")) or "<unnamed>"
             if "shell" in g and ps_truthy(g["shell"]):
                 validate_gate_shell(g["shell"], where=f'gate \'{gate_name}\' "shell"')
-            if g.get("retries") is not None:
-                r_val = g["retries"]
-                r_text = ps_str(r_val)
-                r_num = (
-                    float(r_val)
-                    if isinstance(r_val, (int, float)) and not isinstance(r_val, bool)
-                    else (float(r_text) if _FLOAT.match(r_text) else float("nan"))
-                )
-                if not math.isfinite(r_num) or r_num < 0:
-                    raise _fail(f"gate '{gate_name}' \"retries\" is '{r_text}'. It must be 0 or above.")
+            _check_gate_number(g, "retries", gate_name, "It must be 0 or above.")
+            _check_gate_number(g, "timeoutMinutes", gate_name,
+                               "It must be a number of minutes, 0 for no limit.")
     if ps_truthy(raw.get("autoSequence")):
         cfg.auto_sequence = _as_list(raw["autoSequence"])
+
+
+def _check_gate_number(gate: dict[str, Any], key: str, gate_name: str, rule: str) -> None:
+    """A gate's number (`retries`, `timeoutMinutes`): absent, or finite and 0 or above."""
+    value = gate.get(key)
+    if value is None:
+        return
+    text = ps_str(value)
+    number = (
+        float(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else (float(text) if _FLOAT.match(text) else float("nan"))
+    )
+    if not math.isfinite(number) or number < 0:
+        raise _fail(f"gate '{gate_name}' \"{key}\" is '{text}'. {rule}")
 
 
 def _snake(key: str) -> str:

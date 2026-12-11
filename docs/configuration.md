@@ -81,6 +81,21 @@ or `cmd` on Windows, `/bin/sh` on POSIX), `"pwsh"`, `"sh"`, or `"cmd"`. Useful o
 and macOS runners that have `pwsh` on `PATH` when a gate runs POSIX syntax such as
 `FOO=bar pytest`.
 
+### A gate's time limit: `"timeoutMinutes"`
+
+A gate that never ends - a deadlocked test, a server waiting on a port, a test runner left in
+watch mode - would hold an unattended sequence until somebody noticed. So every gate has a time
+limit, 120 minutes unless it sets its own:
+
+```json
+{ "name": "e2e", "cwd": "frontend", "run": "npm run e2e", "timeoutMinutes": 240 }
+```
+
+Past it, phasekit stops the gate together with everything the gate started, and the gate fails
+with exit 124 and a last line that names the limit. A gate stopped at its limit is not run
+again, whatever its `retries`: another attempt would only wait as long again. The limit counts
+only the time the machine is awake. `0` turns it off for that gate.
+
 ### How much to verify: `"verify"`
 
 `"verify": "full"` is the default: every gate runs before every merge. `"verify": "fast"`
