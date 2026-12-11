@@ -29,7 +29,7 @@ def test_process_start_live_and_dead_pid_without_enumerating(monkeypatch) -> Non
     # GetExitCodeProcess detects exit and returns None.
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     dead_pid = child.pid
-    child.wait(timeout=10)
+    child.wait(timeout=120)  # a cap on a hang only: a loaded machine can take seconds to start one
     assert agent.process_start(dead_pid) is None
     assert sequence_state._process_start(dead_pid) == (False, None)
 

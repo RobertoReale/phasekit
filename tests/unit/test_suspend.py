@@ -85,11 +85,13 @@ class Polls:
     def wait_more(self, n: int = 2) -> bool:
         """
         Until the guard has started `n` more polls: with two, at least one full poll (a look at
-        the log and at the clock) began after this call.
+        the log and at the clock) began after this call. It returns as soon as they have; the
+        timeout only caps a guard that stopped polling, and is long enough for a loaded machine
+        to schedule the guard's thread.
         """
         with self.changed:
             target = self.count + n
-            return self.changed.wait_for(lambda: self.count >= target, timeout=2.0)
+            return self.changed.wait_for(lambda: self.count >= target, timeout=30.0)
 
 
 def _fast_stall_guard(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], Polls]:
