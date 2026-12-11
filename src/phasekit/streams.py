@@ -718,6 +718,10 @@ def _wait_for_first_log(config: Config, stop_file: str, done_file: str, journal:
     return current, journal_at, None
 
 
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def _watch_logs_loop(config: Config, stop_file: str, done_file: str, journal: str,
                      journal_at: int, started_at: float) -> int:
     current, journal_at, early_code = _wait_for_first_log(
@@ -758,7 +762,11 @@ def _watch_logs_loop(config: Config, stop_file: str, done_file: str, journal: st
                     continue
                 primed = True
                 newest = newest_log(config.log_dir)
-                if newest and creation_time(os.stat(newest)) > created_at:
+                # Only another log is a roll-over: where the system keeps no birth time (Linux),
+                # creation_time moves with every write, and the log being followed would look
+                # newer than itself and be printed again.
+                if (newest and not _same_path(newest, current)
+                        and creation_time(os.stat(newest)) > created_at):
                     roll_to = newest
                     break
                 ended = _check_end_marker(stop_file, done_file, started_at)

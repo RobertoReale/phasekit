@@ -95,7 +95,12 @@ def test_follow_journal_handles_invalid_utf8_bytes_without_replaying(tmp_path: P
     assert offset3 == len(raw)
 
 
-def test_watch_logs_holds_partial_line_until_newline(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("birth", ["system", "moves-with-writes"])
+def test_watch_logs_holds_partial_line_until_newline(tmp_path: Path, monkeypatch, birth: str) -> None:
+    # "moves-with-writes" is a system with no birth time (Linux), where creation_time follows
+    # the last write: the log being followed must not count as a newer log and be read again.
+    if birth == "moves-with-writes":
+        monkeypatch.setattr(streams, "creation_time", lambda st: st.st_mtime)
     cfg = _cfg(tmp_path)
     log_dir = Path(cfg.log_dir)
     log_file = log_dir / "phase-A.1-20260610-090000.log"
@@ -114,6 +119,8 @@ def test_watch_logs_holds_partial_line_until_newline(tmp_path: Path, monkeypatch
             assert not any("hello world" in s or "hel" in s for s in said), said
             with open(log_file, "ab") as f:
                 f.write(b'lo world"}]}}\n')
+            later = time.time() + 5.0
+            os.utime(log_file, (later, later))
         elif polls == 2:
             done = log_dir / "auto-finished.txt"
             done.write_text("Done.\n", encoding="utf-8")
