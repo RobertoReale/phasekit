@@ -48,3 +48,17 @@ def test_a_new_target_branch_starts_from_main_not_from_the_branch_checked_out(tm
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "phase/B"
     assert "A wip" not in _git(repo, "log", "--oneline", "phase/B")
 
+
+def test_a_ticked_ledger_row_without_a_title_counts_as_done(tmp_path: Path) -> None:
+    repo, cfg = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "phase/1.1")
+    Path(cfg.plan).write_text("# Plan\n\n- [x] 1.1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "1.1 done")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "phase/1.1")
+
+    assert git_module.target_done(cfg, "1.1")
+    # And an unticked one with no title still holds the target back.
+    Path(cfg.plan).write_text("# Plan\n\n- [ ] 1.1\n", encoding="utf-8")
+    assert not git_module.target_done(cfg, "1.1")

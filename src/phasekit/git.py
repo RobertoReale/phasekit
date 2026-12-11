@@ -277,7 +277,8 @@ def target_done(config: Config, target: str, snapshot: RepoSnapshot | None = Non
     """Test-TargetDone: every ledger box ticked, and the branch gone or contained in main."""
     if snapshot is None:
         snapshot = repo_snapshot(config)
-    row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(target)}(\.|\s)", _I)
+    # The id may end the line (`- [x] 1.1`): lint and phase_ready accept that row, so must this.
+    row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(target)}(\.|\s|$)", _I)
     boxes = [m.group(1) for m in (row.search(line) for line in snapshot.plan_lines) if m]
     if snapshot.has_plan and (not boxes or " " in boxes):
         return False
