@@ -5,11 +5,10 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-11
 
 phasekit is now a Python package, and the PowerShell version is the legacy one. 1.0.0 was never
-tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0. The date is
-set when the release is tagged.
+tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0.
 
 ### Changed
 
@@ -203,10 +202,10 @@ set when the release is tagged.
 - The logon task resumes a sequence started with `-Targets` with the same list, where it
   walked the whole `autoSequence` (Python version).
 
-## [1.0.0] - Unreleased
+## [1.0.0] - Never released
 
 The first numbered version. It gathers everything built since the first commit, as the git
-history records it (2026-08-25 to 2026-11-17). The date is set when the release is tagged.
+history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it shipped in 2.0.0.
 
 ### Added
 
@@ -309,5 +308,5 @@ history records it (2026-08-25 to 2026-11-17). The date is set when the release 
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[2.0.0]: https://github.com/RobertoReale/phasekit/commits/main
+[2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main
