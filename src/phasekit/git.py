@@ -319,7 +319,8 @@ def _git_checked(repo: str, *args: str) -> GitResult:
 def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = False) -> PhaseBranch | None:
     """
     Assert-CleanTreeAndBranch of legacy/pwsh/bin/phasekit.ps1: refuse a dirty tree (requireCleanTree), put
-    the phase on its branch (re-pointing a leftover empty one at main), and record its base.
+    the phase on its branch (a new one made from main, a leftover empty one re-pointed at main), and
+    record its base. pwsh made a new branch from whatever was checked out.
     """
     if no_branch:
         return None
@@ -335,8 +336,8 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
         raise GitError(f"the working tree is not clean, so {phase} cannot be started fresh")
 
     branch = f"{ps_str(config.branch_prefix)}{phase}"
+    main = main_branch(config)
     if _verify(config, branch):
-        main = main_branch(config)
         own = _count(git(repo, "rev-list", "--count", f"{main}..{branch}").text)
         behind = _count(git(repo, "rev-list", "--count", f"{branch}..{main}").text)
         if own == 0 and behind > 0:
@@ -346,7 +347,9 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
             _git_checked(repo, "branch", "-f", branch, main)
         _git_checked(repo, "checkout", branch)
     else:
-        _git_checked(repo, "checkout", "-b", branch)
+        # From main, whatever is checked out: a branch made from another target's unmerged branch
+        # would carry that work into main with this one, outside the diff its review is shown.
+        _git_checked(repo, "checkout", "-b", branch, main)
 
     base = git(repo, "rev-parse", "HEAD").text.strip()
     lines = [base]
