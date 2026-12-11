@@ -549,6 +549,23 @@ def test_limit_fallback_hands_the_target_over_with_a_prompt_that_says_why(empty_
     assert any(f"handing over to {FALLBACK}" in line for line in state.journal()), state.journal()
 
 
+def _fallback_wait_started(state, proc: subprocess.Popen, timeout: float) -> bool:
+    """
+    True once the runner waits out the fallback's quota: its auto-limit-wait.json names no
+    Claude account, as agy's quota is not one. False if the runner ends first or time runs out.
+    """
+    marker = state.log_dir / "auto-limit-wait.json"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            if json.loads(marker.read_text(encoding="utf-8")).get("account") == "":
+                return True
+        except (OSError, ValueError):
+            pass  # not there yet, or caught half-written
+        time.sleep(0.2)
+    return False
+
+
 @pytest.mark.area("streams", "runs", "sequence")
 def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, phasekit, state):
     """
@@ -561,15 +578,22 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
         pytest.skip("the fallback's wait watches the Claude accounts in the Python version")
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
-    until = (datetime.now(timezone.utc) + timedelta(seconds=40)).isoformat()
-    write(phasekit.home / "account-limits.json", json.dumps({"b": {"until": until, "login": None}}))
+    # b stays spent until the fallback's own wait is under way, however long the steps before
+    # it take on a loaded machine; then its record runs out, as b's did at 13:30.
+    limits_file = phasekit.home / "account-limits.json"
+    until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    write(limits_file, json.dumps({"b": {"until": until, "login": None}}))
     env = phasekit.environment({"PK_CLAUDE_LIMIT_ACCOUNTS": ".claude", "PK_AGY_LIMIT": "1",
                                 "PK_AGY_RESET": "4h34m50s", **SHORT_POLLS})
     guard_fakes(env)
     proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
     try:
-        code = proc.wait(timeout=400)
+        assert _fallback_wait_started(state, proc, timeout=300), state.journal()
+        records = json.loads(limits_file.read_text(encoding="utf-8"))
+        records["b"]["until"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        write(limits_file, json.dumps(records))
+        code = proc.wait(timeout=300)
     finally:
         kill_tree(proc)
     assert code == 0, state.journal()
