@@ -40,13 +40,15 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import IO
 
 import pytest
 
-from conftest import decode_stdout, git, guard_fakes, init_repo, run_bounded, write
+from conftest import DEFAULT_TIMEOUT, decode_stdout, git, guard_fakes, init_repo, run_bounded, write
 
 FIXTURES = Path(__file__).with_name("rendering")
 GOLDEN = FIXTURES / "golden"
@@ -122,6 +124,19 @@ def setup_logs_repo(repo: Path) -> Path:
     write(repo / "phasekit.json", '{\n  "plan": "PLAN.md",\n  "notify": false\n}\n')
     write(repo / ".gitignore", ".phasekit/\n")
     return repo / ".phasekit" / "logs"
+
+
+def drain(pipe: IO[bytes]) -> tuple[bytearray, threading.Thread]:
+    """Reads a pipe to its end on a thread, so the test can look at what has come so far."""
+    got = bytearray()
+
+    def pump() -> None:
+        while chunk := pipe.read1(4096):  # type: ignore[attr-defined]
+            got.extend(chunk)
+
+    thread = threading.Thread(target=pump, daemon=True)
+    thread.start()
+    return got, thread
 
 
 # ---------------------------------------------------------------------------
@@ -665,9 +680,21 @@ def test_logs_follow_handles_partial_lines_split_utf8_and_invalid_journal_bytes(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+    assert proc.stdout is not None and proc.stderr is not None
+    out, out_reader = drain(proc.stdout)
+    err, err_reader = drain(proc.stderr)
     try:
-        # Let Watch-Logs / watch_logs prime and read the partial line.
-        time.sleep(2.5)
+        # The follower counts an end marker only if it is newer than its own start, and it
+        # prints the phase log's header after that start and before its first read. Wait for
+        # the header, not for a fixed time: under load, start-up alone can outlast any sleep.
+        header = f"  {phase_log.name}".encode("ascii")
+        deadline = time.monotonic() + DEFAULT_TIMEOUT
+        while header not in out:
+            if proc.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"logs -Follow printed no header for {phase_log.name} (exit {proc.poll()}) "
+                            f"within {DEFAULT_TIMEOUT:g} s; stdout={bytes(out)!r} stderr={bytes(err)!r}",
+                            pytrace=False)
+            time.sleep(0.05)
         with open(phase_log, "ab") as f:
             f.write(b'ial line \xf0\x9f')
         time.sleep(1.3)
@@ -677,14 +704,16 @@ def test_logs_follow_handles_partial_lines_split_utf8_and_invalid_journal_bytes(
             f.write(b"10:00:01  entry \xff\xfe ok\n")
         time.sleep(1.5)
         write(logs / "auto-finished.txt", "Finished.\n")
-        out_bytes, err_bytes = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
+        out_reader.join(timeout=10)
+        err_reader.join(timeout=10)
 
-    out_text = decode_stdout(phasekit.impl, out_bytes)
-    err_text = decode_stdout(phasekit.impl, err_bytes)
+    out_text = decode_stdout(phasekit.impl, bytes(out))
+    err_text = decode_stdout(phasekit.impl, bytes(err))
     assert proc.returncode == 0, f"stdout={out_text!r}\nstderr={err_text!r}"
     assert out_text.count("partial line") == 1, out_text
     assert "done" in out_text, out_text
