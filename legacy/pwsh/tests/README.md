@@ -1,7 +1,7 @@
 # The tests of the archived PowerShell version
 
 Archived with the PowerShell version ([docs/legacy-pwsh.md](../../../docs/legacy-pwsh.md)):
-no gate or CI job runs these any more. In the `v2.0.0` tag they sit at the root of the
+no gate or CI job runs these any more. At commit `4904fbb` they sit at the root of the
 repository (`tools/run-tests.ps1`, `tests/*.tests.ps1`) and run as described here. This text
 was moved from tests/README.md when the version was archived.
 

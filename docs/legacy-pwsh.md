@@ -1,9 +1,8 @@
 # The PowerShell version (archived)
 
 phasekit began as a PowerShell 7 script, `bin/phasekit.ps1` with `lib/PhaseKit.ps1`. Since 2.0.0
-the Python implementation is the one to install (see [Install](../README.md#install) in the
-README). The PowerShell version was legacy for six months, with fixes for real bugs only, and
-is now **archived**: its code, its tools and its tests are in
+phasekit is a Python package (see [Install](../README.md#install) in the README), and the
+PowerShell version is **archived**: its code, its tools and its tests are in
 [`legacy/pwsh`](../legacy/pwsh), with the layout they had at the root of the repository.
 
 ## What archived means
@@ -12,7 +11,7 @@ is now **archived**: its code, its tools and its tests are in
   behaviour contract (`tests/contract`) drives the Python version only.
 - **It is kept for reference.** `legacy/pwsh` shows what the Python port was ported from; the
   docstrings of `src/phasekit` name the functions there they mirror.
-- **To keep running it, use the last release that shipped it**, `v2.0.0`, not
+- **To keep running it, use the last commit that shipped it**, `4904fbb`, not
   `legacy/pwsh`: `init` and `draft` read `templates/` beside `bin/`, which `legacy/pwsh` does
   not have. It reports `phasekit 2.0.0 (pwsh <x>, <os>)` and prints its legacy note on stderr
   (`PHASEKIT_NO_LEGACY_NOTE=1` hides it).
@@ -37,12 +36,13 @@ Run them with the Python phasekit is installed in. A profile function that calle
 `bin/phasekit.ps1` shadows the Python install in every interactive pwsh; `phasekit doctor`
 names it, and removing it from `$PROFILE` is enough.
 
-## Running the archived version from v2.0.0
+## Running the archived version
 
 It needs PowerShell 7+ (Windows, macOS or Linux), `claude` on `PATH` and git.
 
 ```powershell
-git clone --branch v2.0.0 https://github.com/<you>/phasekit.git phasekit-pwsh
+git clone https://github.com/RobertoReale/phasekit.git phasekit-pwsh
+git -C phasekit-pwsh checkout 4904fbb
 ```
 
 Then call `phasekit-pwsh/bin/phasekit.ps1` by path, or from a function in your PowerShell
@@ -63,4 +63,4 @@ equivalent to set up by hand.
 
 `legacy/pwsh/tools/run-tests.ps1` ran every `legacy/pwsh/tests/*.tests.ps1`, and the behaviour
 contract ran against `bin/phasekit.ps1` with `--impl pwsh`. Both were gates until the archive;
-in `v2.0.0` they still run as they did.
+at `4904fbb` they still run as they did.

@@ -5,46 +5,23 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-11
 
-### Removed
-
-- **The PowerShell version is archived.** Its six months of fixes for real bugs since 2.0.0
-  are over: `bin/phasekit.ps1`, `lib/PhaseKit.ps1`, its tools (`run-tests`, `watchdog`,
-  `resume-at-logon`, `gate-select`), its tests and its fakes moved, unchanged, to
-  `legacy/pwsh`, where they are kept for reference and no longer run. To keep using it, run it
-  from the `v2.0.0` tag ([docs/legacy-pwsh.md](docs/legacy-pwsh.md)).
-- The behaviour contract drives the Python version only: `--impl pwsh` and
-  `tests/contract/ported.txt` are gone (`--impl python` is still accepted), and the CI jobs
-  that ran the pwsh suite and the contract against pwsh are removed. The contract's hand-over
-  tests now hand a sequence from one Python process to another.
+phasekit is now a Python package, and the PowerShell version it began as is archived. 1.0.0 was
+never tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0.
 
 ### Changed
 
+- **phasekit is installed as a Python package** (`pipx install phasekit`, `uvx phasekit`,
+  `pip install --user phasekit`). It has the same commands and parameters as the PowerShell
+  version and reads and writes the same files, so a project, its plan and a sequence already
+  under way carry on after the switch.
+- The README installs the Python version; moving from the PowerShell one is in
+  [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
 - `tools/contract-coverage.py` checks the config keys of the Python version; it had all of
   the PowerShell version's.
 - `tests/unit/test_version_unit.py` checks that `pyproject.toml` and the package name the same
   version and that this changelog has an entry for it, as `tests/version.tests.ps1` did.
-
-## [2.0.0] - 2026-12-11
-
-phasekit is now a Python package, and the PowerShell version is the legacy one. 1.0.0 was never
-tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0.
-
-### Changed
-
-- **The Python implementation is the one to install** (`pipx install phasekit`,
-  `uvx phasekit`, `pip install --user phasekit`). It has the same commands and parameters and
-  reads and writes the same files, so a project, its plan and a sequence already under way
-  carry on with either.
-- **The PowerShell version (`bin/phasekit.ps1`) is legacy.** It keeps working and reports
-  2.0.0 as well, but gets fixes for real bugs only, for six months, and is then archived in
-  `legacy/pwsh`. Every call prints a one-line note on stderr that points to the Python
-  install; `PHASEKIT_NO_LEGACY_NOTE=1` hides it, and a run phasekit relaunches itself
-  (`-Detach`, `resume`) does not repeat it. How to install and run it is in
-  [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
-- The README installs the Python version first; the PowerShell install moved to
-  `docs/legacy-pwsh.md`.
 - **The README fits on a page.** What phasekit is, how to install and start it, the commands,
   one configuration example and the design in brief; the rest moved, unchanged, to
   [docs/guide.md](docs/guide.md), [docs/configuration.md](docs/configuration.md) and
@@ -157,8 +134,23 @@ tagged, so 2.0.0 is the first release: it includes everything listed under 1.0.0
 - `"shell"` gate execution option in `phasekit.json` and per-gate `gates[]` entries
   (`"auto"`, `"native"`, `"pwsh"`, `"sh"`, or `"cmd"`) (Python version).
 
+### Removed
+
+- **The PowerShell version is archived.** `bin/phasekit.ps1`, `lib/PhaseKit.ps1`, its tools
+  (`run-tests`, `watchdog`, `resume-at-logon`, `gate-select`), its tests and its fakes moved,
+  unchanged, to `legacy/pwsh`, where they are kept for reference and no longer run. Moving to
+  the Python version, and running the PowerShell one from the last commit that shipped it, are
+  in [docs/legacy-pwsh.md](docs/legacy-pwsh.md).
+- The behaviour contract drives the Python version only: `--impl pwsh` and
+  `tests/contract/ported.txt` are gone (`--impl python` is still accepted), and the CI jobs
+  that ran the pwsh suite and the contract against pwsh are removed. The contract's hand-over
+  tests now hand a sequence from one Python process to another.
+
 ### Fixed
 
+- `phasekit logs -Follow` printed a log again from the top after every write on Linux, where
+  a file keeps no creation time: the log it was following looked newer than itself and was
+  taken for the next one (Python version).
 - `phasekit resume` threw away the conversation of a target paused at work when nothing it did
   showed on the branch (no commit, no change to a tracked file: an acceptance run writing only
   under an ignored folder), and the target started over. The target the pause stopped now
@@ -329,6 +321,5 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main
