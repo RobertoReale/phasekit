@@ -1,5 +1,5 @@
 """
-The lessons store (lib/PhaseKit.ps1, "Lessons"): what earlier agents learned the hard way, kept
+The lessons store (legacy/pwsh/lib/PhaseKit.ps1, "Lessons"): what earlier agents learned the hard way, kept
 in <logDir>/lessons.json, scored up and down by later agents and retired at zero or over the cap.
 
 Every target is a fresh conversation, so what an agent learned died with it. The agent ends its

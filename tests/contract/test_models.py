@@ -3,8 +3,8 @@ The contract of the model layer (PLAN.md 2.5): which model and effort a target r
 `autoTier`, an entry's own `model`, `tier` and `effort`), the settings refused before anything
 runs, and the agy backend as the fake agy records it.
 
-Mirrors tests/models.tests.ps1 (the tier read from the plan, the tier table, the entry overrides,
-the refusals, a sequence run on the tier's agy model) and tests/antigravity.tests.ps1 (a target
+Mirrors legacy/pwsh/tests/models.tests.ps1 (the tier read from the plan, the tier table, the entry overrides,
+the refusals, a sequence run on the tier's agy model) and legacy/pwsh/tests/antigravity.tests.ps1 (a target
 run on agy, an agy reviewer, a fix round handed to agy).
 
 `phasekit models` prints, for each target of the sequence, the model and effort it will run on

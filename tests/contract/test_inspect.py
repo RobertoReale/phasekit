@@ -2,7 +2,7 @@
 The contract of the commands that read the plan and change nothing: `steps`, `status`, `check`,
 `models`, `version` and `help`.
 
-Mirrors tests/version.tests.ps1 (the version line), tests/models.tests.ps1 (the models table and
+Mirrors legacy/pwsh/tests/version.tests.ps1 (the version line), legacy/pwsh/tests/models.tests.ps1 (the models table and
 its sources: the entry's model, its tier, autoTier, the defaults) and the merge preconditions of
 Test-PhaseReady that `check` reports. Lines with an em dash are matched around it: captured on
 Windows, pwsh writes it as "-" (docs/port-notes.md).
@@ -229,23 +229,18 @@ def test_version_is_one_line_on_stdout(repo, phasekit):
 @pytest.mark.area("config")
 def test_version_is_the_packages_and_the_note_stays_off_stdout(repo, phasekit):
     """
-    Both implementations report the version pyproject.toml builds (2.0.0 since PLAN.md 4.4).
-    With the legacy note on (the default outside the tests), pwsh adds that one line on stderr
-    and stdout is unchanged; the Python implementation has no note.
+    phasekit reports the version pyproject.toml builds, on one line of stdout, and nothing on
+    stderr: the legacy note was the PowerShell version's alone.
     """
     pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'(?m)^version = "([^"]+)"', pyproject)
     assert m, "pyproject.toml has no version"
     version = m.group(1)
-    r = phasekit("version", env={"PHASEKIT_NO_LEGACY_NOTE": None})
+    r = phasekit("version")
     assert r.code == 0, r.output
     assert r.stdout.startswith(f"phasekit {version} ("), r.output
     assert r.stdout.count("\n") == 1, r.output
-    if phasekit.impl == "pwsh":
-        note = r.stderr.strip()
-        assert "\n" not in note and "legacy PowerShell version" in note and "pipx install phasekit" in note, r.output
-    else:
-        assert r.stderr == "", r.output
+    assert r.stderr == "", r.output
 
 
 @pytest.mark.area("config")
@@ -262,11 +257,7 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
     assert r.code == 0, r.output
     lines = r.lines
     assert lines[0].startswith("phasekit ") and lines[0].endswith("plan-driven, unattended agent runs"), r.output
-    version_help = (
-        "  phasekit version                 which phasekit, python and OS this is; quote it in a bug report"
-        if phasekit.impl == "python"
-        else "  phasekit version                 which phasekit, pwsh and OS this is; quote it in a bug report"
-    )
+    version_help = "  phasekit version                 which phasekit, python and OS this is; quote it in a bug report"
     for line in (
         "  phasekit init [-Force]           scaffold PLAN.md, PROMPTS.md, phasekit.json here",
         version_help,
@@ -284,8 +275,6 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
 @pytest.mark.area("config")
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_help_flags_exit_zero_and_match_help(sandbox, phasekit, flag):
-    if phasekit.impl != "python":
-        pytest.skip("-h/--help flags are Python-only")
     expected = phasekit("help", cwd=sandbox)
     r = phasekit(flag, cwd=sandbox)
     assert r.code == 0, r.output
@@ -294,8 +283,6 @@ def test_help_flags_exit_zero_and_match_help(sandbox, phasekit, flag):
 
 @pytest.mark.area("config")
 def test_version_flag_exits_zero_and_matches_version(sandbox, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("--version flag is Python-only")
     expected = phasekit("version", cwd=sandbox)
     r = phasekit("--version", cwd=sandbox)
     assert r.code == 0, r.output
@@ -304,8 +291,6 @@ def test_version_flag_exits_zero_and_matches_version(sandbox, phasekit):
 
 @pytest.mark.area("config", "plan")
 def test_status_honors_date_format(repo, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("status dateFormat formatting is Python-only")
     set_config(repo, dateFormat="iso")
     logs = repo / ".phasekit" / "logs"
     logs.mkdir(parents=True, exist_ok=True)

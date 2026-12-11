@@ -1,5 +1,5 @@
 """
-What the logs say about cost and time: the usage functions of lib/PhaseKit.ps1.
+What the logs say about cost and time: the usage functions of legacy/pwsh/lib/PhaseKit.ps1.
 
 - one attempt and one target (Get-LogSpend, Get-CostIncrement, Get-TargetSpend), ported with
   the streams (PLAN.md 3.9) for the "so far" line under every DONE in `phasekit logs`;

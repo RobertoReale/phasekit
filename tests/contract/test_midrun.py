@@ -1,6 +1,6 @@
 """
 A passing error mid-run resumes the conversation instead of stopping the sequence (PLAN.md
-1.16). Mirrors tests/midrun.tests.ps1, and tests/logshare.tests.ps1 for the holder of the log.
+1.16). Mirrors legacy/pwsh/tests/midrun.tests.ps1, and legacy/pwsh/tests/logshare.tests.ps1 for the holder of the log.
 
 The fake claude (tests/fakes/claude.py) makes the runner's read fail: PK_STREAM_FAULT prints
 STREAM_FAULT, which a runner with PHASEKIT_TEST_STREAM_FAULT set to it cannot read, the way

@@ -2,7 +2,7 @@
 The contract of `verify` (PLAN.md 2.4): which gates a merge runs, in "full" and "fast" mode, and
 where the checkpoints fall.
 
-Mirrors tests/verify.tests.ps1. In "full" mode (the default) every merge runs every gate. In
+Mirrors legacy/pwsh/tests/verify.tests.ps1. In "full" mode (the default) every merge runs every gate. In
 "fast" mode a merge away from a checkpoint leaves the slow gates (`"slow": true`) to the next
 checkpoint and says so; a target is a checkpoint when it is the last of autoSequence, when the
 next target is in another milestone (the id without its last dot part), when its entry says

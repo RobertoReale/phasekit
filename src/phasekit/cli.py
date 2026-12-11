@@ -1,6 +1,6 @@
 """
 The phasekit command line: the Python counterpart of the param block and the command switch
-of bin/phasekit.ps1.
+of legacy/pwsh/bin/phasekit.ps1.
 
 It takes the same words in the same places: `phasekit <command> [<phase>] [<item>]` and the
 named parameters, in any order. Each parameter has two spellings:
@@ -45,7 +45,7 @@ HELP = "help"
 
 @dataclass(frozen=True)
 class Option:
-    """One named parameter of bin/phasekit.ps1."""
+    """One named parameter of legacy/pwsh/bin/phasekit.ps1."""
 
     name: str  # the pwsh spelling, without the dash: DryRun
     kind: Literal["switch", "string", "int"]
@@ -60,7 +60,7 @@ class Option:
         return self.flag[2:].replace("-", "_")
 
 
-# The named parameters of bin/phasekit.ps1, in its order. -Targets is [string[]] there, but a
+# The named parameters of legacy/pwsh/bin/phasekit.ps1, in its order. -Targets is [string[]] there, but a
 # command line through `pwsh -File` hands it one string, "4.2,4.3", which Get-AutoSequence
 # splits on commas; here it is that one string too.
 OPTIONS: tuple[Option, ...] = (
@@ -141,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
-    """The command line as bin/phasekit.ps1 binds it: positionals and parameters in any order."""
+    """The command line as legacy/pwsh/bin/phasekit.ps1 binds it: positionals and parameters in any order."""
     return build_parser().parse_intermixed_args(normalize_argv(argv))
 
 
@@ -306,7 +306,7 @@ def run_resume(args: argparse.Namespace) -> int:
 
 def run_detached(args: argparse.Namespace, word: str) -> int:
     """
-    bin/phasekit.ps1's `-Detach` dispatch: the same command, minus -Detach, in an independent
+    legacy/pwsh/bin/phasekit.ps1's `-Detach` dispatch: the same command, minus -Detach, in an independent
     process; then this terminal follows the run (Invoke-Logs -Follow) unless -NoFollow.
     """
     from phasekit import gates as gates_module
@@ -1055,7 +1055,7 @@ def run_draft(args: argparse.Namespace) -> int:
     return code
 
 
-# `help` and every command of Show-Help in bin/phasekit.ps1, each with its handler.
+# `help` and every command of Show-Help in legacy/pwsh/bin/phasekit.ps1, each with its handler.
 HANDLERS: dict[str, Handler] = {
     HELP: run_help, "version": run_version, "lint": run_lint, "doctor": run_doctor,
     "status": run_status, "check": run_check, "gates": run_gates, "lessons": run_lessons,

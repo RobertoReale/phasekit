@@ -4,10 +4,10 @@ out, `phasekit account` listing and switching, `switchAccounts` carrying the sam
 on to another account, an expired login, and `limitFallback` handing the target to another
 model with a prompt that says why.
 
-Mirrors tests/accounts.tests.ps1 (what counts as an account, switching by name and `next`, an
+Mirrors legacy/pwsh/tests/accounts.tests.ps1 (what counts as an account, switching by name and `next`, an
 unknown name refused, a wait ended by a switch, the spent accounts written down) and the
-sequence cases of tests/models.tests.ps1 that live in models-accounts, models-fallback and
-models-login (tests/models.setup.ps1).
+sequence cases of legacy/pwsh/tests/models.tests.ps1 that live in models-accounts, models-fallback and
+models-login (legacy/pwsh/tests/models.setup.ps1).
 
 The accounts are directories under PHASEKIT_CLAUDE_HOME (the harness points it at
 home/accounts): `.claude` is `main`, `.claude-b` is `b`. The fake claude records each call's
@@ -139,8 +139,6 @@ def test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record(empt
 def test_live_reads_every_account_and_shares_what_it_read(empty_repo, phasekit):
     # One tiny Haiku call per account: main has used a quarter of its five hours, b is spent,
     # c sends no reading. The readings are listed with bars and kept for every project.
-    if phasekit.impl != "python":
-        pytest.skip("account -Live is in the Python version only")
     add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
     r = phasekit("account", "-Live", env={"PK_PROBE": ".claude=0.25/0.5,.claude-b=1/1"})
     assert r.code == 0, r.output
@@ -165,8 +163,6 @@ def test_live_reads_every_account_and_shares_what_it_read(empty_repo, phasekit):
 
 def test_an_account_is_shown_by_its_email_and_chosen_by_it(empty_repo, phasekit, state):
     # The email of the login each directory holds, as Claude Code keeps it in .claude.json.
-    if phasekit.impl != "python":
-        pytest.skip("emails are shown by the Python version only")
     home = add_accounts(phasekit, ".claude", ".claude-b")
     write(home / ".claude-b" / ".claude.json",
           '{"oauthAccount": {"accountUuid": "u-b", "emailAddress": "ada@example.com"}}')
@@ -187,15 +183,9 @@ def one_login(home: Path, *dirs: str, login: str = "one-login") -> None:
         write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "%s" } }\n' % login)
 
 
-def python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("account add is in the Python version only")
-
-
 def test_account_add_opens_claude_on_a_new_directory_to_log_in(empty_repo, phasekit, state):
     # No name: the next free letter. The person logs in (the fake's PK_FAKE_LOGIN); the new
     # account is listed with its email, and runs keep the account they had.
-    python_only(phasekit)
     home = add_accounts(phasekit)
     assert phasekit("account", "b").code == 0
     r = phasekit("account", "add", env={"PK_FAKE_LOGIN": "ada@example.com"})
@@ -209,7 +199,6 @@ def test_account_add_opens_claude_on_a_new_directory_to_log_in(empty_repo, phase
 
 
 def test_account_add_says_when_the_login_is_one_already_there(empty_repo, phasekit):
-    python_only(phasekit)
     home = add_accounts(phasekit, ".claude")
     one_login(home, ".claude", login="the-login")
     r = phasekit("account", "add", "work", env={"PK_FAKE_LOGIN": "ada@example.com/the-login"})
@@ -220,7 +209,6 @@ def test_account_add_says_when_the_login_is_one_already_there(empty_repo, phasek
 
 
 def test_account_add_with_no_login_adds_nothing(empty_repo, phasekit):
-    python_only(phasekit)
     add_accounts(phasekit, ".claude")
     r = phasekit("account", "add", "work")
     assert r.code == 1, r.output
@@ -229,7 +217,6 @@ def test_account_add_with_no_login_adds_nothing(empty_repo, phasekit):
 
 
 def test_account_add_refuses_a_reserved_name_and_a_directory_with_a_login(empty_repo, phasekit):
-    python_only(phasekit)
     add_accounts(phasekit)
     for name, why in (("next", "reads as a command"), ("add", "reads as a command"), ("main", ".claude itself")):
         r = phasekit("account", "add", name, env={"PK_FAKE_LOGIN": "ada@example.com"})
@@ -242,8 +229,6 @@ def test_account_add_refuses_a_reserved_name_and_a_directory_with_a_login(empty_
 def test_directories_logged_in_to_one_subscription_share_its_allowance(empty_repo, phasekit, state):
     # main is spent; b holds the same login, so it is spent too, and says whose login it holds.
     # Choosing b by hand vouches for the login: neither is set aside any more.
-    if phasekit.impl != "python":
-        pytest.skip("logins shared between directories are known to the Python version only")
     home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
     one_login(home, ".claude", ".claude-b")
     until = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
@@ -336,8 +321,6 @@ def test_switch_accounts_carries_the_same_conversation_on_to_another_account(emp
 def test_switch_accounts_passes_over_a_directory_holding_the_spent_login(empty_repo, phasekit, state):
     # main and b hold one login, c another. main's limit is b's too: the run carries on under c,
     # without a call on b that could only meet the same limit.
-    if phasekit.impl != "python":
-        pytest.skip("logins shared between directories are known to the Python version only")
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
     one_login(home, ".claude", ".claude-b")
@@ -429,7 +412,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
     PLAN.md 1.14: agy's "Individual quota reached ... Resets in 4h34m50s" sets the wait, as
     Claude's reset time does; the fixed waitMinutes is for a refusal that names no time. The
     wait is in the journal with its end. Four and a half hours are not waited out: the runner
-    is stopped once its wait is written down. Mirrors tests/models-agy-login.tests.ps1.
+    is stopped once its wait is written down. Mirrors legacy/pwsh/tests/models-agy-login.tests.ps1.
     """
     add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
     env = phasekit.environment({"PK_CLAUDE_LIMIT": "1", "PK_AGY_LIMIT": "1", "PK_AGY_RESET": "4h34m50s"})
@@ -442,7 +425,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
             time.sleep(0.5)
         waiting = proc.poll() is None
         # While it waits, the dashboard says what for and until when, from the run's marker.
-        dashboard = phasekit("dashboard") if phasekit.impl == "python" else None
+        dashboard = phasekit("dashboard")
     finally:
         kill_tree(proc)
         proc.wait(timeout=60)
@@ -470,7 +453,7 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     PLAN.md 1.14, measured on 2026-11-21: both account directories held the same login, so both
     were spent, and the runner waited on one of them. When main's directory is logged into a
     subscription of its own, the wait sees it within a minute, without anyone typing `phasekit
-    account`, switches to it and says so in the journal. Mirrors tests/models-account-wait.tests.ps1.
+    account`, switches to it and says so in the journal. Mirrors legacy/pwsh/tests/models-account-wait.tests.ps1.
     The Python version knows b holds main's login, so it never moves to b: it waits on main, and
     main's new login ends that wait.
     """
@@ -498,11 +481,8 @@ def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its
     assert r.code == 0, r.output
     assert merged(empty_repo)
     assert accounts_used(phasekit)[-1] == ".claude", accounts_used(phasekit)
-    if phasekit.impl == "python":
-        assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)
-        assert journal_has(state, "account main holds another login - the wait ends"), state.journal()
-    else:
-        assert journal_has(state, "account main is usable again - switched to it, the wait on b ends"), state.journal()
+    assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)
+    assert journal_has(state, "account main holds another login - the wait ends"), state.journal()
     # The wait looks every 60 s; a loaded machine gets a margin, never the 10 hours to "resets 9pm".
     assert time.monotonic() - relogged < 180
 
@@ -574,8 +554,6 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
     though b was usable from 13:30. Now the fallback's wait watches them: b's record runs out,
     the target goes back to Claude in its own conversation, under b. Python version only.
     """
-    if phasekit.impl != "python":
-        pytest.skip("the fallback's wait watches the Claude accounts in the Python version")
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
     # b stays spent until the fallback's own wait is under way, however long the steps before
@@ -614,8 +592,6 @@ def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, p
     read as full until Friday; switching to it at that reset only met the limit again. A window
     read as full keeps the account out until it resets. Python version only.
     """
-    if phasekit.impl != "python":
-        pytest.skip("the shared readings decide a switch in the Python version")
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)
     now = time.time()
@@ -637,8 +613,6 @@ def test_a_stale_full_week_under_a_twin_does_not_keep_a_fresh_login_spent(empty_
     reset passed with the run still waiting. Of one login's readings, the latest wins.
     Python version only.
     """
-    if phasekit.impl != "python":
-        pytest.skip("the shared readings decide a switch in the Python version")
     home = add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
     for d in (".claude-b", ".claude-c"):
         write(home / d / ".claude.json", '{ "oauthAccount": { "accountUuid": "shared-login" } }\n')

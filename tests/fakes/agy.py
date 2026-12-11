@@ -1,7 +1,7 @@
 """
 A stand-in for the Antigravity CLI (agy), in the stream-json shape measured against agy
 1.5.9: {"event":"init"|"step_update"|"result", ...} with a conversation_id. The Python port
-of tests/fake-agy/agy.ps1: same environment variables, same kinds of call, same recorded
+of legacy/pwsh/tests/fake-agy/agy.ps1: same environment variables, same kinds of call, same recorded
 files, same stdout (tests/README.md). It does, in the current directory, what each kind of
 call would:
 

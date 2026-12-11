@@ -3,8 +3,8 @@ The contract of the independent reviewer (PLAN.md 2.4): its verdicts PASS, FAIL,
 INCONCLUSIVE, with one reviewer and with several, on demand (`phasekit review`) and inside
 `auto`, and an Antigravity reviewer refused a command and resumed once (1.8).
 
-Mirrors tests/review.tests.ps1, tests/review-verdict.tests.ps1, tests/review-trust.tests.ps1
-and tests/antigravity-readonly.tests.ps1. The reviewer is the fake claude (or the fake agy for
+Mirrors legacy/pwsh/tests/review.tests.ps1, legacy/pwsh/tests/review-verdict.tests.ps1, legacy/pwsh/tests/review-trust.tests.ps1
+and legacy/pwsh/tests/antigravity-readonly.tests.ps1. The reviewer is the fake claude (or the fake agy for
 an "agy:" model): it answers PK_REVIEWS' next verdict, NONE for no verdict line at all, and
 PK_TAMPER=1 makes it write a file, which a read-only reviewer must never do.
 
@@ -194,7 +194,7 @@ def test_an_agy_reviewer_runs_read_only(repo, phasekit):
 
 # The six commands measured against agy 1.5.11 (PLAN.md 1.8), with what agy did with each, then
 # what the rule is for: nothing that writes, runs another program, pipes, redirects or
-# substitutes. The same list as "the allow rule" of tests/antigravity-readonly.tests.ps1. agy
+# substitutes. The same list as "the allow rule" of legacy/pwsh/tests/antigravity-readonly.tests.ps1. agy
 # matches a command() rule against the whole command line, and Python's re reads this regex as
 # .NET does.
 MEASURED = {

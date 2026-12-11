@@ -1,6 +1,6 @@
 """
 A stand-in for the claude CLI, for tests that drive `phasekit auto` end to end without
-spending anything. The Python port of tests/fake-claude/claude.ps1: same environment
+spending anything. The Python port of legacy/pwsh/tests/fake-claude/claude.ps1: same environment
 variables, same kinds of call, same recorded files, same stdout (tests/README.md).
 
 It speaks the stream-json the runner reads and does, in the current directory, what each
@@ -86,7 +86,7 @@ Get-CimInstance Win32_Process -Filter "ParentProcessId=$($env:PK_KH_RUNNER)" |
 def kill_runner_hosts(fake):
     """
     Stops the console hosts of the runner working on this repository (Windows only), as
-    tests/stall.tests.ps1's killhost mode does, and with its care: the repository must be a
+    legacy/pwsh/tests/stall.tests.ps1's killhost mode does, and with its care: the repository must be a
     temporary one, the runner is the pid in its own mark, and only once that process's
     command line names the repository. A runner found any other way can be the one running
     the tests, and stopping its console host kills it. What it did goes to hosts.txt.

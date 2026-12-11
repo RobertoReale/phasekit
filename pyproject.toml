@@ -4,7 +4,7 @@
 # The package is ported one area at a time; until an area is ported its commands answer
 # "not ported yet" (PLAN.md 3.1). `uv run --extra dev` installs it into the project's .venv
 # (git-ignored) in editable mode, so `python -m phasekit` runs the tree as it stands.
-# The version follows $script:PhaseKitVersion in lib/PhaseKit.ps1.
+# The version is also VERSION in src/phasekit/config.py (tests/unit/test_version_unit.py).
 #
 # Published on PyPI as `phasekit` (PLAN.md D3, 4.3): `uv build` makes the sdist and the wheel,
 # tools/wheel-smoke.py checks the wheel in a clean venv, and .github/workflows/publish.yml

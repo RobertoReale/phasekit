@@ -1,6 +1,6 @@
 """
 Compaction: the context notice and the loop guard (PLAN.md 1.15). The Python counterpart of the
-section of the same name in lib/PhaseKit.ps1: Get-NotesFile, Get-TreeFingerprint,
+section of the same name in legacy/pwsh/lib/PhaseKit.ps1: Get-NotesFile, Get-TreeFingerprint,
 Get-ContextNotice, Get-ContextHookSettings, New-LoopGuard and its steps, Get-RaisedCeilingArgs,
 Get-LoopNudge, Get-LoopHandoverPrompt, Get-CompactionSummary and Format-CompactionNote.
 

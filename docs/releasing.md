@@ -20,10 +20,9 @@ tags; no agent tags, pushes or uploads (AGENT-RULES, rule 8).
 
 ## Each release
 
-1. The version is in three places, which must agree: `version` in `pyproject.toml`, `VERSION`
-   in `src/phasekit/config.py` and `$script:PhaseKitVersion` in `lib/PhaseKit.ps1`
-   (`tests/version.tests.ps1` fails when they differ, or when `CHANGELOG.md` has no entry for
-   the version). Give the release its date in `CHANGELOG.md`.
+1. The version is in two places, which must agree: `version` in `pyproject.toml` and `VERSION`
+   in `src/phasekit/config.py` (`tests/unit/test_version_unit.py` fails when they differ, or when
+   `CHANGELOG.md` has no entry for the version). Give the release its date in `CHANGELOG.md`.
 2. Check the package locally, the same way CI and the publish workflow do:
 
    ```sh

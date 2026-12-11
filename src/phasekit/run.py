@@ -3,7 +3,7 @@ The single runs (PLAN.md 3.13): `run`, `reply`, `continue`, `finish` and `merge`
 that keeps the commands that write off the phasekit installation itself (PLAN.md 0.3).
 
 The Python counterpart of `Initialize-Run`, `Get-GitTopLevel`, `Assert-NotInstallation`,
-`Invoke-Run`, `Show-RunResult` and `Invoke-Merge` of bin/phasekit.ps1. `Get-CommonArgs` was
+`Invoke-Run`, `Show-RunResult` and `Invoke-Merge` of legacy/pwsh/bin/phasekit.ps1. `Get-CommonArgs` was
 ported with the prompt (`prompt.common_args`, PLAN.md 3.7), `Assert-CleanTreeAndBranch` and
 `Restore-PhaseBranch` with git (`git.assert_clean_tree_and_branch`,
 `git.restore_phase_branch`, PLAN.md 3.4), `New-LogPath` with the streams (PLAN.md 3.9).
@@ -33,7 +33,7 @@ from phasekit import streams as streams_module
 from phasekit.config import Config, ps_str
 from phasekit.gates import write_host
 
-# The phasekit checkout this package was loaded from (`$root` of bin/phasekit.ps1): the folder
+# The phasekit checkout this package was loaded from (`$root` of legacy/pwsh/bin/phasekit.ps1): the folder
 # that holds src/phasekit. Installed elsewhere (a wheel in site-packages), it is never the
 # top-level of a repository, so the guard never refuses there (see Assert-NotInstallation).
 ROOT = str(Path(__file__).resolve().parents[2])
@@ -47,7 +47,7 @@ class RunError(Exception):
 
 @dataclass
 class RunOptions:
-    """The parameters of bin/phasekit.ps1 the run paths read."""
+    """The parameters of legacy/pwsh/bin/phasekit.ps1 the run paths read."""
 
     config: str | None = None
     model: str | None = None
@@ -106,7 +106,7 @@ def git_top_level(directory: str | None) -> str | None:
 
 
 def guarded(command: str, dry_run: bool) -> bool:
-    """The commands the dispatch of bin/phasekit.ps1 checks: merge always, the runs unless -DryRun."""
+    """The commands the dispatch of legacy/pwsh/bin/phasekit.ps1 checks: merge always, the runs unless -DryRun."""
     return command == "merge" or (command in (*MODES, "auto") and not dry_run)
 
 

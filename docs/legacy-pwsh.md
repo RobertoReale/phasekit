@@ -1,97 +1,66 @@
-# The PowerShell version (legacy)
+# The PowerShell version (archived)
 
 phasekit began as a PowerShell 7 script, `bin/phasekit.ps1` with `lib/PhaseKit.ps1`. Since 2.0.0
 the Python implementation is the one to install (see [Install](../README.md#install) in the
-README), and the PowerShell version is the legacy one.
+README). The PowerShell version was legacy for six months, with fixes for real bugs only, and
+is now **archived**: its code, its tools and its tests are in
+[`legacy/pwsh`](../legacy/pwsh), with the layout they had at the root of the repository.
 
-## What legacy means
+## What archived means
 
-- **It keeps working.** It has the same commands and parameters as the Python version and reads
-  and writes the same files: `phasekit.json`, the plan and its ledger, `PROMPTS.md`, the
-  lessons, the journal, the logs, and the runner, pause and session files. A behaviour contract
-  (`tests/contract`) runs against both on every push.
-- **Fixes for real bugs only, for six months from 2.0.0.** No new features. After that it is
-  archived in a `legacy/pwsh` folder.
-- **It reports the same version.** `phasekit version` prints
-  `phasekit 2.0.0 (pwsh <x>, <os>)`, and every agent log it writes opens with the same line.
-- **Every call says so.** It prints one line on stderr, before anything else:
-
-  ```
-  phasekit: this is the legacy PowerShell version, fixed for real bugs only. Install the Python one: pipx install phasekit (docs/legacy-pwsh.md; PHASEKIT_NO_LEGACY_NOTE=1 hides this note)
-  ```
-
-  It goes to stderr so that nothing reading stdout (`phasekit version`, `phasekit forecast
-  -Json`, a gate) sees it. Set the environment variable `PHASEKIT_NO_LEGACY_NOTE` to any value
-  to hide it. A run phasekit relaunches itself (`-Detach`, `resume`) does not repeat it: it
-  starts with `PHASEKIT_DETACHED` set. Nothing else is left behind, so a profile function that
-  calls the script with `&` shows the note on every call in that terminal.
+- **It is no longer maintained or tested.** No fixes, and no gate or CI job runs it: the
+  behaviour contract (`tests/contract`) drives the Python version only.
+- **It is kept for reference.** `legacy/pwsh` shows what the Python port was ported from; the
+  docstrings of `src/phasekit` name the functions there they mirror.
+- **To keep running it, use the last release that shipped it**, `v2.0.0`, not
+  `legacy/pwsh`: `init` and `draft` read `templates/` beside `bin/`, which `legacy/pwsh` does
+  not have. It reports `phasekit 2.0.0 (pwsh <x>, <os>)` and prints its legacy note on stderr
+  (`PHASEKIT_NO_LEGACY_NOTE=1` hides it).
 
 ## Moving to the Python version
 
 Install it (`pipx install phasekit`, `uvx phasekit` or `pip install --user phasekit`) and run
 the same commands in the same project. Nothing in the project changes, and a sequence under way
-carries on: a target paused, interrupted or waiting for an answer under one implementation is
-resumed by the other ([troubleshooting](troubleshooting.md#pausing-a-sequence)).
+carries on: a target paused, interrupted or waiting for an answer under the PowerShell version
+is resumed by the Python one ([troubleshooting](troubleshooting.md#pausing-a-sequence)).
 
-If you used the scheduled tasks below, register them again from Python and unregister the
-PowerShell ones, so only one implementation restarts the runner:
+If you used the PowerShell scheduled tasks (`tools/resume-at-logon.ps1`,
+`tools/watchdog.ps1`), register them again from Python and unregister the PowerShell ones, so
+only one implementation restarts the runner:
 
 ```sh
 python -m phasekit.resilience resume-at-logon -Install -Push -Config path/to/phasekit.json
 python -m phasekit.resilience watchdog -Install -Push -Config path/to/phasekit.json
 ```
 
-Run them with the Python phasekit is installed in.
+Run them with the Python phasekit is installed in. A profile function that called
+`bin/phasekit.ps1` shadows the Python install in every interactive pwsh; `phasekit doctor`
+names it, and removing it from `$PROFILE` is enough.
 
-## Requirements
+## Running the archived version from v2.0.0
 
-- PowerShell 7+ (Windows, macOS or Linux)
-- `claude` on `PATH` ([Claude Code](https://claude.com/claude-code))
-- git
-
-## Install
+It needs PowerShell 7+ (Windows, macOS or Linux), `claude` on `PATH` and git.
 
 ```powershell
-git clone https://github.com/<you>/phasekit.git
+git clone --branch v2.0.0 https://github.com/<you>/phasekit.git phasekit-pwsh
 ```
 
-Then either call it by path, or add a function to your PowerShell profile
-(`$PROFILE`) so `phasekit` works anywhere:
+Then call `phasekit-pwsh/bin/phasekit.ps1` by path, or from a function in your PowerShell
+profile:
 
 ```powershell
-function phasekit { & "C:\path\to\phasekit\bin\phasekit.ps1" @args }   # Windows
-function phasekit { & "$HOME/phasekit/bin/phasekit.ps1" @args }         # macOS, Linux
+function phasekit { & "C:\path\to\phasekit-pwsh\bin\phasekit.ps1" @args }   # Windows
+function phasekit { & "$HOME/phasekit-pwsh/bin/phasekit.ps1" @args }         # macOS, Linux
 ```
 
-That checkout is the installation every project's runs load, so phasekit never runs a sequence
-on it: `run`, `reply`, `continue`, `finish`, `merge` and `auto` refuse there, because the branch
-a sequence checks out would be the code every other runner loads next. `-DryRun` and the
-read-only commands still work. To use phasekit on phasekit itself, run it in a separate clone
-and drive that clone from the installation:
-
-```powershell
-git clone C:\path\to\phasekit ..\phasekit-dev
-cd ..\phasekit-dev
-phasekit auto
-```
-
-## Surviving a reboot and a killed runner
-
-`tools/resume-at-logon.ps1` and `tools/watchdog.ps1` are the PowerShell forms of the two
-scheduled tasks the README describes in
-[Unattended sequences](guide.md#unattended-sequences):
-
-```powershell
-tools/resume-at-logon.ps1 -Install -Push -Config path\to\phasekit.json
-tools/watchdog.ps1 -Install -Push -Config path\to\phasekit.json
-```
-
-They register **Windows** Task Scheduler tasks. Elsewhere they refuse and print the launchd,
-systemd or cron equivalent to set up by hand; the Python `resume-at-logon` registers a launchd
-agent on macOS and a systemd user unit on Linux itself.
+That checkout is the installation every project's runs load, so it never runs a sequence on
+itself: `run`, `reply`, `continue`, `finish`, `merge` and `auto` refuse there. Its scheduled
+tasks are `tools/resume-at-logon.ps1` and `tools/watchdog.ps1` in the same checkout; they
+register Windows Task Scheduler tasks, and elsewhere print the launchd, systemd or cron
+equivalent to set up by hand.
 
 ## Its tests
 
-`tools/run-tests.ps1` runs every `tests/*.tests.ps1`, and `--impl pwsh` runs the behaviour
-contract against `bin/phasekit.ps1`; [tests/README.md](../tests/README.md) has the details.
-Both stay among the project's gates for as long as the PowerShell version is maintained.
+`legacy/pwsh/tools/run-tests.ps1` ran every `legacy/pwsh/tests/*.tests.ps1`, and the behaviour
+contract ran against `bin/phasekit.ps1` with `--impl pwsh`. Both were gates until the archive;
+in `v2.0.0` they still run as they did.

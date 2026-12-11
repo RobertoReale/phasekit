@@ -1,12 +1,12 @@
 """
 What keeps a sequence alive across terminals, crashes and reboots, PLAN.md 3.15: the Python
-counterpart of lib/PhaseKit.ps1's pause file (`Get-PauseFile`, `Get-PauseState`,
+counterpart of legacy/pwsh/lib/PhaseKit.ps1's pause file (`Get-PauseFile`, `Get-PauseState`,
 `Set-PauseState`), its process helpers (`Get-ProcessCommandLine`, `Split-CommandLineArgs`,
 `Remove-StaleGitLock`; `Stop-ProcessTree` is `agent.stop_process_tree`, ported with the stall
 guard) and the watchdog's check (`Get-WatchdogFile`, `Invoke-WatchdogCheck`); of
-bin/phasekit.ps1's `Start-Detached`, `-Detach` dispatch, `Invoke-Pause` and `Invoke-Resume`; and
-of the two scripts that register a scheduled task, tools/watchdog.ps1 and
-tools/resume-at-logon.ps1.
+legacy/pwsh/bin/phasekit.ps1's `Start-Detached`, `-Detach` dispatch, `Invoke-Pause` and `Invoke-Resume`; and
+of the two scripts that register a scheduled task, legacy/pwsh/tools/watchdog.ps1 and
+legacy/pwsh/tools/resume-at-logon.ps1.
 
 The scripts are not `phasekit` commands, and an installed package has no tools/ folder, so they
 are this module's own command line:
@@ -220,8 +220,8 @@ def resume_arguments(command_line: str) -> tuple[str, bool]:
     PLAN.md 4.1).
     """
     arg_line = split_command_line_args(command_line)
-    # A Python runner runs the phasekit module; only a command line that does not, and names
-    # bin/phasekit.ps1, is the other implementation's.
+    # A Python runner runs the phasekit module; only a command line that does not, and names a
+    # phasekit.ps1, is the other implementation's.
     m = None if _MODULE.search(arg_line) else _PWSH_SCRIPT.search(arg_line)
     if m is None:
         return arg_line, False
@@ -437,7 +437,7 @@ def start_hidden(exe: str, arguments: str, env: dict[str, str]) -> subprocess.Po
 
 def forward_args(command: str, args: Any) -> list[str]:
     """
-    What bin/phasekit.ps1's dispatch hands a detached child: the same command minus -Detach.
+    What legacy/pwsh/bin/phasekit.ps1's dispatch hands a detached child: the same command minus -Detach.
     Only these parameters travel, each when it is set (a 0 is not): -DryRun, -Force, -Full and
     the rest are left behind, as pwsh leaves them.
     """
@@ -880,7 +880,7 @@ def _cron_hint() -> None:
 
 
 def watchdog_main(argv: Sequence[str]) -> int:
-    """tools/watchdog.ps1: -Install, -Uninstall, -Status, -Once."""
+    """legacy/pwsh/tools/watchdog.ps1: -Install, -Uninstall, -Status, -Once."""
     opts = _parse_tool_args(argv, ["Install", "Uninstall", "Status", "Once", "Push", "DryRun"],
                             {"Config": "", "TaskName": "phasekit-watchdog", "EveryMinutes": 15, "MaxRestarts": 3,
                              "WindowMinutes": 180, "Platform": ""})
@@ -1202,7 +1202,7 @@ def _resume_uninstall(platform: str, task: str, dry_run: bool) -> int:
 
 
 def resume_at_logon_main(argv: Sequence[str]) -> int:
-    """tools/resume-at-logon.ps1: -Install, -Uninstall, -Status; -Run is what the registered task runs."""
+    """legacy/pwsh/tools/resume-at-logon.ps1: -Install, -Uninstall, -Status; -Run is what the registered task runs."""
     opts = _parse_tool_args(argv, ["Install", "Uninstall", "Status", "Push", "DryRun", "Run"],
                             {"Config": "", "TaskName": RESUME_TASK, "DelayMinutes": 2, "Platform": "", "Done": ""})
     if opts["Run"]:

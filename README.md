@@ -38,7 +38,7 @@ pip install --user phasekit       # or into your user site
 
 To run an unreleased commit, `pipx install --editable path/to/phasekit`. phasekit refuses to
 run a sequence on its own installation; to work on phasekit with phasekit, clone it again and
-run there. The PowerShell version (`bin/phasekit.ps1`) is legacy since 2.0.0
+run there. The PowerShell version phasekit began as is archived in `legacy/pwsh`
 ([docs/legacy-pwsh.md](https://github.com/RobertoReale/phasekit/blob/main/docs/legacy-pwsh.md)).
 
 ## Quickstart
@@ -168,7 +168,7 @@ The published work that reached the same conclusions is in [docs/sources.md](htt
 - [docs/method.md](https://github.com/RobertoReale/phasekit/blob/main/docs/method.md) — why the plan is shaped this way
 - [docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md) — how to write tasks an agent can execute
 - [docs/troubleshooting.md](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md) — the failure modes, and what they look like
-- [docs/legacy-pwsh.md](https://github.com/RobertoReale/phasekit/blob/main/docs/legacy-pwsh.md) — the PowerShell version, legacy since 2.0.0
+- [docs/legacy-pwsh.md](https://github.com/RobertoReale/phasekit/blob/main/docs/legacy-pwsh.md) — the PowerShell version, archived in `legacy/pwsh`
 - [docs/self-port/](https://github.com/RobertoReale/phasekit/blob/main/docs/self-port/README.md) — the plan phasekit ran unattended to rewrite itself in Python
 - [tests/README.md](https://github.com/RobertoReale/phasekit/blob/main/tests/README.md) — the fake `claude`, the behaviour contract, the platforms CI covers
 - [CHANGELOG.md](https://github.com/RobertoReale/phasekit/blob/main/CHANGELOG.md) — what each version added

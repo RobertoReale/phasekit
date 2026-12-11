@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -54,19 +53,14 @@ def _make_dirty_repo(tmp_path: Path) -> tuple[Path, Config, Path]:
     return repo, cfg, tracked
 
 
-def test_agy_read_only_regex_re2_safe_and_matches_powershell() -> None:
+def test_agy_read_only_regex_is_re2_safe() -> None:
+    # Until the PowerShell version was archived, this also checked that the regex was
+    # $script:AgyReadOnlyRegex of legacy/pwsh/lib/PhaseKit.ps1, character for character.
     regex = models.AGY_READ_ONLY_REGEX
     assert regex.startswith("^") and regex.endswith("$")
     # RE2/DFA-safe: no lookaheads/lookbehinds/group-extensions (?...) and no backreferences \1..\9.
     assert "(?" not in regex
     assert re.search(r"\\[1-9]", regex) is None
-
-    pwsh = shutil.which("pwsh")
-    if pwsh is not None:
-        ps_lib = Path(__file__).resolve().parents[2] / "lib" / "PhaseKit.ps1"
-        cmd = f'. "{ps_lib}"; [Console]::Out.Write($script:AgyReadOnlyRegex)'
-        out = subprocess.run([pwsh, "-NoProfile", "-Command", cmd], capture_output=True, text=True, check=True)
-        assert out.stdout == regex
 
 
 @pytest.mark.parametrize("command,expected", [

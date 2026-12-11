@@ -2,9 +2,9 @@
 The contract of `phasekit run <target> -DryRun`: the exact prompt for a target, every note it
 carries, and the claude command line, with nothing run.
 
-Mirrors tests/prompt.tests.ps1 (the pointer prompt, the PROMPTS.md block copied verbatim, the
+Mirrors legacy/pwsh/tests/prompt.tests.ps1 (the pointer prompt, the PROMPTS.md block copied verbatim, the
 ALREADY VERIFIED, HANDOFF, PROJECT INSTRUCTIONS, CONTEXT and CHECKPOINT notes) and
-tests/lessons.tests.ps1 (the LESSONS note and its reply format). The full prompt is compared
+legacy/pwsh/tests/lessons.tests.ps1 (the LESSONS note and its reply format). The full prompt is compared
 whole, with only the gate run's clock time masked.
 """
 
@@ -129,7 +129,6 @@ LESSONS_NOTE = (
 def second_target(repo: Path, phasekit: PhaseKit, sandbox: Path) -> None:
     """
     A.1 merged by phasekit (gates green on main), a lesson, A.1's final report in its log.
-    The merge is the pwsh one under either --impl until merge is ported (PLAN.md 3.13).
     """
     write(repo / "AGENTS.md", "rules\n")
     add_plan(repo, {"lessons": True, "handoff": True, "autoSequence": ["A.1", "A.2"]}, section=SECOND, good=True)
@@ -141,7 +140,7 @@ def second_target(repo: Path, phasekit: PhaseKit, sandbox: Path) -> None:
     git(repo, "checkout", "-qb", "plan/phase-A.1")
     write(plan, plan.read_text(encoding="utf-8").replace("- [ ] A.1", "- [x] A.1"))
     git(repo, "commit", "-qam", "A.1 done")
-    r = PhaseKit("pwsh", phasekit.cwd, sandbox)("merge", "A.1", "-Force")
+    r = phasekit("merge", "A.1", "-Force")
     assert r.code == 0, r.output
     r = phasekit("lessons", "add", "-Text", "when the suite is slow | run it in the background | evidence: 218 s")
     assert r.code == 0, r.output
@@ -271,7 +270,7 @@ def test_an_agy_model_gets_the_working_discipline_note(repo, phasekit):
 # command line (CreateProcessW's limit), and cmd.exe's is 8,191. A prompt past 8,000 characters
 # goes to a file in the log folder, the command line gets a short prompt naming it, and the file
 # is gone when the run ends. The fakes read that file as the real agents are told to, and record
-# it in promptfiles.txt (tests/README.md). Mirrors tests/longprompt.tests.ps1.
+# it in promptfiles.txt (tests/README.md). Mirrors legacy/pwsh/tests/longprompt.tests.ps1.
 LONG_BLOCK = "\n".join(f"Line {i:05d} of a prompt too long for any command line, kept whole to the last one."
                        for i in range(1, 801))
 

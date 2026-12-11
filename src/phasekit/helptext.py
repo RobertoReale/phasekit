@@ -1,4 +1,4 @@
-"""The text of `phasekit help`: Show-Help in bin/phasekit.ps1, word for word."""
+"""The text of `phasekit help`: Show-Help in legacy/pwsh/bin/phasekit.ps1, word for word."""
 
 from __future__ import annotations
 

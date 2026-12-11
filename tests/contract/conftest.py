@@ -2,19 +2,17 @@
 The harness of the behaviour contract (PLAN.md 2.2).
 
 A contract test drives the `phasekit` command as a black box and checks only what a user or a
-project can observe: exit codes, stdout, files, git state. The same test drives either
-implementation:
+project can observe: exit codes, stdout, files, git state. It drove both implementations
+during the port; the PowerShell one is archived in legacy/pwsh, and the contract now drives
+`python -m phasekit`:
 
-    uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh
-    uv run --extra dev python -m pytest -q -n auto tests/contract --impl python
+    uv run --extra dev python -m pytest -q -n auto tests/contract
 
 What it gives a test:
 
-- `--impl pwsh|python` (default: PHASEKIT_IMPL, else pwsh) picks the command the `phasekit`
-  fixture runs: `pwsh -NoProfile -File bin/phasekit.ps1` or `python -m phasekit`.
-- `@pytest.mark.area(...)` names every port area a test needs (AREAS). With --impl python a
-  test runs only when all of its areas are listed in ported.txt; the others are deselected,
-  and a run that selects nothing is green.
+- `--impl python`, the only implementation left, is accepted so that older command lines
+  still run.
+- `@pytest.mark.area(...)` names every area of the port a test covers (AREAS).
 - `empty_repo` (a git repository with one commit and nothing else) and `repo` (the same with a
   minimal plan), each in the test's own temporary folder, so the tests run in parallel.
 - The Python fakes of tests/fakes first on PATH for every call, and a guard that fails the test
@@ -44,9 +42,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 FAKES = ROOT / "tests" / "fakes"
 TEMPLATES = ROOT / "templates"
-PORTED = Path(__file__).with_name("ported.txt")
 
-IMPLS = ("pwsh", "python")
+IMPLS = ("python",)
 
 # The areas of PLAN.md Phase 3, one per port task (3.2 to 3.16).
 AREAS = (
@@ -80,35 +77,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--impl",
         choices=IMPLS,
-        default=os.environ.get("PHASEKIT_IMPL") or "pwsh",
-        help="the implementation the contract drives: pwsh (bin/phasekit.ps1) or python "
-             "(python -m phasekit). Default: PHASEKIT_IMPL, else pwsh.",
+        default="python",
+        help="the implementation the contract drives: python (python -m phasekit), the only one "
+             "left since the PowerShell version was archived in legacy/pwsh.",
     )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
-        "area(*names): the port areas a contract test needs (" + ", ".join(AREAS) + "). "
-        "With --impl python it runs only when all of them are in tests/contract/ported.txt.",
+        "area(*names): the areas of the port a contract test covers (" + ", ".join(AREAS) + ").",
     )
-    impl = config.getoption("--impl")
-    if impl not in IMPLS:
-        # A default from PHASEKIT_IMPL is not checked by argparse's choices.
-        raise pytest.UsageError(f"--impl (or PHASEKIT_IMPL) must be pwsh or python, not {impl!r}")
-
-
-def read_ported(path: Path = PORTED) -> set[str]:
-    """The areas listed in ported.txt: one per line; blank lines and # comments are skipped."""
-    names = set()
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line not in AREAS:
-            raise pytest.UsageError(f"{path.name}: {line!r} is not an area ({', '.join(AREAS)})")
-        names.add(line)
-    return names
 
 
 def item_areas(item: pytest.Item) -> set[str]:
@@ -131,22 +110,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         raise pytest.UsageError("every contract test names its areas (" + ", ".join(AREAS) + "):\n  "
                                 + "\n  ".join(problems))
 
-    if config.getoption("--impl") != "python":
-        return
-    ported = read_ported()
-    keep, drop = [], []
-    for item in items:
-        (keep if item_areas(item) <= ported else drop).append(item)
-    if drop:
-        config.hook.pytest_deselected(items=drop)
-        items[:] = keep
-
-
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    # With --impl python, nothing selected means nothing is ported yet: green, not exit 5.
-    if session.config.getoption("--impl") == "python" and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
-        session.exitstatus = pytest.ExitCode.OK
-
 
 # ---------------------------------------------------------------------------
 # The guard: no call reaches a real claude or agy (invariant 5)
@@ -155,14 +118,13 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 def _is_command(path: Path) -> bool:
     if not path.is_file():
         return False
-    return os.name == "nt" or path.suffix == ".ps1" or os.access(path, os.X_OK)
+    return os.name == "nt" or os.access(path, os.X_OK)
 
 
 def resolve_command(name: str, path_value: str) -> Path | None:
     """
     Where a caller looking `name` up on this PATH would land: the first PATH folder holding
-    `name.ps1` (pwsh resolves a script before an executable in the same folder), or `name`
-    with one of PATHEXT's extensions on Windows, or an executable `name` elsewhere.
+    `name` with one of PATHEXT's extensions on Windows, or an executable `name` elsewhere.
     """
     exts = [""]
     if os.name == "nt":
@@ -171,7 +133,7 @@ def resolve_command(name: str, path_value: str) -> Path | None:
         if not folder.strip():
             continue
         base = Path(folder.strip().strip('"'))
-        for candidate in [base / f"{name}.ps1"] + [base / f"{name}{e}" for e in exts]:
+        for candidate in [base / f"{name}{e}" for e in exts]:
             if _is_command(candidate):
                 return candidate
     return None
@@ -220,27 +182,7 @@ class Result:
         return self.output.splitlines()
 
 
-ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-ERROR_GUTTER = re.compile(r"\n {5}\| ")
-
-
-def unwrap_pwsh_errors(stderr: str) -> str:
-    """
-    An error pwsh does not catch is written in its ConciseView: coloured, and wrapped at the
-    console's width, each piece after a "     | " gutter. Without a terminal - Linux and macOS
-    under this harness - that width is 80 whatever COLUMNS says (measured, pwsh 7.5), and a
-    message longer than that is cut into pieces a test cannot find; a Windows console is wider.
-    The colours go and the pieces are joined again with the space the wrap took: the words
-    are pwsh's, unchanged.
-    """
-    return ERROR_GUTTER.sub(" ", ESCAPES.sub("", stderr))
-
-
-def impl_command(impl: str) -> list[str]:
-    if impl == "pwsh":
-        pwsh = shutil.which("pwsh") or "pwsh"
-        return [pwsh, "-NoProfile", "-File", str(ROOT / "bin" / "phasekit.ps1")]
-    return [sys.executable, "-m", "phasekit"]
+PHASEKIT_COMMAND = [sys.executable, "-m", "phasekit"]
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -409,44 +351,21 @@ def run_bounded(argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout: 
     return proc.returncode, out, err
 
 
-def oem_code_page() -> str:
-    """The system's OEM code page (cp850, cp437...), a console's default; UTF-8 off Windows."""
-    if sys.platform != "win32":
-        return "utf-8"
-    import ctypes
-    return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
-
-
-def decode_stdout(impl: str, raw: bytes) -> str:
-    """
-    What an implementation wrote to a redirected stdout, as text. The Python port writes UTF-8.
-    pwsh writes in its console's code page, and that code page is not fixed for a whole run:
-    phasekit switches the console to UTF-8 while an agent or a gate runs (Invoke-Agent and
-    Invoke-Gates in lib/PhaseKit.ps1), and processes started from a shell with no console share
-    one. So a pwsh can start in either code page, depending on what another worker is doing, and
-    asking a pwsh for its code page races the same way. Bytes that are valid UTF-8 are read as
-    UTF-8; anything else is read in the OEM code page, which no process can switch (an OEM code
-    page's box and accented characters are never valid UTF-8).
-    """
-    if impl != "pwsh":
-        return raw.decode("utf-8", errors="replace")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode(oem_code_page(), errors="replace")
+def decode_stdout(raw: bytes) -> str:
+    """What phasekit wrote to a redirected stdout, as text: it writes UTF-8."""
+    return raw.decode("utf-8", errors="replace")
 
 
 class PhaseKit:
     """
-    Runs the implementation under test. `phasekit("lint")` runs it in the test's repository
+    Runs `python -m phasekit`. `phasekit("lint")` runs it in the test's repository
     with the test's own environment: the fakes first on PATH, PK_FAKE_DIR, PHASEKIT_HOME and
     PHASEKIT_CLAUDE_HOME in the test's folder, CLAUDE_CONFIG_DIR unset, and none of the
     fakes' variables except those the test passes in `env`.
     """
 
-    def __init__(self, impl: str, cwd: Path, sandbox: Path) -> None:
-        self.impl = impl
-        self.command = impl_command(impl)
+    def __init__(self, cwd: Path, sandbox: Path) -> None:
+        self.command = list(PHASEKIT_COMMAND)
         self.cwd = cwd
         self.fake_dir = sandbox / "fake"
         self.home = sandbox / "home"
@@ -461,7 +380,7 @@ class PhaseKit:
         # that makes the runner's read fail (PHASEKIT_TEST_STREAM_FAULT, test_midrun.py), and so
         # is running every gate whatever changed (PHASEKIT_FULL_GATES, test_gates.py), and a
         # suspension made up for a gate (PHASEKIT_TEST_SUSPEND, test_gates.py).
-        for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "PHASEKIT_IMPL",
+        for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME",
                   "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PHASEKIT_TEST_STREAM_FAULT", "PK_CONTRACT_TIMEOUT",
                   "PHASEKIT_FULL_GATES", "PHASEKIT_TEST_SUSPEND"):
             base.pop(k, None)
@@ -471,10 +390,6 @@ class PhaseKit:
         base["PHASEKIT_HOME"] = str(self.home)
         base["PHASEKIT_CLAUDE_HOME"] = str(self.home / "accounts")
         base["PYTHONIOENCODING"] = "utf-8"
-        # The legacy note bin/phasekit.ps1 prints to stderr since 2.0.0 is pwsh's alone, not
-        # shared behaviour: hidden here, checked by tests/version.tests.ps1. A test can pass
-        # None to see it.
-        base["PHASEKIT_NO_LEGACY_NOTE"] = "1"
         # The PowerShell profiles doctor reads for a `phasekit` that shadows the install: none,
         # so the profile of whoever runs the suite never shows up in a test (test_doctor.py
         # points it at a profile of its own).
@@ -493,10 +408,7 @@ class PhaseKit:
         argv = self.command + [str(a) for a in args]
         code, out, err = run_bounded(argv, cwd=cwd or self.cwd, env=full_env, timeout=timeout)
         decode = lambda b: b.decode("utf-8", errors="replace").replace("\r\n", "\n")  # noqa: E731
-        stderr = decode(err)
-        if self.impl == "pwsh":
-            stderr = unwrap_pwsh_errors(stderr)
-        return Result(argv, code, decode(out), stderr)
+        return Result(argv, code, decode(out), decode(err))
 
     def fake_file(self, name: str) -> str:
         """A file the fakes record into (calls.txt, prompts.txt, ...), '' when absent."""
@@ -547,7 +459,7 @@ def init_repo(repo: Path) -> Path:
 PLAIN_SECTION = ("### A.1 - Add a setting\n\n**Problem.** Users want to choose the interval.\n\n"
                  "**Done when.** the setting is stored and read.")
 
-# The gate of the pwsh tests' projects (tests/models.setup.ps1): green once good.txt exists,
+# The gate of the pwsh tests' projects (legacy/pwsh/tests/models.setup.ps1): green once good.txt exists,
 # which the fakes write on a fix round.
 GOOD_GATE = {"name": "good", "cwd": ".",
              "run": "if (Test-Path good.txt) { $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }"}
@@ -556,7 +468,7 @@ GOOD_GATE = {"name": "good", "cwd": ".",
 def add_plan(repo: Path, settings: Mapping[str, Any] | None = None, section: str = PLAIN_SECTION,
              good: bool = False) -> Path:
     """
-    The minimal plan the pwsh tests use (tests/models.setup.ps1, New-Project): one phase A with
+    The minimal plan the pwsh tests use (legacy/pwsh/tests/models.setup.ps1, New-Project): one phase A with
     one task A.1, its ledger box, a PROMPTS.md, and a phasekit.json with the "good" gate and
     `settings` laid over it. Committed.
     """
@@ -579,11 +491,6 @@ def add_plan(repo: Path, settings: Mapping[str, Any] | None = None, section: str
 
 
 @pytest.fixture
-def impl(request: pytest.FixtureRequest) -> str:
-    return str(request.config.getoption("--impl"))
-
-
-@pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     """The test's own folder: the repository, the fakes' records and phasekit's home are in it."""
     return tmp_path
@@ -602,9 +509,9 @@ def repo(empty_repo: Path) -> Path:
 
 
 @pytest.fixture
-def phasekit(impl: str, sandbox: Path) -> PhaseKit:
-    """Runs the implementation under test in the test's repository (sandbox/repo)."""
-    return PhaseKit(impl, sandbox / "repo", sandbox)
+def phasekit(sandbox: Path) -> PhaseKit:
+    """Runs phasekit in the test's repository (sandbox/repo)."""
+    return PhaseKit(sandbox / "repo", sandbox)
 
 
 # ---------------------------------------------------------------------------

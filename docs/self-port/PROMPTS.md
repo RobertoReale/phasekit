@@ -76,7 +76,7 @@ gates" together). Tick the ledger. Never push, tag, release, upload or post.
 Then stop.
 
 Keep the context small as you work: read the part of a file you need rather than
-the whole file (lib/PhaseKit.ps1 is about 5,900 lines: grep for the function,
+the whole file (legacy/pwsh/lib/PhaseKit.ps1 is about 5,900 lines: grep for the function,
 then read that range), pipe long command output through `tail`, and never read a
 lock file.
 

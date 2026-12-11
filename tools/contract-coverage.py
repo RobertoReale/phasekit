@@ -1,11 +1,9 @@
 """
-Fails when a config key of Get-PhaseKitConfig (lib/PhaseKit.ps1) or src/phasekit/config.py
-appears in no contract test (PLAN.md 2.3).
+Fails when a config key of src/phasekit/config.py appears in no contract test (PLAN.md 2.3).
 
-PowerShell keys are read from the body of Get-PhaseKitConfig in lib/PhaseKit.ps1: the defaults
-of its `[ordered]@{ ... }` table, every `$raw.<key>` it reads, every `$raw.usageLimit.<key>`,
-and the names of its `foreach ($k in @('...'))` loops. Python keys are extracted via AST from
-`_read_settings`, `_read_numbers`, `_read_models`, and `_read_switches` in src/phasekit/config.py.
+The keys are extracted via AST from `_read_settings`, `_read_numbers`, `_read_models`, and
+`_read_switches` in src/phasekit/config.py. (Until the PowerShell version was archived in
+legacy/pwsh, the keys of its Get-PhaseKitConfig were checked too; all of them are Python's.)
 
 A key is covered when a contract test (tests/contract/test_*.py) names it as a quoted string,
 "key" or 'key', which is how a test writes it into a phasekit.json or reads it back.
@@ -22,52 +20,15 @@ Standard library only.
 from __future__ import annotations
 
 import ast
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LIB = ROOT / "lib" / "PhaseKit.ps1"
 PY_CONFIG = ROOT / "src" / "phasekit" / "config.py"
 TESTS = ROOT / "tests" / "contract"
 
 DERIVED = {"configPath", "configDir", "reviewModels"}
 _PY_READERS = ("_read_settings", "_read_numbers", "_read_models", "_read_switches")
-
-
-def function_body(text: str, name: str) -> str:
-    """The text of `function <name> { ... }`, braces matched (strings and comments are simple here)."""
-    m = re.search(r"^function\s+" + re.escape(name) + r"\s*\{", text, re.MULTILINE)
-    if not m:
-        raise SystemExit(f"contract-coverage: no function {name} in {LIB}")
-    depth, i = 0, m.end() - 1
-    while i < len(text):
-        c = text[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return text[m.end():i]
-        i += 1
-    raise SystemExit(f"contract-coverage: unbalanced braces in {name}")
-
-
-def config_keys(body: str) -> set[str]:
-    # Comments name keys too, in prose; read only code.
-    code = "\n".join(line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
-                     for line in body.splitlines())
-    keys: set[str] = set()
-    table = re.search(r"\[ordered\]@\{(.*?)^\s*\}", code, re.DOTALL | re.MULTILINE)
-    if not table:
-        raise SystemExit("contract-coverage: no [ordered]@{ } defaults table in Get-PhaseKitConfig")
-    keys.update(re.findall(r"^\s*([A-Za-z]\w*)\s*=", table.group(1), re.MULTILINE))
-    keys.update(re.findall(r"\$raw\.([A-Za-z]\w*)", code))
-    keys.update(re.findall(r"\$raw\.usageLimit\.([A-Za-z]\w*)", code))
-    for names in re.findall(r"foreach\s*\(\$\w+\s+in\s+@\(([^)]*)\)\)", code):
-        keys.update(re.findall(r"'([A-Za-z]\w*)'", names))
-    keys.discard("PSObject")
-    return keys - DERIVED
 
 
 def python_config_keys(text: str) -> set[str]:
@@ -129,20 +90,16 @@ def covered(keys: set[str], tests: list[Path]) -> set[str]:
 
 
 def main() -> int:
-    ps_keys = config_keys(function_body(LIB.read_text(encoding="utf-8"), "Get-PhaseKitConfig"))
-    py_keys = python_config_keys(PY_CONFIG.read_text(encoding="utf-8"))
-    all_keys = ps_keys | py_keys
+    keys = python_config_keys(PY_CONFIG.read_text(encoding="utf-8"))
     tests = sorted(TESTS.glob("test_*.py"))
-    missing = sorted(all_keys - covered(all_keys, tests))
+    missing = sorted(keys - covered(keys, tests))
     if missing:
-        print(f"contract-coverage: {len(missing)} of {len(all_keys)} config key(s) "
-              f"(PowerShell {len(ps_keys)}, Python {len(py_keys)}) appear in no contract test "
+        print(f"contract-coverage: {len(missing)} of {len(keys)} config key(s) appear in no contract test "
               f"(tests/contract/test_*.py):")
         for k in missing:
             print(f"  {k}")
         return 1
-    print(f"contract-coverage: all {len(all_keys)} config keys "
-          f"({len(ps_keys)} PowerShell, {len(py_keys)} Python) appear in a contract test.")
+    print(f"contract-coverage: all {len(keys)} config keys appear in a contract test.")
     return 0
 
 

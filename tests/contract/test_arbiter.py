@@ -4,8 +4,8 @@ question in `auto` is put to a read-only reviewer that answers technical questio
 owner's place (ANSWER: recorded in decisions.md and sent back in the target's conversation) or
 leaves them to the owner (ESCALATE: the stop note carries its view). Once per target.
 
-Mirrors tests/arbiter.tests.ps1, tests/arbiter-edge.tests.ps1 and the arbiter case of
-tests/antigravity-readonly.tests.ps1. The fake claude asks on its first run (PK_ASK=1) and
+Mirrors legacy/pwsh/tests/arbiter.tests.ps1, legacy/pwsh/tests/arbiter-edge.tests.ps1 and the arbiter case of
+legacy/pwsh/tests/antigravity-readonly.tests.ps1. The fake claude asks on its first run (PK_ASK=1) and
 the arbiter decides as PK_ARBITER says; TAMPER makes it write a file, which voids its decision.
 """
 

@@ -4,7 +4,7 @@ dead sessions, transient failures, orphaned work and its prompt, stale git locks
 a follower that ends with the sequence, and the stall guard (stallMinutes), which stops the
 silent agent while the runner keeps a working console and carries on.
 
-They mirror tests/resilience.tests.ps1, tests/pause.tests.ps1 and tests/stall.tests.ps1; the
+They mirror legacy/pwsh/tests/resilience.tests.ps1, legacy/pwsh/tests/pause.tests.ps1 and legacy/pwsh/tests/stall.tests.ps1; the
 table in tests/README.md maps every scenario there to its test here or elsewhere.
 
 The ways a run goes wrong come from the fake claude (tests/fakes/claude.py): PK_STALL,
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ROOT, Proc, add_plan, contains_in_order, git, kill_procs, marked, recorded, run_bounded, seen, write
+from conftest import Proc, add_plan, contains_in_order, git, kill_procs, marked, recorded, run_bounded, seen, write
 
 pytestmark = pytest.mark.area("sequence", "resilience")
 
@@ -226,56 +226,24 @@ def test_pause_stops_a_live_runner_and_its_orphans_and_resume_carries_on(empty_r
         wait_for("the resumed runner to exit", lambda: not any(alive(p) for p in leftovers), 60)
         assert state.finished() is not None, state.stopped()
         assert merged(empty_repo)
-        if phasekit.impl == "python":
-            # Stopped before it committed or changed a tracked file, the target still carries on in
-            # the conversation the pause stopped (2026-12-07), not in a fresh one.
-            assert calls(phasekit)[0].startswith("run ") and calls(phasekit)[1].startswith("resume "), \
-                calls(phasekit)
+        # Stopped before it committed or changed a tracked file, the target still carries on in
+        # the conversation the pause stopped (2026-12-07), not in a fresh one.
+        assert calls(phasekit)[0].startswith("run ") and calls(phasekit)[1].startswith("resume "), \
+            calls(phasekit)
     finally:
         kill(leftovers + fake_pids(phasekit))
 
 
-def git_runs() -> bool:
-    if os.name != "nt":
-        return subprocess.run(["pgrep", "-x", "git"], capture_output=True, check=False).returncode == 0
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH"], capture_output=True,
-                         text=True, timeout=60, check=False).stdout
-    return "git.exe" in out
-
-
 def test_resume_removes_a_git_lock_left_by_the_stopped_run(repo, phasekit, state):
+    # A lock older than a minute is stale whatever git runs on the machine
+    # (docs/port-notes.md, 2.6): git holds one for seconds at most.
     lock = repo / ".git" / "index.lock"
-    if phasekit.impl == "python":
-        # Python calls a lock older than a minute stale whatever git runs on the machine
-        # (docs/port-notes.md, 2.6): git holds one for seconds at most.
-        assert phasekit("pause").code == 0
-        write(lock, "")
-        old = time.time() - 5 * 60
-        os.utime(lock, (old, old))
-        r = phasekit("resume")
-        assert "  Removed a .git/index.lock left by the stopped run." in r.lines, r.output
-        assert not lock.exists()
-        assert state.pause() is None
-        return
-    # pwsh: only when no git runs anywhere on the machine: Remove-StaleGitLock looks machine-wide
-    # (docs/port-notes.md, 2.6). The tests running beside this one make such a moment luck,
-    # so try until one lasts long enough; a machine where some git never ends (an editor's
-    # hung `git status`) has none at all, and there the case cannot be shown.
-    deadline = time.monotonic() + 300
-    quiet = False
-    while True:
-        assert phasekit("pause").code == 0
-        write(lock, "")
-        while git_runs() and time.monotonic() < deadline:
-            time.sleep(1)
-        quiet = quiet or not git_runs()
-        r = phasekit("resume")
-        if "  Removed a .git/index.lock left by the stopped run." in r.lines:
-            break
-        if time.monotonic() >= deadline:
-            if not quiet:
-                pytest.skip("a git process ran on this machine throughout, so no lock can be called stale")
-            pytest.fail("no resume removed the lock in 300 s, though git was not always running", pytrace=False)
+    assert phasekit("pause").code == 0
+    write(lock, "")
+    old = time.time() - 5 * 60
+    os.utime(lock, (old, old))
+    r = phasekit("resume")
+    assert "  Removed a .git/index.lock left by the stopped run." in r.lines, r.output
     assert not lock.exists()
     assert state.pause() is None
 
@@ -301,13 +269,10 @@ def test_resume_leaves_a_git_lock_alone_while_a_git_runs(repo, phasekit, state):
 
 def watchdog(phasekit, repo: Path, *extra: str, **env: object):
     """
-    One check of the implementation's watchdog: tools/watchdog.ps1 for pwsh, and for Python the
-    same parameters through `python -m phasekit.resilience watchdog` (PLAN.md 3.15).
+    One check of the watchdog: the parameters legacy/pwsh/tools/watchdog.ps1 took, through
+    `python -m phasekit.resilience watchdog` (PLAN.md 3.15).
     """
-    if phasekit.impl == "pwsh":
-        argv = [shutil.which("pwsh") or "pwsh", "-NoProfile", "-File", str(ROOT / "tools" / "watchdog.ps1")]
-    else:
-        argv = [sys.executable, "-m", "phasekit.resilience", "watchdog"]
+    argv = [sys.executable, "-m", "phasekit.resilience", "watchdog"]
     argv += ["-Once", "-Config", str(repo / "phasekit.json"), *extra]
     extra_env = {k: str(v) for k, v in env.items()} if env else None
     code, out, err = run_bounded(argv, cwd=repo, env=phasekit.environment(extra_env), timeout=600)
@@ -423,7 +388,6 @@ def test_the_watchdog_honors_notify_false_when_giving_up(empty_repo, phasekit, s
 
 
 def test_the_watchdog_pushes_notify_url_when_giving_up_with_notify_false(empty_repo, phasekit, state):
-    python_only(phasekit)
     import http.server
     import threading
 
@@ -484,11 +448,6 @@ def test_the_watchdog_gives_up_on_a_run_that_keeps_dying(repo, phasekit, state):
 # only), so these run under --impl python alone. Each test names its own task, so not even a
 # lookup can meet a real one.
 
-def python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("the dry run of a registration is the Python port's; pwsh's scripts register for real")
-
-
 def resilience_tool(phasekit, *args: str, home: Path | None = None, timeout: float = 300):
     env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")} if home else None
     argv = [sys.executable, "-m", "phasekit.resilience", *args]
@@ -507,7 +466,6 @@ def no_such_task(name: str) -> bool:
 
 
 def test_the_logon_task_on_windows_is_printed_not_registered(repo, phasekit, state, tmp_path):
-    python_only(phasekit)
     name = task_name(tmp_path)
     config = str((repo / "phasekit.json").resolve())
     code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Push", "-Config", config,
@@ -537,7 +495,6 @@ def test_the_logon_task_on_windows_is_printed_not_registered(repo, phasekit, sta
 
 
 def test_the_logon_agent_on_macos_is_printed_not_written(repo, phasekit, tmp_path):
-    python_only(phasekit)
     name = task_name(tmp_path)
     home = tmp_path / "home-mac"
     code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Config", str(repo / "phasekit.json"),
@@ -555,7 +512,6 @@ def test_the_logon_agent_on_macos_is_printed_not_written(repo, phasekit, tmp_pat
 
 
 def test_the_logon_unit_on_linux_is_printed_not_written(repo, phasekit, tmp_path):
-    python_only(phasekit)
     name = task_name(tmp_path)
     home = tmp_path / "home-linux"
     code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Push", "-Config", str(repo / "phasekit.json"),
@@ -571,7 +527,6 @@ def test_the_logon_unit_on_linux_is_printed_not_written(repo, phasekit, tmp_path
 
 
 def test_the_watchdog_task_is_printed_not_registered(repo, phasekit, tmp_path):
-    python_only(phasekit)
     name = task_name(tmp_path)
     code, out = resilience_tool(phasekit, "watchdog", "-Install", "-Config", str(repo / "phasekit.json"),
                                 "-TaskName", name, "-EveryMinutes", "20", "-DryRun", "-Platform", "windows")
@@ -585,7 +540,6 @@ def test_the_watchdog_task_is_printed_not_registered(repo, phasekit, tmp_path):
 
 
 def test_the_watchdog_off_windows_points_at_cron_as_the_script_does(repo, phasekit, tmp_path):
-    python_only(phasekit)
     code, out = resilience_tool(phasekit, "watchdog", "-Install", "-Config", str(repo / "phasekit.json"),
                                 "-TaskName", task_name(tmp_path), "-DryRun", "-Platform", "linux")
     assert code == 1, out
@@ -594,7 +548,6 @@ def test_the_watchdog_off_windows_points_at_cron_as_the_script_does(repo, phasek
 
 
 def test_another_platform_is_for_a_dry_run_only(repo, phasekit, tmp_path):
-    python_only(phasekit)
     other = "linux" if os.name == "nt" else "windows"
     code, out = resilience_tool(phasekit, "resume-at-logon", "-Install", "-Config", str(repo / "phasekit.json"),
                                 "-TaskName", task_name(tmp_path), "-Platform", other)
@@ -604,7 +557,6 @@ def test_another_platform_is_for_a_dry_run_only(repo, phasekit, tmp_path):
 
 
 def test_the_logon_run_does_nothing_once_the_sequence_has_finished(repo, phasekit, state):
-    python_only(phasekit)
     done = state.log_dir / "auto-finished.txt"
     write(done, "finished\n")
     # No -DelayMinutes, as the Windows task runs it: no wait at all. The bound is far below the
@@ -626,7 +578,6 @@ def logon_dry_run(phasekit, repo: Path, state) -> str:
 
 
 def test_the_logon_run_carries_on_the_targets_the_sequence_was_started_with(repo, phasekit, state):
-    python_only(phasekit)
     write(state.log_dir / "auto-targets.txt", "A.1,A.2\n")
     out = logon_dry_run(phasekit, repo, state)
     assert "  Dry run: nothing starts. The logon task would run:" in out, out
@@ -634,13 +585,11 @@ def test_the_logon_run_carries_on_the_targets_the_sequence_was_started_with(repo
 
 
 def test_the_logon_run_walks_the_whole_sequence_when_no_list_was_given(repo, phasekit, state):
-    python_only(phasekit)
     out = logon_dry_run(phasekit, repo, state)
     assert "    phasekit auto -Detach -NoFollow -Config " in out, out
 
 
 def test_auto_remembers_its_targets_for_a_relaunch(empty_repo, phasekit, state):
-    python_only(phasekit)
     add_plan(empty_repo, good=True)
     r = auto(phasekit, "-Targets", "A.1")
     assert r.code == 0, r.output
@@ -652,7 +601,6 @@ def test_auto_remembers_its_targets_for_a_relaunch(empty_repo, phasekit, state):
 
 
 def test_resume_at_logon_has_auto_register_the_logon_task(empty_repo, phasekit, state):
-    python_only(phasekit)
     add_plan(empty_repo, {"resumeAtLogon": True}, good=True)
     r = auto(phasekit, "-DryRun")
     assert "  Dry run: nothing is registered. resumeAtLogon: registering phasekit-resume" in r.output, r.output
@@ -667,7 +615,6 @@ def test_resume_at_logon_has_auto_register_the_logon_task(empty_repo, phasekit, 
 
 
 def test_each_project_registers_its_own_logon_task(empty_repo, phasekit):
-    python_only(phasekit)
     add_plan(empty_repo, {"resumeAtLogon": True}, good=True)
     r = auto(phasekit, "-DryRun")
     # Named after the project's folder and its config, so two projects keep a task each.
@@ -681,7 +628,6 @@ def test_each_project_registers_its_own_logon_task(empty_repo, phasekit):
 
 
 def test_without_resume_at_logon_auto_registers_nothing(empty_repo, phasekit):
-    python_only(phasekit)
     add_plan(empty_repo, good=True)
     r = auto(phasekit, "-DryRun")
     assert "resumeAtLogon" not in r.output, r.output
@@ -692,7 +638,6 @@ NOT_KEPT_AWAKE = "  keepAwake: this machine could not be kept awake; the sequenc
 
 
 def test_keep_awake_holds_off_idle_sleep_while_the_sequence_runs(empty_repo, phasekit):
-    python_only(phasekit)
     add_plan(empty_repo, {"keepAwake": True}, good=True)
     r = auto(phasekit)
     assert r.code == 0, r.output
@@ -703,14 +648,12 @@ def test_keep_awake_holds_off_idle_sleep_while_the_sequence_runs(empty_repo, pha
 
 
 def test_keep_awake_in_a_dry_run_leaves_the_machine_alone(empty_repo, phasekit):
-    python_only(phasekit)
     add_plan(empty_repo, {"keepAwake": True}, good=True)
     r = auto(phasekit, "-DryRun")
     assert "  keepAwake: dry run, the machine is left as it is." in r.lines, r.output
 
 
 def test_without_keep_awake_auto_leaves_sleep_alone(empty_repo, phasekit):
-    python_only(phasekit)
     add_plan(empty_repo, good=True)
     r = auto(phasekit)
     assert "keepAwake" not in r.output, r.output
@@ -953,7 +896,6 @@ def test_logs_shows_a_dead_session_as_failed_with_its_error(repo, phasekit, stat
 
 
 def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark(empty_repo, phasekit, state):
-    python_only(phasekit)
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
     leftovers: list[Proc | None] = []
     try:
@@ -989,7 +931,6 @@ def test_overlapping_auto_refuses_without_disturbing_live_runner_journal_or_mark
 
 
 def test_force_detach_and_pause_resume_preserve_spaces_in_config_path(empty_repo, phasekit, state, sandbox):
-    python_only(phasekit)
     add_plan(empty_repo, {"stallMinutes": 0}, good=True)
     spaced_dir = empty_repo / "sub dir with spaces"
     spaced_dir.mkdir()

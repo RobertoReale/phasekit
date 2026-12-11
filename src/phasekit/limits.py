@@ -5,7 +5,7 @@ gone, the wait until then, and the retry loop that carries a run through all of 
 account (`switchAccounts`), another model (`limitFallback`), a fresh conversation, or the same
 one resumed. With them the two things a long wait needs: a machine that stays awake, and a
 notice when a person is wanted. The Python counterpart of the limit, notice and keep-awake
-functions of lib/PhaseKit.ps1 (PLAN.md 3.10).
+functions of legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.10).
 """
 
 from __future__ import annotations

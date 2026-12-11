@@ -85,7 +85,7 @@ in the same paragraph:
 
 ```markdown
 **Change.** Port the plan readers. Reference: `Read-PhasePrompt`, `Get-PlanOutline`,
-`tools/run-tests.ps1`.
+`tools/wheel-smoke.py`.
 ```
 
 `phasekit lint` warns about each one the code does not have: a path (anything with a `/`)

@@ -12,7 +12,7 @@ from phasekit import limits, scaffold
 
 def test_draft_prompt_uses_phasekit_cli_without_ps1_script(tmp_path: Path) -> None:
     prompt = scaffold.draft_prompt(str(tmp_path), "build a CLI")
-    assert "bin/phasekit.ps1" not in prompt
+    assert "phasekit.ps1" not in prompt
     assert "Run `phasekit lint`" in prompt
     assert "Run `phasekit steps`" in prompt
     assert "Run `phasekit gates`" in prompt
@@ -46,7 +46,7 @@ def test_run_draft_spills_long_prompt_to_temp_file_and_cleans_up(tmp_path: Path,
     assert len(captured) == 1
     assert len(captured[0][1]) <= 512
     assert "Run `phasekit lint`" in seen_contents[0]
-    assert "bin/phasekit.ps1" not in seen_contents[0]
+    assert "phasekit.ps1" not in seen_contents[0]
     assert not seen_paths[0].exists()
 
 

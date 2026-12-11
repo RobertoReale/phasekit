@@ -7,8 +7,8 @@ newest comes last.
 ## 2.1 Fake CLIs in Python
 
 - **Five test files changed, outside the stated blast radius.** The tests hard-code the paths
-  to `tests/fake-claude` and `tests/fake-agy`. To put the Python fakes on `PATH` without
-  copying them over the pwsh ones, `tests/use-fakes.ps1` reads `PK_FAKES` and sets
+  to `legacy/pwsh/tests/fake-claude` and `legacy/pwsh/tests/fake-agy`. To put the Python fakes on `PATH` without
+  copying them over the pwsh ones, `legacy/pwsh/tests/use-fakes.ps1` reads `PK_FAKES` and sets
   `$fakeClaude` and `$fakeAgy`. `antigravity`, `arbiter`, `lint`, `models` and `review`
   dot-source it.
   - Without `PK_FAKES` they behave exactly as before.
@@ -56,7 +56,7 @@ newest comes last.
 
 ## 1.8 Read-only Antigravity runs that a refused command cannot break
 
-- **The rule is defined once.** `$script:AgyReadOnlyRegex` in `lib/PhaseKit.ps1` is what
+- **The rule is defined once.** `$script:AgyReadOnlyRegex` in `legacy/pwsh/lib/PhaseKit.ps1` is what
   `--settings` carries and what the test checks with .NET regex. It is the plan's regex,
   unchanged. The test checks the six measured commands and seven more that the rule exists to
   refuse: a write, a redirection, `$(...)`, a backtick, `; git push`, a leading other command,
@@ -92,7 +92,7 @@ newest comes last.
 
 ## 1.9 Check everything a sequence needs before it starts: `phasekit doctor`
 
-- **One function, two callers.** `Get-DoctorFindings` in `lib/PhaseKit.ps1` returns findings
+- **One function, two callers.** `Get-DoctorFindings` in `legacy/pwsh/lib/PhaseKit.ps1` returns findings
   (`level`, `where`, `message`, `fix`). `phasekit doctor` prints them all; `Invoke-Auto` calls
   it with `-SkipLint` (it lints already under `lintBeforeAuto`) and keeps errors and warnings.
   An `info` level exists only for the `-Live` success line.
@@ -281,7 +281,7 @@ newest comes last.
   one-test suite pays and a full contract earns back.
 - **Two repository fixtures, not one.** The task asks for "an initial commit and a minimal
   plan", but the smoke test needs a repository without a plan (`init` writes one). `empty_repo`
-  is the initial commit alone; `repo` adds the minimal plan of `tests/models.setup.ps1`
+  is the initial commit alone; `repo` adds the minimal plan of `legacy/pwsh/tests/models.setup.ps1`
   (New-Project), so contract tests and pwsh tests start from the same project.
 - **The guard checks resolution instead of stripping PATH.** A real `claude` can share a folder
   with pwsh, git or python (Homebrew's `bin`, `~/.local/bin`), so removing folders would break
@@ -376,7 +376,7 @@ newest comes last.
 - **"Once per target" for the arbiter is pinned on the stop after a run.** The test sees one
   arbiter call, one decisions.md entry, and a stop for a person.
 
-  bin/phasekit.ps1 also refuses a second arbiter when a fix round asks after the run's question
+  legacy/pwsh/bin/phasekit.ps1 also refuses a second arbiter when a fix round asks after the run's question
   was answered (`$arbitrated`). The fakes cannot reach that case: `PK_ASK_ON_FIX` asks only on
   the first resume, and the arbiter's reply to the run's question uses that resume up. The
   fix-round arbiter call itself is pinned (`test_a_question_in_a_fix_round_is_answered_too`).
@@ -407,7 +407,7 @@ newest comes last.
   - The two-minute network retry needs a non-zero exit that is not a login or a limit, and the
     fake claude has none.
   - Notify is off in every fixture plan.
-- **Noticed, not acted on:** Test-TransientFailure (lib/PhaseKit.ps1, which `auto` uses for
+- **Noticed, not acted on:** Test-TransientFailure (legacy/pwsh/lib/PhaseKit.ps1, which `auto` uses for
   its network retry) matches `502|503|504` without word boundaries. `$TransientPattern` in the
   same file uses `\b(502|503|504|529)\b`. A failed run whose log tail holds those digits
   anywhere (a line number, an id) is taken for a dropped connection, and waits two minutes
@@ -489,7 +489,7 @@ newest comes last.
   - tests/fakes/claude.py: `PK_CRASH`, `PK_DEAD_SESSION`, `PK_TRANSIENT`, `PK_STALL` (`hang`,
     `idle`, `talk`, `killhost`), `PK_STALL_SECONDS` and `PK_ORPHAN`, recording times.txt,
     pids.txt and hosts.txt;
-  - tests/fake-claude/claude.ps1: the first three, so the two fakes agree;
+  - legacy/pwsh/tests/fake-claude/claude.ps1: the first three, so the two fakes agree;
   - tests/contract/conftest.py: the new variables pass through to a call only when the test
     gives them.
 
@@ -501,7 +501,7 @@ newest comes last.
   test passes `-Config` so that it does (a detached runner's command line repeats only the
   arguments it was given). The same care as stall.tests.ps1 (2026-11-19): a runner found any
   other way can be the one running the tests.
-- **Deviation: the watchdog is pwsh-only until 3.15.** tools/watchdog.ps1 is a separate script
+- **Deviation: the watchdog is pwsh-only until 3.15.** legacy/pwsh/tools/watchdog.ps1 is a separate script
   and not a `phasekit` command, so the tests run it by path. Their areas (sequence, resilience)
   keep them deselected under `--impl python` until the port has a watchdog.
 - **Deviation: the stale-lock test retries, then skips.** Remove-StaleGitLock removes the lock
@@ -536,8 +536,8 @@ newest comes last.
   failed the five `-Detach` tests ("Detached: pid" never printed). stall.tests.ps1 already
   cleared the variable for its own detached runs.
 - **Watchdog relaunch and quiet-notice bugs (fixed in 0.2):**
-  - Previously, `tools/watchdog.ps1` called `& $phasekit @argv` with an array (binding positional parameters only) and failed with `"A positional parameter cannot be found that accepts argument '-Config'"`. Fixed via hashtable splatting (`@params`) in `tools/watchdog.ps1` and direct `cli.main(argv)` invocation in `src/phasekit/resilience.py`, with saved `auto-targets.txt` forwarded as `-Targets` in both.
-  - Previously, the watchdog's `"gave up"` notice ignored `"notify": false`. Both `tools/watchdog.ps1` (`$cfg.notify`) and `src/phasekit/resilience.py` (`limits.notify_owner`) now honor `"notify": false` (and `notifyUrl` in Python).
+  - Previously, `legacy/pwsh/tools/watchdog.ps1` called `& $phasekit @argv` with an array (binding positional parameters only) and failed with `"A positional parameter cannot be found that accepts argument '-Config'"`. Fixed via hashtable splatting (`@params`) in `legacy/pwsh/tools/watchdog.ps1` and direct `cli.main(argv)` invocation in `src/phasekit/resilience.py`, with saved `auto-targets.txt` forwarded as `-Targets` in both.
+  - Previously, the watchdog's `"gave up"` notice ignored `"notify": false`. Both `legacy/pwsh/tools/watchdog.ps1` (`$cfg.notify`) and `src/phasekit/resilience.py` (`limits.notify_owner`) now honor `"notify": false` (and `notifyUrl` in Python).
 - **Noticed, not acted on:**
   - Remove-StaleGitLock's machine-wide check means that one hung `git` anywhere (an editor's,
     say) keeps every stale lock in place.
@@ -548,7 +548,7 @@ newest comes last.
 ## 2.7 Contract: rendering
 
 - **`PHASEKIT_NOW` freezes the clock that rendering reads, and nothing else.** Get-PhaseKitNow
-  (lib/PhaseKit.ps1) answers "what time is it" for what `logs`, `logs -Full`, `dashboard`,
+  (legacy/pwsh/lib/PhaseKit.ps1) answers "what time is it" for what `logs`, `logs -Full`, `dashboard`,
   `steps` and the forecast print: a log's age, the time of an agy event or of a claude line
   with no stamp of its own, "today" for an account reading, the dashboard's clock and the
   forecast's start. Timers, deadlines, the watchdog, the stall guard and the stamps in log
@@ -557,10 +557,10 @@ newest comes last.
 - **What the value means:** an ISO 8601 instant. With an offset or `Z`, that instant; without
   one, UTC (so a value means the same instant on every machine). It is shown in local time.
   Unset, empty, blank or unparseable: the real clock, silently, so a stray value can never stop
-  a run. tests/clock.tests.ps1 pins each case, and that unset changes nothing.
+  a run. legacy/pwsh/tests/clock.tests.ps1 pins each case, and that unset changes nothing.
 - **The harness unsets it** (conftest.py, with `PHASEKIT_DETACHED`): a frozen clock is a test's
   own choice, never one left in the caller's shell.
-- **Golden files, one test file.** test_rendering.py mirrors tests/stream.tests.ps1: eight
+- **Golden files, one test file.** test_rendering.py mirrors legacy/pwsh/tests/stream.tests.ps1: eight
   `logs` screens (four recorded streams, compact and full) and three dashboards (mid-sequence
   on another machine's runner, stopped over a killed runner, finished). `PK_UPDATE_GOLDEN=1`
   rewrites them.
@@ -582,7 +582,7 @@ newest comes last.
 
 ## 2.8 Contract: lessons and draft
 
-- **One file, test_lessons.py,** mirrors tests/lessons.tests.ps1 section by section (the map is
+- **One file, test_lessons.py,** mirrors legacy/pwsh/tests/lessons.tests.ps1 section by section (the map is
   in tests/README.md, "Lessons and draft"). It covers `lessons`, `lessons add` (with `-Text`
   and `-File`) and `lessons drop`; the LESSONS block of a run's final message with every
   operation and every rejection reason; `lessonsMax` and `lessonsMaxChars`; writers at once
@@ -624,7 +624,7 @@ newest comes last.
     gives "(none yet)" even when other lessons are kept.
   - A target's CONFIRM of a lesson it already confirmed, with a different note, is skipped
     without a word. With the same note it is skipped by its fingerprint, also without a word.
-  - A LESSONS block of `NONE` still writes the store: the block is found (lib/PhaseKit.ps1,
+  - A LESSONS block of `NONE` still writes the store: the block is found (legacy/pwsh/lib/PhaseKit.ps1,
     ConvertFrom-LessonOps sets `found` on the LESSONS line), and the collector saves the store
     whether or not there were operations, so a first run writes an empty lessons.json
     (`nextId` 1, nothing listed, retired or applied). Fix round 1: the test was first named
@@ -736,9 +736,9 @@ newest comes last.
   default reviewer and `"notify": [false]` is false, as in pwsh. Pinned by
   `test_a_one_element_array_takes_its_elements_truthiness` (reviewModel) under pwsh;
   `notify` is not observable through a ported command yet.
-- **Deviation from the blast radius: a pwsh fix in `Stop-ProcessTree` (`lib/PhaseKit.ps1`).**
+- **Deviation from the blast radius: a pwsh fix in `Stop-ProcessTree` (`legacy/pwsh/lib/PhaseKit.ps1`).**
   This is the one change in this commit that is not part of the config port, and it changes pwsh
-  behaviour. Why it is here: the merge gates of 3.2 failed in `tests/stall.tests.ps1` ("a runner
+  behaviour. Why it is here: the merge gates of 3.2 failed in `legacy/pwsh/tests/stall.tests.ps1` ("a runner
   that lost its console mid-run") and in the contract test
   `test_a_runner_that_lost_its_console_stops_and_keeps_its_mark`. Both also fail at `486086b`,
   before any 3.2 change, so 3.2 did not cause them. The fix round asked for the cause to be fixed
@@ -861,7 +861,7 @@ newest comes last.
   - **With pwsh** the command goes to `pwsh -NoProfile -NonInteractive -OutputFormat Text
     -EncodedCommand <wrapper>`, in the gate's `cwd`. The wrapper is the body of the pwsh loop:
     `$global:LASTEXITCODE = 0`, `Invoke-Expression $run 2>&1`, `$?`, the same exit-code rule and
-    the same `catch`, under `$ErrorActionPreference = 'Stop'` as `bin/phasekit.ps1` sets it, so a
+    the same `catch`, under `$ErrorActionPreference = 'Stop'` as `legacy/pwsh/bin/phasekit.ps1` sets it, so a
     cmdlet's non-terminating error fails the gate with exit 1 in both.
   - The command and the result file travel in the environment variables `PHASEKIT_GATE_RUN` and
     `PHASEKIT_GATE_RESULT`, which the wrapper removes before the command runs. The wrapper writes
@@ -881,7 +881,7 @@ newest comes last.
     same message. A `run` of only spaces passes in pwsh, and in both shells.
   - Each attempt costs one pwsh start, about half a second, where pwsh runs the gates inside its
     own process. A gate's command also no longer sees the functions and variables of
-    `lib/PhaseKit.ps1`; a gate that relied on them would be a gate that relied on internals.
+    `legacy/pwsh/lib/PhaseKit.ps1`; a gate that relied on them would be a gate that relied on internals.
 - **Exit codes** are read as 32-bit signed, as `$LASTEXITCODE` is: `cmd /c exit -1` is `exit -1`.
 - **`cwd`** is joined the way `Join-Path` joins: the child is appended even when it is rooted, and
   `/` becomes `\` on Windows. A gate with `"cwd": "C:/Windows"` therefore reports `directory not
@@ -1094,9 +1094,9 @@ newest comes last.
 
 - **`src/phasekit/streams.py`** ports `Reset-StreamClock`, `Format-StreamBlock`,
   `Write-StreamToolUse`, `Write-StreamToolResult`, `Write-StreamLine`, `Write-TargetSoFar`,
-  `Write-AgyStreamEvent`, `Get-AgyConversationId` and `Add-LogLine` from `lib/PhaseKit.ps1`, and
+  `Write-AgyStreamEvent`, `Get-AgyConversationId` and `Add-LogLine` from `legacy/pwsh/lib/PhaseKit.ps1`, and
   `New-LogPath`, `Get-AutoJournalFile`, `Write-LogHeader`, `Get-NewestLog`, `Watch-Logs` and
-  `Invoke-Logs` from `bin/phasekit.ps1`. `logs [-Follow] [-Full]` is wired. The nine `streams`
+  `Invoke-Logs` from `legacy/pwsh/bin/phasekit.ps1`. `logs [-Follow] [-Full]` is wired. The nine `streams`
   tests of `test_rendering.py` pass under `--impl python`. Eight are the golden files of 2.7
   (`test_logs_renders_a_recorded_stream`: the claude, claude-failed, agy and agy-quota logs, each
   plain and `-Full`). The ninth is `test_logs_reads_the_same_whatever_the_day`, the age line.
@@ -1210,7 +1210,7 @@ newest comes last.
   - `test_limits.py::test_a_spent_account_is_shown_and_choosing_it_by_hand_clears_the_record`
   - `test_doctor.py::test_doctor_checks_every_account_with_switch_accounts`. 1.9's doctor has
     been complete since 3.4. This test only waited for the `limits` area.
-  - They mirror `tests/accounts.tests.ps1` and the account cases of `tests/models.tests.ps1`.
+  - They mirror `legacy/pwsh/tests/accounts.tests.ps1` and the account cases of `legacy/pwsh/tests/models.tests.ps1`.
   - 156 of the 343 contract tests are now collected under python.
   - `test_config.py::test_the_models_summary_reads_every_switch` is also marked `limits`, but
     it waits for `review` (3.12).
@@ -1436,7 +1436,7 @@ newest comes last.
 
 A fix task, not a port: the behaviour is new in pwsh and copied into Python in the same commit.
 In Python: `src/phasekit/loopguard.py` (the pwsh section "Compaction: the context notice and the
-loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._guard_line` and
+loop guard" of `legacy/pwsh/lib/PhaseKit.ps1`, function for function), the guard in `agent._guard_line` and
 `invoke_agent` (Invoke-Agent's render block), its branch in `limits.invoke_agent_retries`,
 `prompt.common_args(config, target)` (Get-CommonArgs -Target), the compaction line in
 `streams.write_stream_line`, the hidden `context-notice` command, and the compaction note in
@@ -1460,7 +1460,7 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     whatever `$attempt` says. Until the second review's finding it ran only
     while `$attempt -lt maxRetries`, and stall resumes and usage-limit or connection waits raise
     `$attempt`; with them used up, a guard stop was a bare exit 1, with no nudge, no fresh
-    conversation and no line anywhere. Tested in `tests/loopguard.tests.ps1` ("retries spent",
+    conversation and no line anywhere. Tested in `legacy/pwsh/tests/loopguard.tests.ps1` ("retries spent",
     a stubbed `Invoke-Agent` with `maxRetries` 1: a stall, then the watchdog, a third pair, or a
     third pair with no restart left), five of whose six checks fail on the old loop. The Python
     loop (`limits.invoke_agent_retries`) was checked by hand on the same cases, old and new.
@@ -1475,7 +1475,7 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     phasekit event, which every log reader already skips, like `log_lines_lost`). The newest log
     of a target decides.
   - The hook's command is the implementation's own: `pwsh -NoProfile [-ExecutionPolicy Bypass]
-    -File <bin/phasekit.ps1>` or `<python> -m phasekit`, then `context-notice "<target>"
+    -File <legacy/pwsh/bin/phasekit.ps1>` or `<python> -m phasekit`, then `context-notice "<target>"
     compact|resume -Config "<phasekit.json>"`, quoted for a POSIX shell (Claude Code runs a hook's
     command in `sh` on macOS and Linux and in Git Bash on Windows; Python quotes it with
     `shlex.join`), paths with forward slashes, since Git Bash strips backslashes. A Windows host
@@ -1496,7 +1496,7 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     no name quoted), and each listed file's size and last write time (.NET ticks in pwsh,
     `st_mtime_ns` in Python: it is compared only within one run, never across). A rename's
     source name is skipped, as it is not a file. Tested in pieces in
-    `tests/loopguard.tests.ps1` (an untracked file grown, a file added to an untracked
+    `legacy/pwsh/tests/loopguard.tests.ps1` (an untracked file grown, a file added to an untracked
     directory, a dirty tracked file edited again, a staged rename), and end to end with
     `PK_COMPACT_WRITE` `same`, `dir` and `tracked` and with `PK_BUSY_WRITE` (pwsh and contract).
     The Python fingerprint was checked by hand on the same four cases, and the three content
@@ -1511,7 +1511,7 @@ loop guard" of `lib/PhaseKit.ps1`, function for function), the guard in `agent._
     plain `git status`, the runner took `index.lock` while the agent's own `git commit` ran, and
     the commit failed (the fake claude's first end-to-end run left the work staged).
 - **Tests.**
-  - `tests/loopguard.tests.ps1` (pwsh, the pwsh fakes): the ceiling (400k, 600k, 900k, 950k
+  - `legacy/pwsh/tests/loopguard.tests.ps1` (pwsh, the pwsh fakes): the ceiling (400k, 600k, 900k, 950k
     kept, no number), `Test-CompactionLine`, the config defaults and the refusal of a bad
     `noProgressMinutes`, agy losing the hook's `--settings`, the notice (rule, tree, diff stat,
     notes, the 30,000 cut, the 9,500 bound, a missing notes file), `phasekit context-notice`, the
@@ -1598,7 +1598,7 @@ the parts that live in the areas it already has.
   through `streams.add_log_line`. Left as it was. Python's `open` does not share deletion, and
   pwsh's append now does. A holder asking for delete access would make Python wait and retry.
   Noticed, not changed.
-- **The resume (pwsh, `bin/phasekit.ps1` `Invoke-Auto`).** `Invoke-RunResuming` wraps every
+- **The resume (pwsh, `legacy/pwsh/bin/phasekit.ps1` `Invoke-Auto`).** `Invoke-RunResuming` wraps every
   `Invoke-Run` of a step. That covers the run, the hand-overs and limit waits of
   `Invoke-RunWithFallback`, a fix round, the arbiter's answer, the unfinished-work answer, and
   the network-error retry loop. Decisions (the task leaves them open):
@@ -1646,12 +1646,12 @@ the parts that live in the areas it already has.
   `Stop-OnRunError`, and the `$script:RunGaveUp` checks at the fix round, the unfinished-work
   answer and both arbiter steps. Python has no runner loop yet, so nothing in it can resume.
 - **Tests.**
-  - `tests/logshare.tests.ps1`, section "a holder that shares writing but not reading (1.16)".
+  - `legacy/pwsh/tests/logshare.tests.ps1`, section "a holder that shares writing but not reading (1.16)".
     Holders with access Read and with ReadWrite, both sharing Write: no throw, and the line
     lands. The four checks fail on the old `Add-LogLine` with "Stream was not readable."
     Section "the bytes are the ones Add-Content wrote": the same bytes for three lines
     (accented, empty, plain), and a relative path.
-  - `tests/midrun.tests.ps1`, with a stub claude that is a process of its own, and detached
+  - `legacy/pwsh/tests/midrun.tests.ps1`, with a stub claude that is a process of its own, and detached
     sequences:
     - "when to resume": `Get-RunErrorWait`'s six cases.
     - "the whole error": `Format-RunError`.
@@ -1682,7 +1682,7 @@ the parts that live in the areas it already has.
 
 ## 3.12 Review, fix rounds and the arbiter
 
-- **`src/phasekit/review.py`** (new) ports, from `lib/PhaseKit.ps1`:
+- **`src/phasekit/review.py`** (new) ports, from `legacy/pwsh/lib/PhaseKit.ps1`:
   - `Test-ReviewWanted` (`review_wanted`) and `Get-FixRounds` (`fix_rounds`);
   - `Get-ReviewPrompt` (`review_prompt`, with `$script:ReviewDiffMaxChars`);
   - `ConvertFrom-ReviewVerdict` (`review_verdict`) and `Get-RejectionMessage`
@@ -1690,7 +1690,7 @@ the parts that live in the areas it already has.
   - `Get-ArbiterPrompt` (`arbiter_prompt`), `ConvertFrom-ArbiterDecision` (`arbiter_decision`)
     and `Add-ArbiterDecision` (`add_arbiter_decision`).
 
-  From `bin/phasekit.ps1` it ports `Invoke-Review` (`review`), `Invoke-OneReview`
+  From `legacy/pwsh/bin/phasekit.ps1` it ports `Invoke-Review` (`review`), `Invoke-OneReview`
   (`one_review`), `Invoke-Arbiter` (`arbiter`) and `Resume-RefusedReadOnlyRun`
   (`resume_refused_read_only_run`). The task does not name the last one, but it is the single
   resumption of 1.8 that the task asks for.
@@ -1779,7 +1779,7 @@ the parts that live in the areas it already has.
 
 ## 3.13 Single runs
 
-- **`src/phasekit/run.py`** (new) ports, from `bin/phasekit.ps1`:
+- **`src/phasekit/run.py`** (new) ports, from `legacy/pwsh/bin/phasekit.ps1`:
   - `Initialize-Run` (`initialize_run`, moved here from `cli.py`, which now delegates to it);
   - `Get-GitTopLevel` (`git_top_level`) and `Assert-NotInstallation` (`refuse_installation`),
     the guard of 0.3, with `guarded` for the condition the dispatch checks it on;
@@ -1799,7 +1799,7 @@ the parts that live in the areas it already has.
   - The guard runs in `main`, before any handler, as pwsh's dispatch runs it before detaching:
     always for `merge`, and for `run`, `reply`, `continue`, `finish` and `auto` unless `-DryRun`.
 - **State:** `$script:SessionId` is `streams.STATE.session_id`, which `run_agent` sets from
-  `-Session`, as line 99 of `bin/phasekit.ps1` does. `$script:ExtraPrompt`, why a `finish` takes
+  `-Session`, as line 99 of `legacy/pwsh/bin/phasekit.ps1` does. `$script:ExtraPrompt`, why a `finish` takes
   over, is `invoke_run`'s `extra_prompt`, which the sequence passes.
 - **Not ported here:** `-Detach` (`Start-Detached`) belongs to 3.15. `run -Detach` still says
   "not ported yet".
@@ -1807,7 +1807,7 @@ the parts that live in the areas it already has.
   (`Path(__file__).parents[2]`), pwsh's `$root`. A wheel in `site-packages` is never a
   repository top-level, so it is never refused, like a vendored pwsh copy. Decision: the refusal
   text is pwsh's word for word, its `pwsh -NoProfile -File "<root>/bin/phasekit.ps1" <command>`
-  line included. A port changes no behaviour, and the checkout still ships `bin/phasekit.ps1`.
+  line included. A port changes no behaviour, and the checkout still ships `legacy/pwsh/bin/phasekit.ps1`.
 - **`Read-Host` in `merge`** behaves as pwsh's:
   - on a console, the prompt is shown;
   - from a redirected stdin, no prompt is shown and the line read is echoed;
@@ -1851,7 +1851,7 @@ the parts that live in the areas it already has.
   - `test_rendering.py`, 3: the dashboard golden files `test_dashboard_mid_sequence`,
     `test_dashboard_finished` and `test_dashboard_stopped_and_killed`.
 
-  No contract test reaches the guard: `tests/installation.tests.ps1` pins it for pwsh only.
+  No contract test reaches the guard: `legacy/pwsh/tests/installation.tests.ps1` pins it for pwsh only.
 - **Hand checks, not tests:**
   - **The run paths and `merge`, against pwsh.** A throwaway test file drove both
     implementations through the same fakes, and the outputs were compared. The commands were
@@ -1872,7 +1872,7 @@ the parts that live in the areas it already has.
 
 ## 3.14 The sequence
 
-- **`src/phasekit/auto.py`** now holds the whole sequence. From `bin/phasekit.ps1` it ports
+- **`src/phasekit/auto.py`** now holds the whole sequence. From `legacy/pwsh/bin/phasekit.ps1` it ports
   `Invoke-Auto` (`invoke_auto`, which runs `_Sequence.walk`) and its nested functions:
   - `Stop-Auto` (`stop`) and `Get-ArbiterDetail` (`_arbiter_detail`);
   - `Invoke-ArbiterStep` (`arbiter_step`);
@@ -1880,7 +1880,7 @@ the parts that live in the areas it already has.
     `run_resuming`, `stop_on_run_error`);
   - `Invoke-RunWithFallback` (`run_with_fallback`).
 
-  From `lib/PhaseKit.ps1` it ports:
+  From `legacy/pwsh/lib/PhaseKit.ps1` it ports:
   - the runner mark: `Set-RunnerMark` and `Clear-RunnerMark` (`Get-RunnerFile` and
     `Get-RunnerState` came ahead with the dashboard, 3.11);
   - the journal: `Open-AutoJournal`, `Close-AutoJournal` and `Get-AutoJournalFile`
@@ -1915,7 +1915,7 @@ the parts that live in the areas it already has.
     (`plan.show_steps`), and `steps_frame` reads into those the dashboard frame of 3.11. 3.3
     left the two commands unwired for want of that frame.
 - **Files written as pwsh writes them:**
-  - The stop note and the finish note are here-strings in `bin/phasekit.ps1`. A here-string
+  - The stop note and the finish note are here-strings in `legacy/pwsh/bin/phasekit.ps1`. A here-string
     keeps the line ends of its source file, CRLF in this checkout (checked with a probe script),
     so they are written with `os.linesep`. The body of a stop note keeps the LF of pwsh's
     `` "`n" ``. Decision: `os.linesep` stands for the source's line ends, because git checks the
@@ -2005,7 +2005,7 @@ the parts that live in the areas it already has.
     another system is accepted with `-DryRun` only.
 
   `test_resilience.py`'s `watchdog()` helper now runs the watchdog of the implementation under
-  test. Until now it ran tools/watchdog.ps1 under both implementations, which closes the 2.6
+  test. Until now it ran legacy/pwsh/tools/watchdog.ps1 under both implementations, which closes the 2.6
   deviation "the watchdog is pwsh-only until 3.15".
 - **Starting this Python again (decision).** On Windows, a virtual environment's `python.exe`
   is a launcher that starts the base interpreter as a child process. Started through it, a
@@ -2063,11 +2063,11 @@ the parts that live in the areas it already has.
   because the headers are in the system's language.
 - **Resolved in 0.2 (previously reproduced from 2.6):**
   - Removed `_relaunch_as_pwsh_binds_it` in `src/phasekit/resilience.py` and switched
-    `tools/watchdog.ps1` to hashtable splatting (`@params`), forwarding `auto-targets.txt`
+    `legacy/pwsh/tools/watchdog.ps1` to hashtable splatting (`@params`), forwarding `auto-targets.txt`
     as `-Targets` in both implementations.
   - Replaced the unconditional `limits.send_notice` on `"given-up"` with
     `limits.notify_owner(cfg, ...)` in Python and guarded `Send-PhaseKitNotice` with
-    `$cfg.notify` in `tools/watchdog.ps1`.
+    `$cfg.notify` in `legacy/pwsh/tools/watchdog.ps1`.
 - **Differences that only a byte comparison sees:**
   - `auto-watchdog.json` is rewritten from Python datetimes, which keep microseconds, so the
     seventh digit of each kept restart's fraction becomes 0. pwsh keeps the 100 ns tick it read.
@@ -2075,7 +2075,7 @@ the parts that live in the areas it already has.
   - `resume` relaunches the paused runner's arguments with its own executable, in both
     implementations. A runner paused under one implementation and resumed under the other is
     therefore started wrongly: pwsh would run `-m phasekit auto`, and Python would run
-    `-NoProfile ... -File bin/phasekit.ps1 auto`. Phase 4.1 tests the hand-over between
+    `-NoProfile ... -File legacy/pwsh/bin/phasekit.ps1 auto`. Phase 4.1 tests the hand-over between
     implementations.
   - `-Detach` drops `-DryRun` and `-Force` on the way to the child, in both implementations. So
     `auto -Detach -Force` runs without `-Force`.
@@ -2133,7 +2133,7 @@ the parts that live in the areas it already has.
   its "can no longer start native commands" line and was stuck in `Test-NativeCommand`: its child
   `git --version`, started without a console host, waited forever (thread state `LpcReply`)
   instead of failing at once (0xE9, or exit -1073741502) as it did before on this machine. So the
-  runner never left its stop. `Test-NativeCommand` (lib/PhaseKit.ps1) and `test_native_command`
+  runner never left its stop. `Test-NativeCommand` (legacy/pwsh/lib/PhaseKit.ps1) and `test_native_command`
   (src/phasekit/auto.py) now bound that start: a git that has not ended in 30 s is stopped and
   counts as a start that failed. pwsh starts it through `Process.Start` with the runner's own
   console, as `& git` does; Python passes `timeout=30` to `subprocess.run`. With a working
@@ -2151,8 +2151,8 @@ the parts that live in the areas it already has.
 
 A product change, not a port: written in pwsh and Python together, pinned by contract tests.
 
-- **pwsh.** `lib/PhaseKit.ps1`: `Get-GatePaths`, `ConvertTo-GatePathRegex`,
-  `Test-GatePathsChanged`, `Get-GateChanges`, and `Invoke-Gates -ByPath`. `bin/phasekit.ps1`:
+- **pwsh.** `legacy/pwsh/lib/PhaseKit.ps1`: `Get-GatePaths`, `ConvertTo-GatePathRegex`,
+  `Test-GatePathsChanged`, `Get-GateChanges`, and `Invoke-Gates -ByPath`. `legacy/pwsh/bin/phasekit.ps1`:
   the `-All` switch, `gates` passes `-ByPath` unless `-All`, and `Invoke-Merge` passes it
   except at a checkpoint of fast verify mode. The help text names `-All`.
 - **Python.** `src/phasekit/gates.py`: `gate_paths`, `gate_path_regex`, `gate_paths_changed`,
@@ -2187,14 +2187,14 @@ A product change, not a port: written in pwsh and Python together, pinned by con
   - *Python reads the key `paths` exactly*; pwsh's property lookup ignores its case. The same
     holds for `slow` and `retries` since 3.5.
 - **This repository's gates.** The pwsh suite gate has `"paths"`: `bin/`, `lib/`, `tools/`,
-  `tests/`, `!tests/contract/`, `phasekit.json`, the rule `tools/gate-select.ps1` had. Moved: the
+  `tests/`, `!tests/contract/`, `phasekit.json`, the rule `legacy/pwsh/tools/gate-select.ps1` had. Moved: the
   rule; phasekit applies it and skips the gate itself. Stayed, as a deviation: the gate's command
-  still goes through `tools/gate-select.ps1 -Gate pwsh-suite`. That mode no longer has a list of
+  still goes through `legacy/pwsh/tools/gate-select.ps1 -Gate pwsh-suite`. That mode no longer has a list of
   its own. It reads the gate's `paths` from `phasekit.json` and applies them with lib's
   functions, for a phasekit before 1.17, which ignores `paths`: the stable installation in
   `../phasekit` (5de7034, 2026-11-17) that runs this sequence's merges. With `run-tests.ps1` as
   the command, its merges would run the pwsh suite every time until it is updated. Once it is,
-  the command can become `tools/run-tests.ps1` and the mode can go. Stayed entirely: the contract
+  the command can become `legacy/pwsh/tools/run-tests.ps1` and the mode can go. Stayed entirely: the contract
   (pwsh) gate's choice of single test files (finer than a skip; its skip alone in `paths` would
   keep its list in two places). `Get-ChangedFiles` in the script gained `--no-renames`.
   Consequence: in this repository `phasekit gates -All` starts both scripts, which still choose
@@ -2209,7 +2209,7 @@ A product change, not a port: written in pwsh and Python together, pinned by con
   example was not added: it would be one more placeholder (lint's error count on a fresh
   `init`, `test_smoke.py`) and a narrow default is a gate that quietly stops checking.
 - **Tests.**
-  - `tests/gate-paths.tests.ps1` (61 cases): the globs (27: folder with a slash, depth, a
+  - `legacy/pwsh/tests/gate-paths.tests.ps1` (61 cases): the globs (27: folder with a slash, depth, a
     folder whose name starts the same, a plain name at the root only, `*`, `**/`, `**` at the
     end, `?`, literal characters, case, backslash, `./` and `/`, `!`, last match wins, only
     `!` globs, globs naming nothing, many files, no files); `Get-GatePaths` (4); on a task
@@ -2218,7 +2218,7 @@ A product change, not a port: written in pwsh and Python together, pinned by con
     out, deleted run it); every gate runs (6: without `-ByPath`, `PHASEKIT_FULL_GATES=1`, any
     other value does not count, a base git cannot find, a detached HEAD, outside a repository);
     the command (5: `phasekit gates` skips and prints the line and "All gates green.", `-All`
-    runs it); `tools/gate-select.ps1 -Gate pwsh-suite -DryRun` on a scratch repository (7:
+    runs it); `legacy/pwsh/tools/gate-select.ps1 -Gate pwsh-suite -DryRun` on a scratch repository (7:
     nothing, a doc, a contract test skip; lib/, a pwsh test, phasekit.json run; the variable).
   - `tests/contract/test_gates.py`, both implementations (23 new of 35):
     `test_a_gate_with_paths_the_branch_did_not_touch_is_skipped_and_one_without_runs`,
@@ -2274,12 +2274,12 @@ New contract tests, and one fix they needed in both implementations.
   phasekit auto`, both exited at once, and resume said "no runner has announced itself yet".
   Found by the pause test, pwsh to Python. The marker's format does not change (invariant 4):
   the reader does.
-  - `Get-ResumeArguments` (`lib/PhaseKit.ps1`) and `resume_arguments`
+  - `Get-ResumeArguments` (`legacy/pwsh/lib/PhaseKit.ps1`) and `resume_arguments`
     (`src/phasekit/resilience.py`) return the arguments to hand this implementation and whether
     the runner was the other's. A pwsh runner's command line names `phasekit.ps1`; a Python
     runner's runs `-m phasekit`. A line of the other implementation keeps only what follows
     that, and puts this implementation's own start in front, as its `-Detach` does:
-    `-NoProfile [-ExecutionPolicy Bypass] -File "<bin/phasekit.ps1>"` for pwsh, `-m phasekit`
+    `-NoProfile [-ExecutionPolicy Bypass] -File "<legacy/pwsh/bin/phasekit.ps1>"` for pwsh, `-m phasekit`
     for Python. Anything else, a line of its own included, is handed on as before.
   - Resume then says "The paused runner was the Python implementation's: this one carries on,
     with its arguments." (or "the pwsh implementation's"), and the rest of its output is
@@ -2290,7 +2290,7 @@ New contract tests, and one fix they needed in both implementations.
   - Not recognised: a Python runner started through an installed `phasekit` script rather
     than `-m phasekit` (every detached runner uses `-m phasekit`; a foreground one paused from
     another terminal may not). Its line is handed on as it is, as before.
-  - `tests/pause.tests.ps1`, "relaunching a runner of either implementation" (7 cases): a pwsh
+  - `legacy/pwsh/tests/pause.tests.ps1`, "relaunching a runner of either implementation" (7 cases): a pwsh
     line as it is, a Python line after this script (with and without arguments), a pwsh line
     that also names the module stays pwsh's, nothing recorded. The Python function is covered
     by the pause test above, in both directions.
@@ -2332,7 +2332,7 @@ Packaging only: no module of `src/phasekit` changed, so no contract test changed
 - **Resolved in 1.3.** `templates/DRAFT.md` previously told the draft agent to run `pwsh
   -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1" lint` (and `steps`, `gates`), which a wheel
   install lacked. It now uses `{{PHASEKIT_CMD}}`, expanded to `phasekit` in Python and
-  `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"` in `bin/phasekit.ps1`.
+  `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"` in `legacy/pwsh/bin/phasekit.ps1`.
   The README's relative links and images do not resolve on PyPI's project page.
 
 ## 4.4 pwsh becomes the legacy version
@@ -2348,7 +2348,7 @@ stderr.
   so the 2.0.0 entry says it is the first release and includes the 1.0.0 list, and adds what
   came after it (the Python implementation, PyPI, `doctor`, the lint checks, the fixes of
   1.8-1.16).
-- **The legacy note.** `bin/phasekit.ps1` prints `$script:LegacyNote` (lib/PhaseKit.ps1) as one
+- **The legacy note.** `legacy/pwsh/bin/phasekit.ps1` prints `$script:LegacyNote` (legacy/pwsh/lib/PhaseKit.ps1) as one
   line on **stderr**, on every call, right after loading the library. stderr, so that nothing
   reading stdout changes: `version` is still one line, `forecast -Json` still parses, a gate
   still reads what it read. `PHASEKIT_NO_LEGACY_NOTE` (any non-empty value) hides it, and so
@@ -2358,17 +2358,17 @@ stderr.
   `$env:`. The first version set `PHASEKIT_NO_LEGACY_NOTE` itself after printing; the profile
   function runs the script with `&`, in the caller's own shell, so that write outlived the call
   and the note showed once per terminal (review round 1). A foreground (not detached) run's
-  gates that call `bin/phasekit.ps1` now print the note on their stderr; it is one line, and a
+  gates that call `legacy/pwsh/bin/phasekit.ps1` now print the note on their stderr; it is one line, and a
   gate is judged by its exit code.
-- **The tests hide it.** `tools/run-tests.ps1` and the contract's `PhaseKit.environment()` set
+- **The tests hide it.** `legacy/pwsh/tools/run-tests.ps1` and the contract's `PhaseKit.environment()` set
   `PHASEKIT_NO_LEGACY_NOTE=1`: the note is pwsh's alone, not shared behaviour, and no other
   test is about it. Covered by:
-  - `tests/version.tests.ps1`, "the version": the library says 2.0.0, and so do
+  - `legacy/pwsh/tests/version.tests.ps1`, "the version": the library says 2.0.0, and so do
     `pyproject.toml` and `src/phasekit/config.py`; `CHANGELOG.md` has a `## [2.0.0]` entry.
-  - `tests/version.tests.ps1`, "the legacy note" (the variable cleared): `version` exits 0 with
+  - `legacy/pwsh/tests/version.tests.ps1`, "the legacy note" (the variable cleared): `version` exits 0 with
     stdout still the version line alone and stderr exactly the note, which names `pipx install
     phasekit` and `docs/legacy-pwsh.md`, and that file exists; `lint` prints it too;
-    three `& bin/phasekit.ps1 version` in one pwsh process print it three times and leave
+    three `& legacy/pwsh/bin/phasekit.ps1 version` in one pwsh process print it three times and leave
     neither variable set in that process; `PHASEKIT_DETACHED=1` leaves stderr empty;
     `PHASEKIT_NO_LEGACY_NOTE=1` leaves stderr empty and the version line the same. The three
     middle checks fail against the first version (1 note, `[1]` left behind, 1 note).
@@ -2376,7 +2376,7 @@ stderr.
     both implementations, the note on: stdout is `phasekit <pyproject's version> (` and one
     line; pwsh's stderr is one line with the note, Python's is empty.
   Not in a test: that `Start-Detached` and `Invoke-Resume` set `PHASEKIT_DETACHED` for the
-  child (read in bin/phasekit.ps1; the test sets the variable itself).
+  child (read in legacy/pwsh/bin/phasekit.ps1; the test sets the variable itself).
 - **Docs.** The README's Requirements and Install now name Python only (PyPI first, then an
   editable install of a clone, with the installation guard that applies to it); the pwsh
   install, profile function, separate-clone example and the two `tools/*.ps1` schedulers moved
@@ -2385,7 +2385,7 @@ stderr.
   `publish.yml` give their examples as 2.0.0.
 - **Updated in 1.3** (`templates/DRAFT.md` now uses `{{PHASEKIT_CMD}}`, expanded to `phasekit`
   by `src/phasekit/scaffold.py` and to `pwsh -NoProfile -File "{{PHASEKIT}}/bin/phasekit.ps1"` by
-  `bin/phasekit.ps1`, with `expected_draft` in `tests/contract/test_lessons.py` branched on
+  `legacy/pwsh/bin/phasekit.ps1`, with `expected_draft` in `tests/contract/test_lessons.py` branched on
   `phasekit.impl`). Still open from 4.4:
   the Python refusal on the installation (`run.refuse_installation`) still suggests
   `pwsh -NoProfile -File ".../bin/phasekit.ps1"`, word for word as pwsh does; and
@@ -2434,7 +2434,7 @@ the check: 402 passed and 1 skipped (403 tests) before and after.
     which Windows reads. Kept.
   - `agent.StallGuard.stopped` and `usage.TargetSpend.review_usd`, `review_requests`: written,
     never read in Python. The pwsh originals are the same (`$state.stopped`,
-    `reviewUsd`/`reviewRequests`), and `tests/usage.tests.ps1` checks `reviewUsd`. Kept, as
+    `reviewUsd`/`reviewRequests`), and `legacy/pwsh/tests/usage.tests.ps1` checks `reviewUsd`. Kept, as
     ported; reached by the contract.
 
   vulture does not see code whose only caller is itself dead, so the 42 functions the contract

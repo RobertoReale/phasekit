@@ -2,8 +2,8 @@
 What an agent prints, as phasekit shows it: claude's stream-json and agy's events rendered
 line by line, the log files they are kept in, and `phasekit logs [-Follow] [-Full]`.
 
-The pwsh originals are Write-StreamLine and its helpers in lib/PhaseKit.ps1, and New-LogPath,
-Write-LogHeader, Get-NewestLog, Watch-Logs and Invoke-Logs in bin/phasekit.ps1. The values
+The pwsh originals are Write-StreamLine and its helpers in legacy/pwsh/lib/PhaseKit.ps1, and New-LogPath,
+Write-LogHeader, Get-NewestLog, Watch-Logs and Invoke-Logs in legacy/pwsh/bin/phasekit.ps1. The values
 come from ConvertFrom-Json, so a property is read case-insensitively and missing is $null
 (prompt._prop), a value is shown as pwsh's [string] shows it (`_s`), and a comparison is
 case-insensitive (lessons.ieq).

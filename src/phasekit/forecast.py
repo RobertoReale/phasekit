@@ -2,7 +2,7 @@
 When the sequence ends, allowance included, and what one screen of `phasekit dashboard` shows:
 the port of Get-AllowanceModel, Invoke-ForecastWalk, Get-CompletionForecast,
 ConvertTo-ForecastSummary, Format-ForecastLines, Format-AccountLines and Get-DashboardFrame
-(lib/PhaseKit.ps1).
+(legacy/pwsh/lib/PhaseKit.ps1).
 
 The forecast walks the remaining work through the five-hour and the weekly allowance windows,
 as the logs have measured them (usage.usage_history). Everything it reads comes from the logs,

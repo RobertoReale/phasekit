@@ -1,7 +1,7 @@
 """
 Running the agent: the launch, the stall guard that stops an agent gone silent, and the stop of
 a whole process tree. The Python counterpart of Invoke-Agent, Start-StallGuard,
-Select-AgentProcess, Stop-StallGuard and Stop-ProcessTree in lib/PhaseKit.ps1 (PLAN.md 3.9).
+Select-AgentProcess, Stop-StallGuard and Stop-ProcessTree in legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.9).
 
 What the agent writes is logged and rendered by phasekit.streams. A resume under a chosen
 account first copies the conversation across from the account that holds it

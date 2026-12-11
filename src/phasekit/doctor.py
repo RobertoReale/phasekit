@@ -154,8 +154,8 @@ _PROFILE_PHASEKIT = re.compile(
 def _profile_findings() -> list[DoctorFinding]:
     """
     A PowerShell profile that defines `phasekit` shadows this install in every interactive pwsh:
-    typing `phasekit` there runs whatever the profile points at, usually an old checkout's
-    bin/phasekit.ps1, not this version. The gates are not affected: they run pwsh -NoProfile.
+    typing `phasekit` there runs whatever the profile points at, usually the phasekit.ps1 of an
+    old checkout, not this version. The gates are not affected: they run pwsh -NoProfile.
     """
     out: list[DoctorFinding] = []
     for path in pwsh_profiles():

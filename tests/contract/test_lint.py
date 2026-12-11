@@ -2,7 +2,7 @@
 The contract of `phasekit lint`: every error and warning class of Test-PlanLint, the line each
 one prints, the summary and the exit code.
 
-Mirrors tests/lint.tests.ps1 (the plan, the sequence, the gates, the same heading twice, the
+Mirrors legacy/pwsh/tests/lint.tests.ps1 (the plan, the sequence, the gates, the same heading twice, the
 references of 1.10, a plan in another language) through the command instead of the function.
 One class is left out: "<models> need the Antigravity CLI (agy), which is not installed" cannot
 be reached, because the harness puts the fake agy first on PATH for every call and refuses a call

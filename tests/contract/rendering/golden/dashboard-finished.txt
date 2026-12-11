@@ -1,20 +1,24 @@
 
-  phasekit  repo                                               10/06 10:30
+  phasekit  repo                                          10/06/2026 10:30
 
   ██████████████████████████████████████████████████   3 / 3   100%
 
   model     sonnet / effort medium
 
   pace      typical target 14m   quickest quarter 12m   (3 measured)
-            25m per target as it has actually gone, waits included
 
   left      nothing - every target in the sequence has landed
-  accounts   main   5h 31% (resets 12:00)   read 10:06
-  since     10/06 09:15   (1h 15m elapsed)
+  ran       10/06/2026 09:15 to 10/06/2026 10:22   (1h 7m)
+
+  accounts   main   5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00   read 10/06/2026 10:06
 
   A ███ 3/3
 
             what each phase and target is:  phasekit steps
 
   FINISHED  the sequence walked every target it was given.
+  used      18 requests, 64 new in, 556k cache read, 47k cache write, 3k out,
+            ~$3.93 at API prices
+  work      1h 4m of agent time over 3 targets
+  slowest   A.1 40m   A.3 14m   A.2 10m
 

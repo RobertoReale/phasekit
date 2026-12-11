@@ -7,8 +7,8 @@ tools/contract-coverage.py checks (it runs in the contract gate). Keys whose eff
 mid-run (usageLimit, notify, requireCleanTree, preflight, agyCredits, lintBeforeAuto, workingDir)
 are pinned here as accepted; their behaviour belongs to the run contracts of 2.4 and later.
 
-Mirrors the config cases of tests/models.tests.ps1, tests/verify.tests.ps1 and
-tests/lessons.tests.ps1, and the error messages Get-PhaseKitConfig throws.
+Mirrors the config cases of legacy/pwsh/tests/models.tests.ps1, legacy/pwsh/tests/verify.tests.ps1 and
+legacy/pwsh/tests/lessons.tests.ps1, and the error messages Get-PhaseKitConfig throws.
 """
 
 from __future__ import annotations
@@ -273,8 +273,6 @@ def test_usage_limit_that_is_not_a_number(repo, phasekit, key):
 def test_a_usage_limit_wait_of_zero_minutes_is_refused(repo, phasekit):
     # With no reset time in the message every retry would wait 0 min, and maxRetries would be
     # spent in seconds. pwsh ignores a 0 and keeps its default; Python refuses it.
-    if phasekit.impl != "python":
-        pytest.skip("pwsh ignores a zero waitMinutes; Python refuses it")
     configure(repo, usageLimit={"waitMinutes": 0})
     r = phasekit("lint")
     assert r.code == 1, r.output
@@ -286,8 +284,6 @@ def test_a_usage_limit_wait_of_zero_minutes_is_refused(repo, phasekit):
 
 @pytest.mark.area("plan", "config")
 def test_lint_warns_when_date_format_uses_lowercase_mm_without_hh_or_mm(repo, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("dateFormat lint warning is Python-only")
     configure(repo, dateFormat="dd/mm/yyyy")
     r = phasekit("lint")
     assert r.code == 0, r.output
@@ -301,8 +297,6 @@ def test_lint_warns_when_date_format_uses_lowercase_mm_without_hh_or_mm(repo, ph
 
 @pytest.mark.area("config", "gates")
 def test_shell_setting_validates_top_level_and_per_gate(repo, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("gate shell configuration is Python-only")
     configure(repo, shell="bogus")
     r = phasekit("lint")
     assert r.code == 1, r.output
@@ -316,8 +310,6 @@ def test_shell_setting_validates_top_level_and_per_gate(repo, phasekit):
 
 @pytest.mark.area("config", "resilience", "gates")
 def test_python_only_config_keys_are_accepted_and_validated(repo, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("Python-only config keys")
     configure(
         repo,
         dateFormat="iso",

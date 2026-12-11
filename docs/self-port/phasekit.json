@@ -44,10 +44,10 @@
   },
 
   "gates": [
-    { "name": "plan lint", "cwd": "../..", "run": "pwsh -NoProfile -File bin/phasekit.ps1 lint -Config docs/self-port/phasekit.json" },
-    { "name": "pwsh suite", "cwd": "../..", "run": "pwsh -NoProfile -File tools/gate-select.ps1 -Gate pwsh-suite",
+    { "name": "plan lint", "cwd": "../..", "run": "pwsh -NoProfile -File legacy/pwsh/bin/phasekit.ps1 lint -Config docs/self-port/phasekit.json" },
+    { "name": "pwsh suite", "cwd": "../..", "run": "pwsh -NoProfile -File legacy/pwsh/tools/gate-select.ps1 -Gate pwsh-suite",
       "paths": ["bin/", "lib/", "tools/", "tests/", "!tests/contract/", "docs/self-port/phasekit.json"] },
-    { "name": "contract (pwsh)", "cwd": "../..", "run": "pwsh -NoProfile -File tools/gate-select.ps1 -Gate contract-pwsh", "slow": true },
+    { "name": "contract (pwsh)", "cwd": "../..", "run": "pwsh -NoProfile -File legacy/pwsh/tools/gate-select.ps1 -Gate contract-pwsh", "slow": true },
     { "name": "contract (python)", "cwd": "../..", "run": "uv run --extra dev python -m pytest -q -n auto tests/contract --impl python", "slow": true },
     { "name": "python static", "cwd": "../..", "run": "uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }" }
   ],

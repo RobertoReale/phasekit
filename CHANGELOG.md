@@ -5,6 +5,27 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
+## [Unreleased]
+
+### Removed
+
+- **The PowerShell version is archived.** Its six months of fixes for real bugs since 2.0.0
+  are over: `bin/phasekit.ps1`, `lib/PhaseKit.ps1`, its tools (`run-tests`, `watchdog`,
+  `resume-at-logon`, `gate-select`), its tests and its fakes moved, unchanged, to
+  `legacy/pwsh`, where they are kept for reference and no longer run. To keep using it, run it
+  from the `v2.0.0` tag ([docs/legacy-pwsh.md](docs/legacy-pwsh.md)).
+- The behaviour contract drives the Python version only: `--impl pwsh` and
+  `tests/contract/ported.txt` are gone (`--impl python` is still accepted), and the CI jobs
+  that ran the pwsh suite and the contract against pwsh are removed. The contract's hand-over
+  tests now hand a sequence from one Python process to another.
+
+### Changed
+
+- `tools/contract-coverage.py` checks the config keys of the Python version; it had all of
+  the PowerShell version's.
+- `tests/unit/test_version_unit.py` checks that `pyproject.toml` and the package name the same
+  version and that this changelog has an entry for it, as `tests/version.tests.ps1` did.
+
 ## [2.0.0] - 2026-12-11
 
 phasekit is now a Python package, and the PowerShell version is the legacy one. 1.0.0 was never
@@ -308,5 +329,6 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main

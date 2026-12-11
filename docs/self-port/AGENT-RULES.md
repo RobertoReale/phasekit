@@ -20,8 +20,8 @@ The gates are the `gates` array of `phasekit.json`; PLAN.md §1 "The gates" list
 task that creates each. Today:
 
 ```
-pwsh -NoProfile -File bin/phasekit.ps1 lint      # 0 errors
-pwsh -NoProfile -File tools/run-tests.ps1        # exit 0, every tests/*.tests.ps1 passes
+pwsh -NoProfile -File legacy/pwsh/bin/phasekit.ps1 lint      # 0 errors
+pwsh -NoProfile -File legacy/pwsh/tools/run-tests.ps1        # exit 0, every tests/*.tests.ps1 passes
 uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }   # every config key covered, 0 failed (slow)
 uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # 0 failed; only the areas in tests/contract/ported.txt (slow)
 uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }   # 0 errors

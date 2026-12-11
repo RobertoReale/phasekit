@@ -1,87 +1,26 @@
 # Tests
 
-Each `tests/*.tests.ps1` is a standalone pwsh script that prints `ok`/`FAIL` lines and exits 1
-when something failed. `tools/run-tests.ps1` runs every one in its own pwsh and ends with
-each file's duration, `N of M test files passed.` and the wall time.
+Two suites, both pytest, both run through `uv` from the project's `.venv`, never the machine's
+Python:
 
-```powershell
-pwsh -NoProfile -File tools/run-tests.ps1           # the whole suite, in parallel (about 3-4 minutes)
-pwsh -NoProfile -File tools/run-tests.ps1 -Jobs 4   # at most 4 files at once
-pwsh -NoProfile -File tools/run-tests.ps1 -Serial   # one at a time, live output (about 19 minutes)
-pwsh -NoProfile -File tests/review.tests.ps1        # one file
+```sh
+uv run --extra dev pytest -q tests/unit                                 # the unit tests, in process
+uv run --extra dev python tools/contract-coverage.py                    # every config key in a contract test (2.3)
+uv run --extra dev python -m pytest -q -n auto tests/contract           # the behaviour contract, in parallel
+uv run --extra dev python -m pytest -q tests/contract/test_smoke.py     # one file, serial
 ```
 
-### How the runner schedules the files
-
-- **Parallel by default.** `-Jobs` files run at once, each in its own `pwsh -NoProfile`
-  process. The default is the number of processors, capped at 8. A file's output is captured
-  and printed as one block when the file finishes, so two files never interleave.
-- **Slowest first.** Each run writes the duration of every file to `.phasekit/test-times.json`
-  (git-ignored), and the next run starts the longest ones first. A file with no record, such
-  as a new one, starts before all of them, largest first.
-- **`-Serial`** is the old behaviour: one file at a time, by name, output streamed as it comes.
-- **In CI** each file is one `::group::`, printed when it finishes, and a failing file also
-  gets an `::error::` line.
-- **No legacy note.** The runner sets `PHASEKIT_NO_LEGACY_NOTE=1`, so the line
-  `bin/phasekit.ps1` prints on stderr since 2.0.0 is in no file's output; every file that
-  starts the CLI sets it too, next to `$phasekit`, so a file run on its own
-  (`pwsh -NoProfile -File tests/<name>.tests.ps1`) sees the same output.
-  `version.tests.ps1` clears it to check the note itself.
-
-The slowest files were split by scenario group so that no single file sets the wall time.
-`models`, `review` and `arbiter` each keep their unit cases and some end-to-end scenarios; the
-other scenarios moved, unchanged, to `models-fallback`, `models-accounts`, `models-login`,
-`review-verdict`, `review-trust` and `arbiter-edge`. What each group shares (the temporary
-root, `Test-Case`, `New-Project`, `Invoke-Sequence`) lives in `models.setup.ps1`,
-`review.setup.ps1` and `arbiter.setup.ps1`. These are dot-sourced and are not test files
-themselves: the runner only picks up `*.tests.ps1`. `antigravity-readonly` (a read-only agy run
-refused a command) uses `arbiter.setup.ps1` too, with the fake agy put on `PATH` before the fake
-claude. `models-agy-login` (a lost agy login, agy's reset time, agy's closed standard input) and
-`models-account-wait` (the way back to Claude, and a wait ended by another account's login)
-share `agy-login.setup.ps1`: a runner started in a process of its own, and a login changed
-while the run waits (PLAN.md 1.14).
+The PowerShell version's own suite (`tests/*.tests.ps1` and `tools/run-tests.ps1`) was archived
+with it; [legacy/pwsh/tests/README.md](../legacy/pwsh/tests/README.md) describes it.
 
 No test spends real quota. Everything that would call `claude` or `agy` calls a fake CLI
 found first on `PATH`.
 
 ## The fake CLIs
 
-There are two sets of fakes. They behave the same way, and the suite passes with either.
-
-| Set | Folder | Language |
-|---|---|---|
-| pwsh (the default) | `tests/fake-claude/claude.ps1`, `tests/fake-agy/agy.ps1` | PowerShell |
-| Python | `tests/fakes/claude.py`, `tests/fakes/agy.py` (shared code in `_fake.py`) | Python 3, standard library only |
-
-The Python set exists for the Python port (PLAN.md, Phase 2 onwards): its tests will drive
-the same fakes without needing pwsh.
-
-### Picking a set: `PK_FAKES`
-
-`tests/use-fakes.ps1` reads `PK_FAKES` and sets `$fakeClaude` and `$fakeAgy`, the folders the
-tests put on `PATH`. The tests that run the fakes dot-source it: `antigravity` and `lint`
-directly, and the `arbiter*`, `models*` and `review*` files through their `*.setup.ps1`.
-
-| `PK_FAKES` | Fakes on `PATH` |
-|---|---|
-| unset, or `pwsh` | `tests/fake-claude` and `tests/fake-agy` |
-| `python` | `tests/fakes` (both CLIs in one folder) |
-
-To run the suite with the Python fakes:
-
-```powershell
-$env:PK_FAKES = 'python'; pwsh -NoProfile -File tools/run-tests.ps1
-```
-
-```sh
-PK_FAKES=python pwsh -NoProfile -File tools/run-tests.ps1
-```
-
-`PK_PYTHON` picks the interpreter the shims start. The default is `python` on Windows and
-`python3` elsewhere.
-
-`stall.tests.ps1`, `midrun.tests.ps1` and `version.tests.ps1` build their own throwaway `claude`
-stubs. They do not use either set, so `PK_FAKES` does not change them.
+`tests/fakes/claude.py` and `tests/fakes/agy.py` (shared code in `_fake.py`), Python 3,
+standard library only. `PK_PYTHON` picks the interpreter the shims start. The default is
+`python` on Windows and `python3` elsewhere.
 
 ### What the fakes do
 
@@ -113,8 +52,7 @@ Two more answer `phasekit doctor` and are not calls: nothing is recorded for the
 `<id><tab><label>`) for the models `PK_AGY_MODELS` names. `agy --log-file <f> models` (the
 flag before the subcommand, as agy 1.5.12 takes it) also writes to `<f>` the line agy's own log
 has when its Google login holds (`OAuth: authenticated successfully as ...`), or with
-`PK_AGY_AUTH=1` one that says it is not logged in. `doctor.tests.ps1` drives both; it never
-runs `doctor -Live`.
+`PK_AGY_AUTH=1` one that says it is not logged in.
 
 ### Environment variables
 
@@ -179,11 +117,9 @@ All are in `$PK_FAKE_DIR`, one entry appended per call.
 | `probes.txt` | claude (Python fake only) | `<account> <model>`: a `phasekit account -Live` call |
 | `stdin.txt` | agy (Python fake only) | with `PK_AGY_AUTH=1`: what the wait for a code found on standard input: `eof` (closed), `line` (one was typed) or `open` (nothing, until the wait ran out) |
 
-`PK_STALL`, `PK_ORPHAN` and `PK_STREAM_FAULT` exist in the Python fake only: the pwsh fake is a
-script the runner runs inside its own process, which can neither go silent apart from it nor
-leave a process behind. `PK_LOG_HOLD` is there for the contract, its only user. The same goes for `PK_AGY_AUTH_SECONDS` and `stdin.txt`: only a process of its own has
-a standard input of its own. `PK_FINAL` is there only because the contract is its only user. Every contract run
-uses the Python fake (`tests/fakes`), under either implementation.
+"Python fake only" marks what the archived pwsh fakes (`legacy/pwsh/tests/fake-claude`,
+`fake-agy`) never had: a script the runner ran inside its own process could neither go silent
+apart from it nor leave a process behind, nor have a standard input of its own.
 
 A prompt longer than phasekit puts on a command line (8,000 characters) comes as a short one
 whose last line is `Prompt file: <path>`. Both fakes read that file, as the real agent is told
@@ -196,71 +132,56 @@ to, and treat its text as the prompt: `prompts.txt` and the choice of kind see t
 | Shim | Used by | How it passes the arguments |
 |---|---|---|
 | `claude`, `agy` (sh) | Linux and macOS | `exec python3 claude.py "$@"`: exact |
-| `claude.ps1`, `agy.ps1` | pwsh on any OS (pwsh prefers a `.ps1` to a `.cmd` in the same folder) | `& python claude.py @args`: exact |
 | `claude.cmd`, `agy.cmd` | Windows callers that go through `PATHEXT`: Python's `shutil.which`, `subprocess`, cmd.exe | see below |
 
-The `.ps1` launchers are there because a `.cmd` cannot pass phasekit's arguments on. Every
-prompt has more than one line, and cmd.exe cuts `%*` at the first newline. pwsh also passes
-arguments to a `.cmd` without escaping their embedded quotes. So the `.cmd` shims pass
-nothing: they set `PK_FAKE_VIA_CMD=1`, and the fake reads its arguments back from the command
-line of the cmd.exe that ran the shim, split the way the C runtime splits it.
+A `.cmd` cannot pass phasekit's arguments on: every prompt has more than one line, and cmd.exe
+cuts `%*` at the first newline. So the `.cmd` shims pass nothing: they set
+`PK_FAKE_VIA_CMD=1`, and the fake reads its arguments back from the command line of the
+cmd.exe that ran the shim, split the way the C runtime splits it. (The archived pwsh version
+ran the fakes through `.ps1` launchers, now in `legacy/pwsh/tests/fakes`.)
 
 This round-trips what Python's `subprocess` sends: multi-line prompts, quotes, `%`, `^`, `&`,
 `|`, `<`, `>`, a trailing backslash, an empty argument. What cmd.exe acts on before the shim
 runs still happens. On the first line of the command, an unquoted `&`, `|`, `<` or `>` is a
 cmd.exe operator. Callers that quote their arguments, as `subprocess` does, do not run into
-this. A pwsh caller never reaches the `.cmd`.
+this.
 
 ## The behaviour contract
 
 `tests/contract` is the language-neutral contract (PLAN.md Phase 2): pytest tests that drive
-the `phasekit` command as a black box and check only what a user can observe (exit codes,
-output, files, git state). The same tests run against either implementation. The dev tools
-live in the project's `.venv` through `uv`, never in the machine's Python:
+the `phasekit` command (`python -m phasekit`) as a black box and check only what a user can
+observe (exit codes, output, files, git state). Until the PowerShell version was archived, the
+same tests ran against it too (`--impl pwsh`); `--impl python` is still accepted. Tests use the
+pwsh flag spelling (`-DryRun`, `-Json`), which the Python CLI accepts.
 
-```powershell
-uv run --extra dev python tools/contract-coverage.py                          # every config key in a test (2.3)
-uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh     # with the line above, the "contract (pwsh)" gate
-uv run --extra dev python -m pytest -q -n auto tests/contract --impl python   # the "contract (python)" gate: the ported areas only
-uv run --extra dev python -m pytest -q tests/contract/test_smoke.py           # one file, serial
-```
-
-`--impl` defaults to `PHASEKIT_IMPL`, else `pwsh`. `pwsh` runs `pwsh -NoProfile -File
-bin/phasekit.ps1`, `python` runs `python -m phasekit`. Tests use the pwsh flag spelling
-(`-DryRun`, `-Json`).
-Every call gets `PHASEKIT_NO_LEGACY_NOTE=1`: pwsh's legacy note is not shared behaviour.
-`test_version_is_the_packages_and_the_note_stays_off_stdout` turns it on, and checks it stays
-on stderr.
-
-**Areas.** Every contract test carries `@pytest.mark.area(...)` naming every port area it needs:
-config, plan, git, gates, lessons, prompt, models, streams, limits, forecast, review, runs,
-sequence, resilience, draft. A test without one, or with an unknown name, stops the run. With
-`--impl python` a test runs only when all its areas are listed in `tests/contract/ported.txt`
-(one per line, `#` comments allowed); the others are deselected, and a run that selects nothing
-is green.
+**Areas.** Every contract test carries `@pytest.mark.area(...)` naming every area of the port
+it covers: config, plan, git, gates, lessons, prompt, models, streams, limits, forecast,
+review, runs, sequence, resilience, draft. A test without one, or with an unknown name, stops
+the run.
 
 **What `conftest.py` gives a test:**
 
 | Fixture or helper | What it is |
 |---|---|
 | `empty_repo` | a git repository on `main` in the test's own temporary folder: one commit, a README, a local identity, no plan |
-| `repo` | `empty_repo` plus the minimal plan of `tests/models.setup.ps1`: task A.1, its ledger box, PROMPTS.md, phasekit.json with the `good` gate; `add_plan(repo, settings, section, good)` builds a variant |
-| `phasekit` | runs the implementation under test: `phasekit("lint")` returns `code`, `stdout`, `stderr`, `output`; `phasekit.fake_file("calls.txt")` reads what the fakes recorded |
+| `repo` | `empty_repo` plus the minimal plan the pwsh tests used (`legacy/pwsh/tests/models.setup.ps1`): task A.1, its ledger box, PROMPTS.md, phasekit.json with the `good` gate; `add_plan(repo, settings, section, good)` builds a variant |
+| `phasekit` | runs `python -m phasekit`: `phasekit("lint")` returns `code`, `stdout`, `stderr`, `output`; `phasekit.fake_file("calls.txt")` reads what the fakes recorded |
 | `state` | reads the files of invariant 4: `config()`, `ledger()`, `prompt_block()`, `lessons()`, `journal()`, `runner()`, `pause()`, `watchdog()`, `gates_green()`, `session()`, `decisions()`, `stopped()`, `finished()`, `logs()`, `account()`, `account_limits()` |
 
 Every call gets its own environment: `tests/fakes` first on PATH, `PK_FAKE_DIR`, `PHASEKIT_HOME`
 and `PHASEKIT_CLAUDE_HOME` in the test's folder, `CLAUDE_CONFIG_DIR`, `PHASEKIT_DETACHED`, `PHASEKIT_NOW` and `PHASEKIT_TEST_STREAM_FAULT` unset, and none of the
 fakes' `PK_*` variables except those the test passes (`phasekit("auto", env={"PK_REVIEWS":
-"approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way pwsh
-and Python's `shutil.which` would, and fails the test unless both land in `tests/fakes`
+"approve"})`). Before each call a guard looks `claude` and `agy` up on that PATH, the way
+Python's `shutil.which` and a PATHEXT lookup would, and fails the test unless both land in `tests/fakes`
 (invariant 5: a test never reaches a real CLI).
 
-### Resilience: the pwsh scenarios and their contract tests (2.6)
+### Resilience: the archived pwsh scenarios and their contract tests (2.6)
 
-Every section of `resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1`, and the
-contract tests that pin the same behaviour from outside. Tests without a file name are in
-`test_resilience.py`. A case that calls a runner function directly, with no command or file a
-user could reach, maps to the behaviour it serves. Its unit check stays in the pwsh file.
+Every section of `resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1` (now in
+`legacy/pwsh/tests`), and the contract tests that pin the same behaviour from outside. Tests
+without a file name are in `test_resilience.py`. A case that called a runner function directly,
+with no command or file a user could reach, maps to the behaviour it serves. Its unit check
+stayed in the pwsh file.
 
 | pwsh file | Scenario | Contract test |
 |---|---|---|
@@ -295,14 +216,14 @@ user could reach, maps to the behaviour it serves. Its unit check stays in the p
 | stall | this repository, after both sequences | every contract test runs in its own temporary repository, and the fakes refuse any other (`killhost` checks the repository and the runner before acting) |
 | stall | settings | `test_config::test_every_validation_error` and `test_values_that_are_accepted` (their `stallMinutes` rows), `test_stall_minutes_0_waits_for_the_agent_as_before`. The 45-minute default shows only after 45 silent minutes, so it stays in `stall.tests.ps1` |
 
-### Hand-over between the implementations (4.1)
+### Hand-over (4.1)
 
-`test_handover.py` starts a sequence with the implementation `--impl` names, stops it, and
-carries it on with the other one, in the same repository, fakes and `PHASEKIT_HOME`: mid-target
-(the runner killed while its agent works), waiting out a usage limit (killed during the wait),
-paused, and stopped with a question. The contract (pwsh) gate runs each of them pwsh to Python,
-the contract (python) gate Python to pwsh. Which implementation made an agent call is read from
-the fake's `flags.txt`, whose SessionStart hook names the executable that started it.
+`test_handover.py` starts a sequence with one phasekit process, stops it, and carries it on
+with another, in the same repository, fakes and `PHASEKIT_HOME`: mid-target (the runner killed
+while its agent works), waiting out a usage limit (killed during the wait), paused, and stopped
+with a question. Until the PowerShell version was archived the two were the two
+implementations, in both directions. Which implementation made an agent call is read from the
+fake's `flags.txt`, whose SessionStart hook names the executable that started it.
 
 ### Rendering: golden files and a frozen clock (2.7)
 
@@ -325,15 +246,14 @@ these check the whole screen.
   a log, an agy event's time, "today" for an account reading, the forecast. With an offset or
   `Z` it is that instant; without one it is UTC. Unset, empty or unparseable, it is the real
   clock. The harness unsets it for every call; a test sets it when it wants it.
-  `clock.tests.ps1` is its pwsh test.
+  `legacy/pwsh/tests/clock.tests.ps1` was its pwsh test.
 - **No dependence on the day or the time zone.** The clock is frozen at 2026-06-10 10:30 local
   time, a fixture's UTC stamps are rewritten to the same wall-clock time in this machine's
   zone, and log times are set from local times.
-- **No dependence on the code page.** pwsh writes a redirected stdout in the console's code
-  page (850, 437...), or in UTF-8 while another phasekit sharing the console runs an agent or
-  a gate. `conftest.decode_stdout` reads bytes that are valid UTF-8 as UTF-8 and anything else
-  in the OEM code page. The em dash, missing from those code pages, comes out as `-`, so
-  dashes are folded to `-` on both sides.
+- **No dependence on the code page.** phasekit writes a redirected stdout in UTF-8, and
+  `conftest.decode_stdout` reads it so. Dashes are folded to `-` on both sides, as they were
+  while the archived pwsh version, which wrote an em dash as `-` in an OEM code page, was
+  checked against the same golden files.
 
 ### Lessons and draft (2.8)
 
@@ -416,6 +336,6 @@ It is read in `src/phasekit/testhooks.py`.
 | a holder of the log in a detached sequence | `test_a_holder_of_the_log_that_shares_only_writing_does_not_stop_the_run` (a single run) |
 | three errors in a detached sequence | `test_a_third_error_mid_stream_is_the_stop_with_the_whole_error` |
 
-The contract's single runs are in the runs area, and its sequences in the sequence area too, so
-under `--impl python` they wait for PLAN.md 3.13 and 3.14. The resumes wait their real 30 s and
-2 min: the three-error tests take about three minutes.
+The contract's single runs are in the runs area, and its sequences in the sequence area too.
+The resumes wait a second instead of their real 30 s and 2 min
+(`PHASEKIT_TEST_WAIT_SECONDS=1`, below).

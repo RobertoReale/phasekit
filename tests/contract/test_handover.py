@@ -1,6 +1,6 @@
 """
-State hand-over between the implementations (PLAN.md 4.1, invariant 4): a sequence started by
-one implementation, stopped in each state a person can find it in, is carried on by the other.
+State hand-over (PLAN.md 4.1, invariant 4): a sequence started by one phasekit process, stopped
+in each state a person can find it in, is carried on by another that knows only what is on disk.
 
 The states:
 
@@ -13,14 +13,14 @@ The states:
 - stopped with a question: the stop note asks for `phasekit reply`, and the conversation that
   asked is pinned.
 
-The first implementation is the one --impl names, the second is the other one, so the two
-contract gates run the hand-over in both directions: pwsh to Python under --impl pwsh, Python
-to pwsh under --impl python. Both implementations work in the same repository, with the same
-PHASEKIT_HOME and the same fakes, so the second sees exactly what the first left on disk.
+While the PowerShell version was maintained, the first and the second were the two
+implementations, in both directions. Since it was archived (legacy/pwsh), both are
+`python -m phasekit`, in the same repository, with the same PHASEKIT_HOME and the same fakes, so
+the second sees exactly what the first left on disk.
 
 Which implementation made an agent call is read from the fake's flags.txt: every run and
 resume gets the SessionStart hook (PLAN.md 1.15), whose command names the executable of the
-implementation that started it.
+implementation that started it. A pwsh one would mean the archived version had been reached.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import (IMPLS, PhaseKit, Proc, add_plan, contains_in_order, git, guard_fakes, item_areas,
-                      kill_procs, kill_tree, marked, read_ported, seen, write)
+from conftest import (PhaseKit, Proc, add_plan, contains_in_order, git, guard_fakes, kill_procs, kill_tree,
+                      marked, seen, write)
 
 pytestmark = pytest.mark.area("sequence", "resilience", "runs", "streams")
 
@@ -43,26 +43,19 @@ QUESTION = "Option (a) or option (b)?"
 
 
 # ---------------------------------------------------------------------------
-# Two implementations on one project
+# Two phasekit processes on one project
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
 def first(phasekit: PhaseKit) -> PhaseKit:
-    """The implementation that starts the sequence: the one --impl names."""
+    """The phasekit that starts the sequence."""
     return phasekit
 
 
 @pytest.fixture
-def second(request: pytest.FixtureRequest, phasekit: PhaseKit) -> PhaseKit:
-    """
-    The other implementation, on the same repository, fakes and PHASEKIT_HOME. One of the two is
-    always Python, so a test runs only when Python has every area it needs, whichever --impl.
-    """
-    missing = sorted(item_areas(request.node) - read_ported())
-    if missing:
-        pytest.skip(f"Python does not have {', '.join(missing)} yet (tests/contract/ported.txt)")
-    other = next(i for i in IMPLS if i != phasekit.impl)
-    return PhaseKit(other, phasekit.cwd, phasekit.fake_dir.parent)
+def second(phasekit: PhaseKit) -> PhaseKit:
+    """Another phasekit, on the same repository, fakes and PHASEKIT_HOME."""
+    return PhaseKit(phasekit.cwd, phasekit.fake_dir.parent)
 
 
 def start(pk: PhaseKit, *args: str, **env: object) -> subprocess.Popen:
@@ -73,13 +66,13 @@ def start(pk: PhaseKit, *args: str, **env: object) -> subprocess.Popen:
     full = pk.environment({k: str(v) for k, v in env.items()})
     guard_fakes(full)
     # The child keeps a handle of its own: this one closes once it has started.
-    with open(pk.fake_dir / f"{pk.impl}-{args[0]}.out", "wb") as out:
+    with open(pk.fake_dir / f"{id(pk)}-{args[0]}.out", "wb") as out:
         return subprocess.Popen(pk.command + list(args), cwd=str(pk.cwd), env=full, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=(os.name != "nt"))
 
 
 def output_of(pk: PhaseKit, verb: str) -> str:
-    p = pk.fake_dir / f"{pk.impl}-{verb}.out"
+    p = pk.fake_dir / f"{id(pk)}-{verb}.out"
     return p.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") if p.exists() else ""
 
 
@@ -128,7 +121,7 @@ def kinds(pk: PhaseKit) -> list[str]:
 def made_by(pk: PhaseKit) -> list[str]:
     """
     Which implementation made each run and resume, in order: the SessionStart hook's command in
-    flags.txt runs bin/phasekit.ps1 for pwsh and `-m phasekit` for Python.
+    flags.txt runs legacy/pwsh/bin/phasekit.ps1 for pwsh and `-m phasekit` for Python.
     """
     who = []
     for line in pk.fake_file("flags.txt").splitlines():
@@ -224,7 +217,7 @@ def test_a_target_cut_off_mid_run_is_resumed_in_the_same_conversation_by_the_oth
     # The same conversation, carried on by the second implementation.
     assert kinds(first) == ["run", "resume"], calls(first)
     # (The first's run was killed before the fake wrote its flags.)
-    assert made_by(first) == [second.impl], first.fake_file("flags.txt")
+    assert made_by(first) == ["python"], first.fake_file("flags.txt")
     assert pinned in resumed_sessions(state), phase_logs(state)
     assert any("A.1 : resuming the agent on sonnet/medium (" in line for line in state.journal()), state.journal()
     finished_cleanly(state, empty_repo)
@@ -266,7 +259,7 @@ def test_a_limit_wait_cut_off_is_carried_on_by_the_other_on_another_account(empt
     # Nothing was committed before the limit, so the target starts afresh on b.
     assert kinds(first) == ["run", "run"], calls(first)
     # (The first's run ended on the limit before the fake wrote its flags.)
-    assert made_by(first) == [second.impl], first.fake_file("flags.txt")
+    assert made_by(first) == ["python"], first.fake_file("flags.txt")
     assert "main" in state.account_limits()
     finished_cleanly(state, empty_repo)
 
@@ -312,8 +305,8 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         # ...and lifts it: the runner it starts is its own, with the paused runner's arguments.
         r = second("resume")
         assert state.pause() is None
-        was = {"pwsh": "pwsh", "python": "Python"}[first.impl]
-        assert f"  The paused runner was the {was} implementation's: this one carries on, with its arguments." in r.lines, r.output
+        # The paused runner was this implementation's own: no word about another one.
+        assert not any("implementation's: this one carries on" in line for line in r.lines), r.output
         m = re.search(r"  Resumed through the command the paused runner was started with - process (\d+), "
                       r"on (A\.1|\(starting\))\.", r.output)
         if m:
@@ -336,7 +329,7 @@ def test_a_pause_by_one_holds_the_other_and_its_resume_carries_on_in_the_other(e
         # The conversation the pause stopped, resumed over the work on the branch.
         assert kinds(first) == ["run", "resume"], calls(first)
         # (The first's run was stopped before the fake wrote its flags.)
-        assert made_by(first) == [second.impl], first.fake_file("flags.txt")
+        assert made_by(first) == ["python"], first.fake_file("flags.txt")
         assert pinned in resumed_sessions(state), phase_logs(state)
         finished_cleanly(state, empty_repo)
     finally:
@@ -362,7 +355,7 @@ def test_a_question_asked_under_one_is_answered_and_merged_under_the_other(empty
     r = second("reply", "A.1", "-Text", "Take option (a).")
     assert r.code == 0, r.output
     assert kinds(first) == ["run", "resume"], calls(first)
-    assert made_by(first) == [first.impl, second.impl], first.fake_file("flags.txt")
+    assert made_by(first) == ["python", "python"], first.fake_file("flags.txt")
     assert "Take option (a)." in prompt_of(first, "resume")
     assert pinned in resumed_sessions(state), phase_logs(state)
     assert state.session("A.1") == pinned
@@ -391,4 +384,4 @@ def test_continue_and_reply_without_pinned_session_keep_c_flag_separate(empty_re
     assert "No pinned session id" in live.output, live.output
     assert calls(phasekit) == ["run sonnet medium"], calls(phasekit)
     assert prompt_of(phasekit, "run").strip() == "hello fallback"
-    assert made_by(phasekit) == [phasekit.impl], phasekit.fake_file("flags.txt")
+    assert made_by(phasekit) == ["python"], phasekit.fake_file("flags.txt")

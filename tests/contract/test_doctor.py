@@ -3,7 +3,7 @@ The contract of `phasekit doctor` (PLAN.md 1.9): what a sequence needs, checked 
 and without spending quota. One line per finding and its fix under it, then the verdict; exit 1
 on an error, 0 otherwise.
 
-Mirrors tests/doctor.tests.ps1: model names at every setting that names one, the Claude login of
+Mirrors legacy/pwsh/tests/doctor.tests.ps1: model names at every setting that names one, the Claude login of
 the account (or of every account, with switchAccounts), agy's model list, the gates' cwd, the
 plan's lint, the git tree. Logins and agy's models come from the fakes (PK_CLAUDE_LOGGED_OUT,
 the fake `agy models`). `doctor -Live` runs here only against the fake agy, which records the
@@ -158,7 +158,7 @@ def test_doctor_warns_about_two_accounts_with_one_login(repo, phasekit):
     assert finding("warning", "accounts main and b", "hold the same Claude login, so they share one allowance "
                    "and switching between them gains nothing") in r.lines, r.output
     target_dir = str(accounts / ".claude-b")
-    if phasekit.impl == "python" and sys.platform != "win32":
+    if sys.platform != "win32":
         login_cmd = f"CLAUDE_CONFIG_DIR={shlex.quote(target_dir)} claude auth login"
     else:
         login_cmd = f"$env:CLAUDE_CONFIG_DIR = '{target_dir}'; claude auth login"
@@ -208,10 +208,8 @@ def test_doctor_live_reports_a_refused_command(repo, phasekit):
     command = 'Select-String -Path PLAN.md -Pattern "A.1" | Select-Object -First 5'
     assert finding("error", "-Live agy:gemini-fake", f"the read-only run was refused a command: {command}") \
         in r.lines, r.output
-    regex_where = ("AGY_READ_ONLY_REGEX in src/phasekit/models.py"
-                   if phasekit.impl == "python"
-                   else "AgyReadOnlyRegex in lib/PhaseKit.ps1")
-    assert fix(f"agy --version: a new agy may read the allow rule differently ({regex_where})") in r.lines, r.output
+    assert fix("agy --version: a new agy may read the allow rule differently "
+               "(AGY_READ_ONLY_REGEX in src/phasekit/models.py)") in r.lines, r.output
 
 
 @pytest.mark.area("models", "config")

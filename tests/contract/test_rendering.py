@@ -2,7 +2,7 @@
 The contract of what a user reads (PLAN.md 2.7): `phasekit logs`, `phasekit logs -Full` and
 `phasekit dashboard`, pinned character for character by golden files.
 
-Mirrors tests/stream.tests.ps1 (the compact and the detailed view of a stream), whose cases
+Mirrors legacy/pwsh/tests/stream.tests.ps1 (the compact and the detailed view of a stream), whose cases
 check pieces of a rendered line; these check the whole screen.
 
 The inputs are recorded stream logs, trimmed and anonymised, in tests/contract/rendering/:
@@ -24,13 +24,9 @@ Nothing here depends on the day or the time zone the tests run in:
 - The sandbox's path is replaced with <repo> in the dashboard's one line that names a file,
   and that file's path is written with / on every system.
 
-Nor on the code page. pwsh writes a redirected stdout in the console's code page (850, 437...),
-or in UTF-8 while another phasekit sharing the console runs an agent or a gate. So its bytes are
-read as UTF-8 when they are valid UTF-8, and in the OEM code page otherwise
-(conftest.decode_stdout). The Python port's are read as UTF-8. The dashboard's bar (U+2588,
-U+2591) is in every OEM code page; its em dashes are not
-and pwsh writes them as "-", so dashes are folded to "-" on both sides. The golden files are
-UTF-8.
+Nor on the code page: phasekit writes a redirected stdout in UTF-8 (conftest.decode_stdout).
+Dashes are folded to "-" on both sides, as they were while the PowerShell version, which wrote
+them as "-", was checked against the same files. The golden files are UTF-8.
 """
 
 from __future__ import annotations
@@ -104,7 +100,7 @@ def render(phasekit, *args: str, env: dict[str, str | None]) -> tuple[int, str]:
     full_env = phasekit.environment(env)
     guard_fakes(full_env)
     code, out, _ = run_bounded(phasekit.command + list(args), cwd=phasekit.cwd, env=full_env, timeout=600)
-    text = decode_stdout(phasekit.impl, out).replace("\r\n", "\n")
+    text = decode_stdout(out).replace("\r\n", "\n")
     return code, text.replace("—", "-").replace("–", "-")
 
 
@@ -242,9 +238,7 @@ def check_dashboard(name: str, phasekit, repo: Path) -> None:
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
     out = re.sub(r"<repo>\S*", lambda m: m.group(0).replace("\\", "/"), out.replace(str(repo), "<repo>"))
-    # The Python dashboard names its two clocks and the forecast's basis since 2.0; the legacy
-    # pwsh one keeps the screens it had, in golden/ itself.
-    check_golden(f"python/{name}" if phasekit.impl == "python" else name, out)
+    check_golden(name, out)
 
 
 @pytest.mark.area("forecast", "runs")
@@ -325,27 +319,17 @@ def test_dashboard_shows_both_windows_from_the_latest_reading(sandbox, phasekit)
     put_log(logs / "phase-A.2-20260610-100500.log", a2, datetime(2026, 6, 10, 10, 26, 0))
     code, out = render(phasekit, "dashboard", env=frozen())
     assert code == 0, out
-    if phasekit.impl == "pwsh":
-        accounts = [line for line in out.splitlines() if line.lstrip().startswith("accounts")]
-        assert accounts == ["  accounts   main   5h 62% (resets 12:00)   week 14% (resets Sat 12:00)   read 10:20"], out
-        return
-    # The Python dashboard draws each window as a bar, on a line of its own.
+    # The dashboard draws each window as a bar, on a line of its own.
     lines = out.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at:at + 2] == ["  accounts   main   5h   ██████░░░░  62%  resets Wed 10/06/2026 12:00",
                                 "                    week █░░░░░░░░░  14%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:20"], out
 
 
-def python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("the legacy pwsh dashboard keeps its screens")
-
-
 @pytest.mark.area("forecast", "runs")
 def test_a_paused_sequence_is_paused_not_running(sandbox, phasekit):
     # `phasekit pause` stopped the runner with A.2 committed on its branch, its log written
     # three minutes ago: nothing is merging or running, and nothing unmarked is either.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     git(repo, "checkout", "-q", "-b", "plan/phase-A.2")
     write(repo / "totals.txt", "with tax\n")
@@ -379,7 +363,6 @@ def shared_readings(phasekit, readings: dict[str, dict[str, tuple[float, datetim
 def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, phasekit):
     # main was read by this project's run; b by another project's (the shared store), long
     # enough ago to be old; c, an account with a login, never.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     for d in (".claude", ".claude-b", ".claude-c"):
         write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
@@ -419,7 +402,6 @@ def test_directories_logged_in_to_one_subscription_are_one_allowance(sandbox, ph
     # A.1's log, b's week from the shared store). c read its five-hour window before that
     # window's reset at 09:00, then read its week at 10:00 with no five-hour window: nothing has
     # been used in the five hours since the reset.
-    python_only(phasekit)
     repo, _ = dashboard_repo(sandbox)
     for d in (".claude", ".claude-b"):
         write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
@@ -451,7 +433,6 @@ def wait_marker(logs: Path, name: str, body: dict[str, object]) -> None:
 def test_a_run_waiting_for_the_owner_says_so_and_how_to_answer(sandbox, phasekit):
     # "escalationTimeoutHours": the runner waits for an answer at A.2. Its process is alive
     # (this test's own), so the wait is live.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
     wait_marker(logs, "auto-waiting.json", {"target": "A.2", "until": "2026-06-10T14:30:00", "pid": os.getpid()})
@@ -467,7 +448,6 @@ def test_a_run_waiting_for_the_owner_says_so_and_how_to_answer(sandbox, phasekit
 
 @pytest.mark.area("forecast", "limits", "runs")
 def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit):
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     write(phasekit.home / "accounts" / ".claude" / ".credentials.json", "{}")
     write(phasekit.home / "accounts" / ".claude" / ".claude.json",
@@ -490,7 +470,6 @@ def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit)
 @pytest.mark.area("forecast", "runs")
 def test_a_wait_marker_left_by_a_process_that_is_gone_is_ignored(sandbox, phasekit):
     # A runner killed mid-wait leaves its marker: nothing waits any more.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
     wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "main",
@@ -506,7 +485,6 @@ def test_a_wait_marker_left_by_a_process_that_is_gone_is_ignored(sandbox, phasek
 def test_a_finished_sequence_says_where_it_was_hard(sandbox, phasekit):
     # A.2 took two attempts and two reviews, A.3 asked the arbiter: the summary under FINISHED
     # names them, and A.2's cell in the phase bar is the darker one.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     write(repo / "PLAN.md", PLAN.replace("- [ ] A.2", "- [x] A.2").replace("- [ ] A.3", "- [x] A.3"))
     git(repo, "commit", "-q", "-am", "done")
@@ -535,7 +513,6 @@ def test_a_finished_sequence_says_where_it_was_hard(sandbox, phasekit):
 def test_a_target_stopped_minutes_ago_is_not_running(sandbox, phasekit):
     # The run stopped at A.2 a minute ago, its log written just before: with no runner left,
     # nothing runs it, and nothing unmarked is running either.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 28, 0))
     stop = logs / "auto-stopped.txt"
@@ -553,7 +530,6 @@ def test_a_target_stopped_minutes_ago_is_not_running(sandbox, phasekit):
 @pytest.mark.area("forecast", "limits", "runs")
 def test_dashboard_shows_exact_reset_date_for_allowance_and_set_aside(sandbox, phasekit):
     # Both the allowance line (5h and week) and a set-aside account show the full day/month/year.
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     for d in (".claude", ".claude-b"):
         write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
@@ -583,7 +559,6 @@ def test_dashboard_shows_exact_reset_date_for_allowance_and_set_aside(sandbox, p
 
 @pytest.mark.area("forecast", "limits", "runs")
 def test_user_can_choose_date_format_in_config_and_cli(sandbox, phasekit):
-    python_only(phasekit)
     repo, logs = dashboard_repo(sandbox)
     for d in (".claude", ".claude-b"):
         write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
@@ -712,13 +687,12 @@ def test_logs_follow_handles_partial_lines_split_utf8_and_invalid_journal_bytes(
         out_reader.join(timeout=10)
         err_reader.join(timeout=10)
 
-    out_text = decode_stdout(phasekit.impl, bytes(out))
-    err_text = decode_stdout(phasekit.impl, bytes(err))
+    out_text = decode_stdout(bytes(out))
+    err_text = decode_stdout(bytes(err))
     assert proc.returncode == 0, f"stdout={out_text!r}\nstderr={err_text!r}"
     assert out_text.count("partial line") == 1, out_text
     assert "done" in out_text, out_text
-    if phasekit.impl == "python":
-        assert "😀 done" in out_text, out_text
+    assert "😀 done" in out_text, out_text
     assert out_text.count("10:00:01  entry") == 1, out_text
 
 
@@ -747,8 +721,8 @@ def test_logs_follow_shows_early_stop_note_without_phase_log(empty_repo, phaseki
             proc.kill()
             proc.wait(timeout=10)
 
-    out_text = decode_stdout(phasekit.impl, out_bytes)
-    err_text = decode_stdout(phasekit.impl, err_bytes)
+    out_text = decode_stdout(out_bytes)
+    err_text = decode_stdout(err_bytes)
     assert proc.returncode == 1, f"stdout={out_text!r}\nstderr={err_text!r}"
     assert "working tree is dirty" in out_text, out_text
     assert "No log appeared in 60s" not in out_text, out_text

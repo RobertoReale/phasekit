@@ -5,7 +5,7 @@ agy command line, model specs, tiers and autoTier.
 The port of Get-AutoSequence, Get-EntryTier, ConvertTo-OptionalBool, Get-AgentBackend,
 Get-AgyExecutable, ConvertTo-AgentCommand, Get-AgyReadOnlyNote, Get-AgyDenial,
 Format-ModelLabel, Get-TaskTier, ConvertFrom-ModelSpec, Get-TierSpec and Resolve-TargetModel
-(lib/PhaseKit.ps1). PowerShell's reading is kept where it shows: `-match` is case-insensitive,
+(legacy/pwsh/lib/PhaseKit.ps1). PowerShell's reading is kept where it shows: `-match` is case-insensitive,
 and so is a hashtable's key (`-Targets a.1` finds the entry of `A.1`).
 """
 
@@ -148,7 +148,7 @@ AGY_INSTALL = ("The Antigravity CLI (agy) is not installed or not on PATH: "
 # redirection or a substitution, and with a finite-automaton (RE2-safe, no lookahead) token
 # grammar rejecting `--output` / `--output=...` (while allowing `--output-indicator-*` and
 # quoted flag values like `--format="%h %s"`). Byte for byte $script:AgyReadOnlyRegex of
-# lib/PhaseKit.ps1.
+# legacy/pwsh/lib/PhaseKit.ps1.
 _AGY_BAD = r";&|<>$()`{}\r\n"
 _AGY_DQ = '"'
 _AGY_SQ = "'"
@@ -395,7 +395,7 @@ def model_spec(spec: Any) -> ModelSpec:
 
 
 # The classifier is deliberately plain - keywords and length - so that `phasekit models` can
-# say why each target got what it got. $script:TierSignals of lib/PhaseKit.ps1.
+# say why each target got what it got. $script:TierSignals of legacy/pwsh/lib/PhaseKit.ps1.
 TIER_SIGNALS: dict[str, str] = {
     "hard": (r"algorithm|concurren\w*|race condition|\brace\b|deadlock|security|crypto\w*|authenticat\w*|"
              r"migrat\w*|performance|perf budget|precision|parser|scheduler|state machine|reconcil\w*|"

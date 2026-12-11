@@ -2,7 +2,7 @@
 The contract of `phasekit init`: the four starter files from templates/, what it skips, what
 -Force overwrites, and the .phasekit/ line it adds to .gitignore once.
 
-No pwsh test runs Invoke-Init (bin/phasekit.ps1); test_smoke.py has the first run, these the rest.
+No pwsh test runs Invoke-Init (legacy/pwsh/bin/phasekit.ps1); test_smoke.py has the first run, these the rest.
 """
 
 from __future__ import annotations

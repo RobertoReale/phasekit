@@ -67,13 +67,13 @@ it to `phasekit.json`, and to this table's "From" column, in the same commit.
 
 | Gate | Command | Green means | From |
 |---|---|---|---|
-| plan lint | `pwsh -NoProfile -File bin/phasekit.ps1 lint` | 0 errors | now |
-| pwsh suite | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate pwsh-suite` (runs `tools/run-tests.ps1`), with `"paths"`: `bin/`, `lib/`, `tools/`, `tests/` but `tests/contract/`, `phasekit.json` (1.17) | exit 0, every `tests/*.tests.ps1` passes | now |
-| contract (pwsh) | `pwsh -NoProfile -File tools/gate-select.ps1 -Gate contract-pwsh` (runs `tools/contract-coverage.py`, then the contract with `--impl pwsh`) | every config key covered, 0 failed | now |
+| plan lint | `pwsh -NoProfile -File legacy/pwsh/bin/phasekit.ps1 lint` | 0 errors | now |
+| pwsh suite | `pwsh -NoProfile -File legacy/pwsh/tools/gate-select.ps1 -Gate pwsh-suite` (runs `legacy/pwsh/tools/run-tests.ps1`), with `"paths"`: `bin/`, `lib/`, `tools/`, `tests/` but `tests/contract/`, `phasekit.json` (1.17) | exit 0, every `tests/*.tests.ps1` passes | now |
+| contract (pwsh) | `pwsh -NoProfile -File legacy/pwsh/tools/gate-select.ps1 -Gate contract-pwsh` (runs `tools/contract-coverage.py`, then the contract with `--impl pwsh`) | every config key covered, 0 failed | now |
 | contract (python) | `uv run --extra dev python -m pytest -q -n auto tests/contract --impl python` (runs only the areas listed in `tests/contract/ported.txt`) | 0 failed | now |
 | python static | `uv run --extra dev ruff check .; if ($LASTEXITCODE -eq 0) { uv run --extra dev mypy }` | 0 errors | now |
 
-The two pwsh gates go through `tools/gate-select.ps1` (added 2026-11-21). On a task branch it
+The two pwsh gates go through `legacy/pwsh/tools/gate-select.ps1` (added 2026-11-21). On a task branch it
 compares the tree with the point where the branch left main. It skips the pwsh suite when
 nothing the pwsh implementation or its tests use has changed. It runs the contract with
 `--impl pwsh` only on the contract test files that changed, unless the implementation, the
@@ -84,10 +84,10 @@ port tasks never touch. On main, or with `PHASEKIT_FULL_GATES=1`, every gate run
 
 Since 1.17 phasekit itself skips a gate whose `"paths"` the branch did not touch, and the pwsh
 suite's rule moved there: phasekit prints `SKIP  pwsh suite (nothing changed under its paths)`
-and never starts the script. `tools/gate-select.ps1 -Gate pwsh-suite` keeps no list of its own:
+and never starts the script. `legacy/pwsh/tools/gate-select.ps1 -Gate pwsh-suite` keeps no list of its own:
 it applies the same `paths`, read from `phasekit.json`, only for a phasekit older than 1.17,
 which ignores them. That is the stable installation in `../phasekit` that drives this sequence;
-once it understands `paths`, the gate can run `tools/run-tests.ps1` directly. The contract
+once it understands `paths`, the gate can run `legacy/pwsh/tools/run-tests.ps1` directly. The contract
 (pwsh) gate's choice stayed in the script: running only the changed contract test files is
 finer than a skip, and its skip alone in `paths` would keep its file list in two places.
 `phasekit gates -All` runs every gate, but both scripts still choose for themselves; with
@@ -142,10 +142,10 @@ LESSONS block when something was learned.
 
 The plan was checked against commit `5de7034` of the repository before the first run:
 
-- `lib/PhaseKit.ps1` has 5,877 lines and 150 functions, `bin/phasekit.ps1` 2,694, `tools/`
+- `legacy/pwsh/lib/PhaseKit.ps1` has 5,877 lines and 150 functions, `legacy/pwsh/bin/phasekit.ps1` 2,694, `tools/`
   348: about 8,900 lines, not 7,500. The README has 1,049 lines, not about 980.
 - The run, merge, review, arbiter, auto, status, logs, dashboard, spend, forecast, pause,
-  resume, lint, draft, lessons and account commands live in `bin/phasekit.ps1`
+  resume, lint, draft, lessons and account commands live in `legacy/pwsh/bin/phasekit.ps1`
   (`Invoke-*`, `Show-*`, `Watch-Logs`), not in the library. The port tasks name them.
 - `switchAccounts` is a built-in setting (`Select-FreeAccount`), not an owner's script.
 - The arbiter (`arbiter`, `arbiterModel`, `arbiterEffort`, `decisions.md`) and the commands
@@ -227,7 +227,7 @@ the live installation.
 **Problem.** The test loop exists only inline in `.github/workflows/tests.yml` (the step "Run
 every test file"). A gate cannot call it, and a local run differs from CI.
 
-**Change.** Add `tools/run-tests.ps1`. It runs every `tests/*.tests.ps1`, sorted by name, in
+**Change.** Add `legacy/pwsh/tools/run-tests.ps1`. It runs every `tests/*.tests.ps1`, sorted by name, in
 its own `pwsh -NoProfile` process, prints `ok`/`FAIL` per file, prints a final summary, and exits
 1 if any file failed. Under GitHub Actions (`$env:GITHUB_ACTIONS`) it keeps the `::group::` and
 `::error::` annotations the inline loop prints today. Make CI call it instead of the inline loop.
@@ -235,7 +235,7 @@ Add it to `phasekit.json` as the "pwsh suite" gate, and mark it "now" in §1 "Th
 
 **Blast radius.** CI workflow, a new file, phasekit.json, PLAN.md §1.
 
-**Done when.** `pwsh -NoProfile -File tools/run-tests.ps1` exits 0 locally and lists all 20
+**Done when.** `pwsh -NoProfile -File legacy/pwsh/tools/run-tests.ps1` exits 0 locally and lists all 20
 test files. Breaking one assertion in a scratch copy makes the script exit 1 and name the file
 (checked, then reverted). The workflow calls the script on the three operating systems.
 
@@ -245,7 +245,7 @@ test files. Breaking one assertion in a scratch copy makes the script exit 1 and
 launch needs a "1.0".
 
 **Change.**
-- Add `$script:PhaseKitVersion = '1.0.0'` to `lib/PhaseKit.ps1`.
+- Add `$script:PhaseKitVersion = '1.0.0'` to `legacy/pwsh/lib/PhaseKit.ps1`.
 - Add a `phasekit version` command that prints it, the pwsh version and the OS, and list it in
   `Show-Help`.
 - Print the version on the first line of every log.
@@ -273,7 +273,7 @@ check, dashboard, lint, steps, models, forecast, spend, logs, version) still wor
 **Blast radius.** The CLI entry checks only.
 
 **Done when.** A test runs `auto` from a temporary copy of the phasekit checkout, using the copy's
-own `bin/phasekit.ps1`: it is refused. The same test from a separate clone proceeds. The suite
+own `legacy/pwsh/bin/phasekit.ps1`: it is refused. The same test from a separate clone proceeds. The suite
 is green.
 
 ## 5. Phase 1 — The providers' terms, and fixes before the contract
@@ -333,7 +333,7 @@ temporary directory named with a GUID (`[IO.Path]::GetTempPath()` plus `[guid]::
 every `tests/*.tests.ps1`), so the files do not share state on disk.
 
 **Change.**
-- `tools/run-tests.ps1` runs the files concurrently with `ForEach-Object -Parallel`
+- `legacy/pwsh/tools/run-tests.ps1` runs the files concurrently with `ForEach-Object -Parallel`
   (PowerShell 7.0+, https://learn.microsoft.com/powershell/module/microsoft.powershell.core/foreach-object;
   its default `-ThrottleLimit` is 5). Each file still runs in its own `pwsh -NoProfile -File`
   process; its output is captured and printed as one block when the file finishes, so the
@@ -351,7 +351,7 @@ every `tests/*.tests.ps1`), so the files do not share state on disk.
 - If one file still dominates the wall time (likely `resilience.tests.ps1`, 741 lines), split it
   into several files by scenario group. That moves tests, it does not change them.
 
-**Blast radius.** `tools/run-tests.ps1`, possibly `tests/resilience.tests.ps1` split into
+**Blast radius.** `legacy/pwsh/tools/run-tests.ps1`, possibly `legacy/pwsh/tests/resilience.tests.ps1` split into
 files, `.gitignore`, `tests/README.md` if it exists.
 
 **Done when.** Three consecutive parallel runs are green. The report gives the serial and the
@@ -402,7 +402,7 @@ headless handling of `command()` rules was buggy in older builds
    first call prints a `denied_actions` result with an empty response).
 
 **Blast radius.** `ConvertTo-AgentCommand`, the agy note in the review and arbiter prompts,
-`Invoke-OneReview` and `Invoke-Arbiter` in `bin/phasekit.ps1`, the fake agy, tests.
+`Invoke-OneReview` and `Invoke-Arbiter` in `legacy/pwsh/bin/phasekit.ps1`, the fake agy, tests.
 
 **Done when.** A test checks the new rule with .NET regex against the six measured commands
 (same allow/refuse outcome as measured). A test with the fake agy shows a refused review is
@@ -435,7 +435,7 @@ status` in the fake claude, `models` in the fake agy), tests, `Show-Help`.
 
 **Done when.** Tests show `doctor` reporting a missing agy model and a logged-out account, and
 `auto` refusing to start on an error and starting on a warning. `pwsh -NoProfile -File
-bin/phasekit.ps1 doctor` passes in this repository. The suite is green.
+legacy/pwsh/bin/phasekit.ps1 doctor` passes in this repository. The suite is green.
 
 ### 1.10 Lint: duplicate task headings and references that do not exist
 
@@ -775,8 +775,8 @@ cause was never found.
   stop, with the stack trace in the log), no orphan process after an error, and a precondition
   failure (still "could not start", with no retry). Add a contract test in the runs area.
 
-**Blast radius.** The runner loop in `bin/phasekit.ps1` (`Invoke-Auto`, around the catch
-that calls `Stop-Auto`), `Get-RunFailureStop` and `Invoke-Agent` in `lib/PhaseKit.ps1`, the
+**Blast radius.** The runner loop in `legacy/pwsh/bin/phasekit.ps1` (`Invoke-Auto`, around the catch
+that calls `Stop-Auto`), `Get-RunFailureStop` and `Invoke-Agent` in `legacy/pwsh/lib/PhaseKit.ps1`, the
 same places in `src/phasekit/`, tests, `docs/troubleshooting.md`, `docs/port-notes.md`.
 
 **Done when.** With the fake claude, an error mid-stream leads to a resume of the same session
@@ -819,7 +819,7 @@ itself only, with its own files, and a project set up with `phasekit init` gets 
   runs only the plan lint at the start, only the tests its change touches while it works, and
   the full gates exactly once, before the commit. The shipped `templates/PROMPTS.md` still
   says "CHECK FIRST: the gates are green", so the agent runs every gate at the start.
-- `tools/gate-select.ps1` (57a9433): on a task branch, a gate whose files did not change is
+- `legacy/pwsh/tools/gate-select.ps1` (57a9433): on a task branch, a gate whose files did not change is
   skipped. Measured: merges whose change touched no pwsh file ran the gates in about 8 minutes
   (3.14, 15:15 to 15:23 on 2026-11-23) instead of about 19 (1.15, 09:09 to 09:28 the same day).
 
@@ -837,10 +837,10 @@ itself only, with its own files, and a project set up with `phasekit init` gets 
   checkpoint, with a new `-All` switch on `phasekit gates`, and when `PHASEKIT_FULL_GATES=1`. If git cannot
   name the changed files, everything runs. Since the skip is decided from the change, a skipped
   gate still counts as passed for the green-gates record.
-- **This repository.** Express what `tools/gate-select.ps1` does with `paths` where it can:
+- **This repository.** Express what `legacy/pwsh/tools/gate-select.ps1` does with `paths` where it can:
   the pwsh suite skips when nothing under `bin/`, `lib/`, `tools/`, `tests/` (outside
   `tests/contract/`) or `phasekit.json` changed. The contract gate's choice of single test files
-  stays in `tools/gate-select.ps1`, because that is finer than a skip. Write down which parts
+  stays in `legacy/pwsh/tools/gate-select.ps1`, because that is finer than a skip. Write down which parts
   moved and which stayed.
 - **Docs.** README (the `gates` section of the config reference), `phasekit init`'s default
   `phasekit.json` (one gate with an example `paths`), `docs/troubleshooting.md` ("a gate
@@ -853,8 +853,8 @@ itself only, with its own files, and a project set up with `phasekit init` gets 
   run. A contract test in the gates area, so `--impl python` holds the same. A test that the
   shipped template no longer tells the agent to run the gates at the start.
 
-**Blast radius.** `Invoke-Gates` and the config defaults in `lib/PhaseKit.ps1`, the `gates`
-command in `bin/phasekit.ps1`, `src/phasekit/gates.py` and `config.py`, `templates/PROMPTS.md`,
+**Blast radius.** `Invoke-Gates` and the config defaults in `legacy/pwsh/lib/PhaseKit.ps1`, the `gates`
+command in `legacy/pwsh/bin/phasekit.ps1`, `src/phasekit/gates.py` and `config.py`, `templates/PROMPTS.md`,
 `templates/phasekit.json`, this repository's `phasekit.json`, tests, README,
 `docs/troubleshooting.md`, `docs/port-notes.md`.
 
@@ -874,7 +874,7 @@ message, the pwsh tests it mirrors.
 
 ### 2.1 Fake CLIs in Python
 
-**Problem.** The fakes (`tests/fake-claude/claude.ps1`, `tests/fake-agy/agy.ps1`) are pwsh
+**Problem.** The fakes (`legacy/pwsh/tests/fake-claude/claude.ps1`, `legacy/pwsh/tests/fake-agy/agy.ps1`) are pwsh
 scripts. A contract that must also run where pwsh is not the implementation needs fakes that
 do not depend on it.
 
@@ -903,7 +903,7 @@ implementation it drives.
 - `tests/contract/conftest.py`:
   - a temporary git repository fixture with an initial commit and a minimal plan;
   - an `--impl pwsh|python` pytest option (default from `PHASEKIT_IMPL`, else `pwsh`) that
-    selects the command: `pwsh -NoProfile -File bin/phasekit.ps1` or `python -m phasekit`;
+    selects the command: `pwsh -NoProfile -File legacy/pwsh/bin/phasekit.ps1` or `python -m phasekit`;
   - the fake CLIs from 2.1 on PATH for every call, and a guard that fails any test which would
     reach a real `claude` or `agy` (invariant 5);
   - helpers to read the state files of invariant 4.
@@ -991,7 +991,7 @@ gate is green.
 
 ### 2.6 Contract: resilience
 
-**Problem.** `tests/resilience.tests.ps1` (741 lines) holds the scenarios that keep a
+**Problem.** `legacy/pwsh/tests/resilience.tests.ps1` (741 lines) holds the scenarios that keep a
 sequence alive unattended, all of them in-process.
 
 **Change.** Contract tests for:
@@ -1005,7 +1005,7 @@ sequence alive unattended, all of them in-process.
 - the stall guard (`stallMinutes`), as fixed by 1.13: it stops the silent agent, and the
   runner keeps a working console and carries on.
 
-`tests/resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1` are the inventory: every
+`legacy/pwsh/tests/resilience.tests.ps1`, `pause.tests.ps1` and `stall.tests.ps1` are the inventory: every
 scenario there gets a contract counterpart.
 
 **Blast radius.** New tests under `tests/contract/`.
@@ -1395,7 +1395,7 @@ Tier: H.
 
 **Change.** Port `auto`: runner marks, the journal, stop notes, dead sessions, transient
 failures, orphaned work, the limitFallback loop, the review loop and the arbiter hand-off.
-Reference: `Invoke-Auto` (in `bin/phasekit.ps1`), `Get-RunnerFile`, `Set-RunnerMark`,
+Reference: `Invoke-Auto` (in `legacy/pwsh/bin/phasekit.ps1`), `Get-RunnerFile`, `Set-RunnerMark`,
 `Clear-RunnerMark`, `Get-RunnerState`, `Open-AutoJournal`, `Close-AutoJournal`,
 `Get-AutoJournalFile`, `Write-AutoProgress`, `Test-DeadSession`, `Test-TransientFailure`,
 `Get-OrphanedWork`, `Test-UnfinishedWorkStop`.
@@ -1428,7 +1428,7 @@ Tier: H.
 resume-at-logon on Windows Task Scheduler, launchd on macOS and systemd user units on Linux.
 Reference: `Get-PauseFile`, `Get-PauseState`, `Set-PauseState`, `Get-WatchdogFile`,
 `Invoke-WatchdogCheck`, `Get-ProcessCommandLine`, `Split-CommandLineArgs`, `Stop-ProcessTree`,
-`tools/watchdog.ps1`, `tools/resume-at-logon.ps1`, and in the CLI `Start-Detached`,
+`legacy/pwsh/tools/watchdog.ps1`, `legacy/pwsh/tools/resume-at-logon.ps1`, and in the CLI `Start-Detached`,
 `Invoke-Pause`, `Invoke-Resume`.
 
 **Blast radius.** `src/phasekit/resilience.py`, the CLI, `ported.txt` (`resilience`).
@@ -1532,7 +1532,7 @@ Follows D4 (§3).
 
 **Problem.** Two implementations of equal standing confuse users and double the maintenance.
 
-**Change.** Do what D4 says. By default, `bin/phasekit.ps1` keeps working and prints a one-line
+**Change.** Do what D4 says. By default, `legacy/pwsh/bin/phasekit.ps1` keeps working and prints a one-line
 note pointing to the Python install. The README installs Python first. The pwsh section moves to
 `docs/legacy-pwsh.md`. Bump to 2.0.0 in both implementations and the changelog.
 
@@ -1542,13 +1542,13 @@ note pointing to the Python install. The README installs Python first. The pwsh 
 version. The suite and the contract are green.
 
 Deviation: the blast radius grows by the tests, the test runner and two release files. The
-note goes to stderr, and `PHASEKIT_NO_LEGACY_NOTE` hides it: `tools/run-tests.ps1` and the
-contract harness set it, because the note is pwsh's alone, and `tests/version.tests.ps1` plus
+note goes to stderr, and `PHASEKIT_NO_LEGACY_NOTE` hides it: `legacy/pwsh/tools/run-tests.ps1` and the
+contract harness set it, because the note is pwsh's alone, and `legacy/pwsh/tests/version.tests.ps1` plus
 one contract test (`test_inspect.py`) check it, the three version constants and the
 changelog entry. `uv.lock`, `docs/releasing.md`, `.github/workflows/publish.yml` and
 `tests/README.md` follow the new version and the switch. D4's "frozen at 1.x" is read as the
 feature set: the version number stays shared, as the task says. `templates/DRAFT.md` still
-names `bin/phasekit.ps1`, which a PyPI install lacks (4.3); changing it changes both
+names `legacy/pwsh/bin/phasekit.ps1`, which a PyPI install lacks (4.3); changing it changes both
 implementations' draft prompt, so it is left open. Decisions in `docs/port-notes.md` (4.4).
 
 ### 4.6 Smaller and simpler: remove dead code from the Python version

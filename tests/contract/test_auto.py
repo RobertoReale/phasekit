@@ -4,11 +4,11 @@ journal, auto-progress.log), what it leaves when it ends (auto-finished.txt, or 
 auto-stopped.txt), the doctor pre-flight that keeps it from starting (1.9), the fix rounds of
 `fixRounds`, and the run paths of a target that ends badly.
 
-Mirrors the run paths of tests/resilience.tests.ps1 (a target that ended without committing is
+Mirrors the run paths of legacy/pwsh/tests/resilience.tests.ps1 (a target that ended without committing is
 answered once, in the same conversation; a target whose conversation is gone gets no fix round),
-the run-level effects of tests/classify.tests.ps1 (a question stops without a retry, an expired
-login stops at once), the pre-flight cases of tests/doctor.tests.ps1 and the fix rounds of
-tests/models.tests.ps1.
+the run-level effects of legacy/pwsh/tests/classify.tests.ps1 (a question stops without a retry, an expired
+login stops at once), the pre-flight cases of legacy/pwsh/tests/doctor.tests.ps1 and the fix rounds of
+legacy/pwsh/tests/models.tests.ps1.
 
 The project's one gate passes once good.txt exists. Without `good=True` the fake's run leaves it
 out, so the gate fails and a fix round (where the fake writes good.txt) is what makes it pass.

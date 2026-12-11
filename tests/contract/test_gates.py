@@ -2,12 +2,12 @@
 The contract of `phasekit gates` (PLAN.md 2.4): the project's gates run without an agent, one
 line per gate, then the verdict; exit 0 when every gate passed, 1 otherwise.
 
-Mirrors the gate paths of tests/verify.tests.ps1 and tests/resilience.tests.ps1: a gate passes
+Mirrors the gate paths of legacy/pwsh/tests/verify.tests.ps1 and legacy/pwsh/tests/resilience.tests.ps1: a gate passes
 on exit 0 and fails on anything else, a gate whose directory is missing fails without running,
 `retries` runs a failing gate again and says so, and a gate run by hand writes no journal. The
 `slow` flag is pinned through `merge` in test_verify.py, the only place it changes what runs.
 
-Gates by path (PLAN.md 1.17, tests/gate-paths.tests.ps1): on a task branch a gate with `paths`
+Gates by path (PLAN.md 1.17, legacy/pwsh/tests/gate-paths.tests.ps1): on a task branch a gate with `paths`
 is skipped, and says so, when no file the branch changed (committed, staged, unstaged or
 untracked) falls under them; every gate runs on main, with -All, with PHASEKIT_FULL_GATES=1 and
 when git cannot name the changes; a merge skips the same way, records a skipped gate as passed,
@@ -133,13 +133,7 @@ def test_the_same_flaky_gate_without_retries_fails(repo, phasekit):
     assert gate_line("FAIL", "flaky", FLAKY + "  (exit 4)") in r.lines
 
 
-def suspension_is_python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("a gate the machine slept through is run again by the Python version only")
-
-
 def test_a_failure_the_machine_slept_through_runs_again_and_is_not_counted(repo, phasekit):
-    suspension_is_python_only(phasekit)
     # No retries: the suspension alone earns the second run, and the gate passes on it.
     set_config(repo, gates=[{"name": "flaky", "cwd": ".", "run": FLAKY}])
     r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "600"})
@@ -151,7 +145,6 @@ def test_a_failure_the_machine_slept_through_runs_again_and_is_not_counted(repo,
 
 
 def test_a_gate_that_fails_after_every_suspension_fails_in_the_end(repo, phasekit):
-    suspension_is_python_only(phasekit)
     set_config(repo, gates=[{"name": "count", "cwd": ".", "run": COUNTING}])
     r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "600"})
     assert r.code == 1, r.output
@@ -162,7 +155,6 @@ def test_a_gate_that_fails_after_every_suspension_fails_in_the_end(repo, phaseki
 
 
 def test_a_short_pause_of_the_clock_is_not_a_suspension(repo, phasekit):
-    suspension_is_python_only(phasekit)
     set_config(repo, gates=[{"name": "flaky", "cwd": ".", "run": FLAKY}])
     r = phasekit("gates", env={"PHASEKIT_TEST_SUSPEND": "5"})
     assert r.code == 1, r.output
@@ -328,8 +320,6 @@ def test_a_checkpoint_of_fast_verify_mode_runs_every_gate(repo, sandbox, phaseki
 
 
 def test_absolute_cwd_and_bracket_directory_gates_run(repo, sandbox, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("absolute gate cwd and literal bracket directories are Python-only fixes")
     abs_dir = sandbox / "external-gate-dir"
     write(abs_dir / "ext.txt", "ok\n")
     bracket_dir = repo / "app" / "[id]"
@@ -356,8 +346,6 @@ def test_absolute_cwd_and_bracket_directory_gates_run(repo, sandbox, phasekit):
 
 
 def test_configurable_gate_shell_runs_sh_and_native(repo, phasekit):
-    if phasekit.impl != "python":
-        pytest.skip("configurable gate shell is Python-only")
     import os
     import shutil
 

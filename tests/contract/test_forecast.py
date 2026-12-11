@@ -3,9 +3,9 @@ The contract of what the logs say about cost and time (PLAN.md 2.5): `phasekit s
 of each target read back out of its logs, and `phasekit forecast`, when the sequence ends, with
 `-Json` for another tool to read.
 
-Mirrors tests/usage.tests.ps1 (the API-price figure counted once per process, every request
-counted, the peak context), tests/pace.tests.ps1 (a target's attempts are its logs,
-phase-<target>-<yyyyMMdd-HHmmss>.log) and tests/forecast.tests.ps1 (the summary's fields, and
+Mirrors legacy/pwsh/tests/usage.tests.ps1 (the API-price figure counted once per process, every request
+counted, the peak context), legacy/pwsh/tests/pace.tests.ps1 (a target's attempts are its logs,
+phase-<target>-<yyyyMMdd-HHmmss>.log) and legacy/pwsh/tests/forecast.tests.ps1 (the summary's fields, and
 an unavailable one when no finished target has a priced log).
 
 The logs are written by hand in the stream-json shape Claude Code writes: the subject is what
@@ -159,13 +159,7 @@ def one_finished_target(empty_repo, state) -> None:
     ])
 
 
-def python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("the legacy pwsh dashboard keeps its wording")
-
-
 def test_with_nothing_running_the_forecast_is_for_a_start_now(empty_repo, phasekit, state):
-    python_only(phasekit)
     one_finished_target(empty_repo, state)
     r = phasekit("forecast")
     assert r.code == 0, r.output
@@ -176,7 +170,6 @@ def test_with_nothing_running_the_forecast_is_for_a_start_now(empty_repo, phasek
 
 
 def test_with_a_runner_the_forecast_is_at_the_typical_pace(empty_repo, phasekit, state):
-    python_only(phasekit)
     one_finished_target(empty_repo, state)
     # A runner marked on another machine: this one cannot tell it is gone, so it counts.
     write(state.log_dir / "auto-running.json", (
@@ -188,7 +181,6 @@ def test_with_a_runner_the_forecast_is_at_the_typical_pace(empty_repo, phasekit,
 
 
 def test_the_dashboard_counts_the_gates_review_and_merge_into_what_is_left(empty_repo, phasekit, state):
-    python_only(phasekit)
     one_finished_target(empty_repo, state)
     r = phasekit("dashboard")
     # Twenty minutes of agent work; with fewer than three gaps to measure, eight minutes between
@@ -200,7 +192,6 @@ def test_the_dashboard_counts_the_gates_review_and_merge_into_what_is_left(empty
 
 
 def test_a_branch_left_committed_by_a_stop_is_not_merging(empty_repo, phasekit, state):
-    python_only(phasekit)
     one_finished_target(empty_repo, state)
     # A.2 committed on its branch, the gates failed, the sequence stopped and no runner is left.
     git(empty_repo, "checkout", "-q", "-b", "plan/phase-A.2")
@@ -220,7 +211,6 @@ def test_a_branch_left_committed_by_a_stop_is_not_merging(empty_repo, phasekit, 
 
 
 def test_a_run_that_finished_its_targets_says_what_it_left_out(empty_repo, phasekit, state):
-    python_only(phasekit)
     one_finished_target(empty_repo, state)
     write(state.log_dir / "auto-finished.txt", "Finished: A.1.\n")
     r = phasekit("dashboard")
@@ -229,7 +219,6 @@ def test_a_run_that_finished_its_targets_says_what_it_left_out(empty_repo, phase
 
 
 def test_a_tier_named_without_an_effort_is_no_exception_to_the_defaults(empty_repo, phasekit):
-    python_only(phasekit)
     two_targets(empty_repo, first_done=False)
     cfg = json.loads((empty_repo / "phasekit.json").read_text(encoding="utf-8"))
     # "standard": "sonnet" runs on the configured effort, medium: the default, not an exception.

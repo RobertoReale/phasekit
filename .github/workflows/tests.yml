@@ -1,8 +1,9 @@
 name: tests
 
 # The whole suite on the three platforms phasekit supports, on every push and pull request.
-# The tests drive phasekit end to end against a fake claude (tests/fake-claude), so they
-# need no account and spend nothing.
+# The tests drive phasekit end to end against the fake claude and agy of tests/fakes, so they
+# need no account and spend nothing. The PowerShell version is archived in legacy/pwsh and no
+# longer tested here.
 
 on:
   push:
@@ -13,40 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Run every test file
-        shell: pwsh
-        run: pwsh -NoProfile -File tools/run-tests.ps1
-
-  # The language-neutral behaviour contract (tests/contract), against the pwsh implementation.
-  # It drives phasekit through the Python fakes of tests/fakes, so it spends nothing either.
-  contract:
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-
-      - name: Run the contract against pwsh
-        shell: pwsh
-        run: uv run --extra dev python tools/contract-coverage.py; if ($LASTEXITCODE -eq 0) { uv run --extra dev python -m pytest -q -n auto tests/contract --impl pwsh }
-
-  # The Python implementation (src/phasekit), on the oldest and the newest Python it supports:
-  # the static checks, then the contract for the areas listed in tests/contract/ported.txt.
+  # src/phasekit on the oldest and the newest Python it supports: the static checks, the unit
+  # tests, then the behaviour contract (tests/contract) and the check that it covers every
+  # config key.
   python:
     timeout-minutes: 45
     strategy:
@@ -70,9 +40,13 @@ jobs:
         shell: pwsh
         run: uv run --extra dev pytest -q tests/unit
 
-      - name: Run the contract against python
+      - name: Every config key in a contract test
         shell: pwsh
-        run: uv run --extra dev python -m pytest -q -n auto tests/contract --impl python
+        run: uv run --extra dev python tools/contract-coverage.py
+
+      - name: Run the contract
+        shell: pwsh
+        run: uv run --extra dev python -m pytest -q -n auto tests/contract
 
   # The package as a user gets it (PLAN.md 4.3): the wheel built from this commit, installed in
   # a clean venv, runs `phasekit version`, then `phasekit init` and `phasekit lint` in an empty

@@ -61,7 +61,7 @@ without spending any quota, everything a sequence needs:
   warning: `auto` resumes uncommitted work, and refuses a dirty tree where it has to);
 - no PowerShell profile defines a `phasekit` function or alias (a warning, `doctor` only:
   in an interactive pwsh that name then runs whatever the profile points at, typically an
-  old checkout's `bin/phasekit.ps1`, not this install; the gates run `pwsh -NoProfile` and
+  old checkout's PowerShell `phasekit.ps1`, not this install; the gates run `pwsh -NoProfile` and
   are not affected). `PHASEKIT_PWSH_PROFILES` (paths separated by `;` on Windows, `:`
   elsewhere) names the profiles to read instead of the usual places.
 
@@ -133,8 +133,8 @@ Once that target has merged and targets are left, the sequence pauses (exactly a
 check in the journal, the notice and `phasekit status`/`dashboard`, and exits 0. After the
 check, `phasekit resume` carries on with the same command line; a target already done is
 skipped and never pauses again. `"pauseAfter": true` pauses with a generic reminder; on the
-last target of the sequence it does nothing, because the sequence is complete. Python
-version only (the legacy pwsh version ignores the key).
+last target of the sequence it does nothing, because the sequence is complete. The archived
+PowerShell version ignores the key.
 
 One stop is not a question, and that one it answers itself. A task that ends its turn
 while a suite is still running in the background takes the suite down with it and leaves
@@ -736,13 +736,12 @@ prevent sleep is still a run. The terminal bell is the fallback everywhere, whic
 also the one that survives ssh.
 
 The whole test suite runs on all three, on every push ([CI](https://github.com/RobertoReale/phasekit/actions/workflows/tests.yml)).
-It drives `phasekit auto` end to end against a fake `claude` (`tests/fake-claude`), so
-reviews, fix rounds, lessons and the plan check are exercised on each platform without an
-account. A language-neutral behaviour contract (`tests/contract`, pytest through `uv`) runs on
-all three as well, and so does a check of the package: the wheel built from the commit,
-installed in a clean venv, runs `phasekit version`, `phasekit init` and `phasekit lint`
-(`tools/wheel-smoke.py`). [tests/README.md](../tests/README.md) describes the fakes, in pwsh and in
-Python, and the contract.
+The behaviour contract (`tests/contract`, pytest through `uv`) drives `phasekit` end to end
+against a fake `claude` and a fake `agy` (`tests/fakes`), so reviews, fix rounds, lessons and
+the plan check are exercised on each platform without an account. A check of the package runs
+on all three as well: the wheel built from the commit, installed in a clean venv, runs
+`phasekit version`, `phasekit init` and `phasekit lint` (`tools/wheel-smoke.py`).
+[tests/README.md](../tests/README.md) describes the fakes and the contract.
 
 `python -m phasekit.resilience resume-at-logon` registers a task that resumes a sequence after
 a reboot: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on

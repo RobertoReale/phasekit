@@ -130,7 +130,7 @@ def test_python_strings_omit_legacy_ps1_references(tmp_path: Path, monkeypatch: 
     assert run_module.refuse_installation("auto", str(cfg_path)) is True
     joined = "\n".join(lines)
     assert "    phasekit auto" in joined
-    assert "bin/phasekit.ps1" not in joined and "bin\\phasekit.ps1" not in joined
+    assert "phasekit.ps1" not in joined
 
 
 def test_run_status_formats_all_three_dates_with_date_format(tmp_path: Path, monkeypatch: Any) -> None:

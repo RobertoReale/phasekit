@@ -1,5 +1,5 @@
 """
-The git layer: the Python counterpart of the git functions of lib/PhaseKit.ps1 (PLAN.md 3.4).
+The git layer: the Python counterpart of the git functions of legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.4).
 
 Every question goes to `git -C <dir>` in a child process, as pwsh asks it. Where pwsh compares
 two names with `-eq`/`-ne` or keeps them in a hashtable, the comparison is case-insensitive
@@ -318,7 +318,7 @@ def _git_checked(repo: str, *args: str) -> GitResult:
 
 def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = False) -> PhaseBranch | None:
     """
-    Assert-CleanTreeAndBranch of bin/phasekit.ps1: refuse a dirty tree (requireCleanTree), put
+    Assert-CleanTreeAndBranch of legacy/pwsh/bin/phasekit.ps1: refuse a dirty tree (requireCleanTree), put
     the phase on its branch (re-pointing a leftover empty one at main), and record its base.
     """
     if no_branch:
@@ -359,7 +359,7 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
 
 
 def restore_phase_branch(config: Config, phase: str, no_branch: bool = False) -> PhaseBranch | None:
-    """Restore-PhaseBranch of bin/phasekit.ps1: a resumed run goes back onto its phase branch."""
+    """Restore-PhaseBranch of legacy/pwsh/bin/phasekit.ps1: a resumed run goes back onto its phase branch."""
     if no_branch:
         return None
     branch = f"{ps_str(config.branch_prefix)}{phase}"

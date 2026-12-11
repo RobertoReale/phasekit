@@ -1,5 +1,5 @@
 """
-`phasekit init` and `phasekit draft` (Invoke-Init and Invoke-Draft in bin/phasekit.ps1), and the
+`phasekit init` and `phasekit draft` (Invoke-Init and Invoke-Draft in legacy/pwsh/bin/phasekit.ps1), and the
 templates they ship.
 
 `templates/` is package data: in a checkout it sits beside src/, in an installed wheel it is

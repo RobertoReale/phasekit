@@ -1,7 +1,7 @@
 """
 phasekit.json: discovery, loading, defaults and validation.
 
-The port of Find-PhaseKitConfig and Get-PhaseKitConfig (lib/PhaseKit.ps1). It reproduces what
+The port of Find-PhaseKitConfig and Get-PhaseKitConfig (legacy/pwsh/lib/PhaseKit.ps1). It reproduces what
 they do with the values a JSON file can hold, PowerShell's reading of them included: a key
 whose value is false, 0 or "" is "not set" for the keys read with a truthiness test, and a
 number is parsed from its text. The error messages are the same, word for word.
@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-# The same value as $script:PhaseKitVersion in lib/PhaseKit.ps1 and `version` in pyproject.toml.
+# The same value as `version` in pyproject.toml (tests/unit/test_version_unit.py).
 VERSION = "2.0.0"
 
 CONFIG_NAME = "phasekit.json"

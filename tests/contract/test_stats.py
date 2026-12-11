@@ -30,12 +30,6 @@ TWO = "\n\n".join(
     ))
 
 
-@pytest.fixture(autouse=True)
-def python_only(phasekit) -> None:
-    if phasekit.impl != "python":
-        pytest.skip("stats, pauseAfter and the profile check are the Python version's")
-
-
 def two_targets(repo: Path, settings: dict | None = None) -> Path:
     add_plan(repo, {"autoSequence": ["A.1", "A.2"], **(settings or {})}, section=TWO, good=True)
     plan = repo / "PLAN.md"

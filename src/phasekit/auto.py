@@ -1,6 +1,6 @@
 """
 The sequence (`phasekit auto`), PLAN.md 3.14: the Python counterpart of `Invoke-Auto` of
-bin/phasekit.ps1 and of what it needs from lib/PhaseKit.ps1 - the runner mark
+legacy/pwsh/bin/phasekit.ps1 and of what it needs from legacy/pwsh/lib/PhaseKit.ps1 - the runner mark
 (`Get-RunnerFile`, `Set-RunnerMark`, `Clear-RunnerMark`, `Get-RunnerState`, the last two ported
 ahead with the dashboard in 3.11), the journal (`Open-AutoJournal`, `Close-AutoJournal`,
 `Get-AutoJournalFile`; `Write-AutoProgress` is `gates.write_auto_progress`), and the readings of
@@ -74,7 +74,7 @@ from phasekit.usage import NOTE_MARKER, net_double
 
 @dataclass
 class AutoOptions(run_module.RunOptions):
-    """The parameters of bin/phasekit.ps1 that `auto` reads, on top of the run paths' ones."""
+    """The parameters of legacy/pwsh/bin/phasekit.ps1 that `auto` reads, on top of the run paths' ones."""
 
     phase: str | None = None  # the positional target, $Phase before the loop sets it
     targets: str | None = None
@@ -202,7 +202,7 @@ class _Sequence:
                 continue
             code = f" (exit {d.code})" if d.code is not None else ""
             body += f"\n--- {d.name}{code} ---\n{d.tail}\n"
-        # A here-string of bin/phasekit.ps1: its lines end as that file's do.
+        # A here-string of legacy/pwsh/bin/phasekit.ps1: its lines end as that file's do.
         text = os.linesep.join([f"Unattended sequence stopped at {target}", f"{datetime.now():%Y-%m-%d %H:%M}", "",
                                 f"Why: {why}", body, f"What to do: {next_}"])
         Path(self.stop_file).write_bytes((text + os.linesep).encode("utf-8", errors="replace"))

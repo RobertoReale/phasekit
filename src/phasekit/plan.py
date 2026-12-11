@@ -4,8 +4,8 @@ the lint that checks them.
 
 The port of Read-PhasePrompt, Get-PlanSectionText, Get-TextFingerprint, Get-GatesFingerprint,
 Get-GateFingerprint, Get-LedgerLabels, Get-PlanOutline, Get-PlanReferenceFindings and
-Test-PlanLint (lib/PhaseKit.ps1), and of the renderers behind `phasekit steps` (Show-Steps,
-Get-StepMark, Split-Wrapped, Limit-Text in bin/phasekit.ps1).
+Test-PlanLint (legacy/pwsh/lib/PhaseKit.ps1), and of the renderers behind `phasekit steps` (Show-Steps,
+Get-StepMark, Split-Wrapped, Limit-Text in legacy/pwsh/bin/phasekit.ps1).
 
 PowerShell's reading is kept where it shows: `-match` and `-eq` are case-insensitive, and so is
 a hashtable's key (`### a.1` and `### A.1` are one target), which CaseInsensitiveDict mirrors.

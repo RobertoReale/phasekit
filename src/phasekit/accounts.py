@@ -2,7 +2,7 @@
 The Claude accounts: which `.claude*` directories are accounts, which one the next claude
 runs under, choosing one (`phasekit account`), carrying a conversation across to it, and
 the record of which accounts have spent their allowance until when. The Python counterpart
-of the account functions of lib/PhaseKit.ps1 (PLAN.md 3.4 for the readers, 3.10 for the rest).
+of the account functions of legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.4 for the readers, 3.10 for the rest).
 """
 
 from __future__ import annotations

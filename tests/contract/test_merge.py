@@ -2,8 +2,8 @@
 The contract of a target's branch and its way into main (PLAN.md 2.4): `run`, `check`, `merge`,
 the ledger tick, `requireCleanTree`, and `finish` on a branch left by a conversation that is gone.
 
-Mirrors the run paths of tests/resilience.tests.ps1 (the merge preconditions, the stale empty
-branch, the unfinished work finished by a fresh session) and tests/verify.tests.ps1 (the merge
+Mirrors the run paths of legacy/pwsh/tests/resilience.tests.ps1 (the merge preconditions, the stale empty
+branch, the unfinished work finished by a fresh session) and legacy/pwsh/tests/verify.tests.ps1 (the merge
 runs the gates on the branch as it stands and records them green). The agent is the fake
 claude: `run` writes work.txt, ticks A.1 and commits.
 

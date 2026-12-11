@@ -1,7 +1,7 @@
 """
 The contract of the lessons store and of `phasekit draft` (PLAN.md 2.8).
 
-Mirrors tests/lessons.tests.ps1, which checks the same rules in process: reading the LESSONS
+Mirrors legacy/pwsh/tests/lessons.tests.ps1, which checks the same rules in process: reading the LESSONS
 block, the scoring rules, the store on disk, collecting from a log, what the next agent is
 told, the settings, and two writers at once. Here every case goes through the command line:
 
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import PhaseKit, add_plan, decode_stdout, guard_fakes, run_bounded, write
+from conftest import add_plan, decode_stdout, guard_fakes, run_bounded, write
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MINUTE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
@@ -325,8 +325,6 @@ def test_a_run_applies_the_lessons_block_of_its_final_message(empty_repo, phasek
 def test_an_id_after_the_colon_or_several_ids_are_read_as_meant(empty_repo, phasekit, state):
     # Lines a real agent wrote in a fix round, each refused (and the confirmation lost) by the
     # strict format. The Python version reads them as meant; a line with no id is still refused.
-    if phasekit.impl != "python":
-        pytest.skip("the legacy pwsh version keeps the strict format")
     add_plan(empty_repo, {"lessons": True})
     seed(empty_repo, [lesson(f"L{n}", 2, "owner", "2026-01-01 09:00", f"w{n}", f"l{n}", f"e{n}") for n in range(1, 6)],
          next_id=6)
@@ -476,31 +474,6 @@ def test_writers_at_once_lose_no_lesson(repo, phasekit, state):
 
 
 @pytest.mark.area(*LESSONS)
-def test_a_pwsh_and_a_python_writer_at_once_lose_no_lesson(repo, phasekit, sandbox, state):
-    """
-    The store is shared by both implementations, so their lock must be one lock: writers of
-    both kinds at once leave every lesson, numbered without a gap. Run under either --impl,
-    the other implementation is the second writer.
-    """
-    other = PhaseKit("python" if phasekit.impl == "pwsh" else "pwsh", phasekit.cwd, sandbox)
-
-    def add(n: int):
-        writer = phasekit if n % 2 else other
-        return writer("lessons", "add", "-Text", f"when writer {n} runs | it adds lesson {n} | evidence: writer {n}")
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(add, range(6)))
-    for r in results:
-        assert r.code == 0, r.output
-        assert re.fullmatch(r"  L[1-6] added", r.stdout.strip("\n")), r.output
-    store = state.lessons()
-    assert store["nextId"] == 7
-    assert sorted(x["id"] for x in store["lessons"]) == [f"L{n}" for n in range(1, 7)]
-    assert sorted(x["lesson"] for x in store["lessons"]) == [f"it adds lesson {n}" for n in range(6)]
-    assert len(store["applied"]) == 6
-
-
-@pytest.mark.area(*LESSONS)
 def test_a_writer_waits_for_the_lock_pwsh_holds(repo, phasekit, sandbox, state):
     """lessons.json.lock as pwsh holds it ([IO.File]::Open, FileShare.None) also stops a writer."""
     lock = state.log_dir / "lessons.json.lock"
@@ -602,10 +575,10 @@ def draft(phasekit, cwd: Path, *args: str) -> tuple[int, str]:
     full_env = phasekit.environment()
     guard_fakes(full_env)
     code, out, _ = run_bounded(phasekit.command + ["draft", "-DryRun", *args], cwd=cwd, env=full_env, timeout=120)
-    return code, fold(decode_stdout(phasekit.impl, out))
+    return code, fold(decode_stdout(out))
 
 
-def expected_draft(text: str, project: Path, seed_text: str, before: date, after: date, impl: str = "python") -> str:
+def expected_draft(text: str, project: Path, seed_text: str, before: date, after: date) -> str:
     """
     The prompt as the template makes it: DRAFT.md of the installation the prompt names, its
     placeholders filled, the date the one of the day the command ran.
@@ -619,9 +592,8 @@ def expected_draft(text: str, project: Path, seed_text: str, before: date, after
     assert stated and Path(stated.group(1)).resolve() == project.resolve(), text
     today = re.search(r"^Today: (.+)$", text, re.MULTILINE)
     assert today and today.group(1) in {before.isoformat(), after.isoformat()}, text
-    cmd = "phasekit" if impl == "python" else f'pwsh -NoProfile -File "{root}/bin/phasekit.ps1"'
     prompt = (fold(template.read_bytes().decode("utf-8"))
-              .replace("{{PROJECT}}", stated.group(1)).replace("{{PHASEKIT_CMD}}", cmd)
+              .replace("{{PROJECT}}", stated.group(1)).replace("{{PHASEKIT_CMD}}", "phasekit")
               .replace("{{PHASEKIT}}", root)
               .replace("{{TODAY}}", today.group(1)).replace("{{SEED}}", seed_text))
     return "\n--- prompt ---\n" + prompt + "\n"
@@ -636,7 +608,7 @@ def test_draft_dry_run_shows_the_prompt_with_the_seed(phasekit, sandbox):
     after = date.today()
     assert code == 0, text
     seed_text = "\nWhat the person wants, in their own words, to start from:\na todo app\nfor two people\n"
-    assert text == expected_draft(text, project, seed_text, before, after, impl=phasekit.impl)
+    assert text == expected_draft(text, project, seed_text, before, after)
     # Nothing started, nothing written: no plan, no repository, no phasekit.json needed.
     assert phasekit.fake_file("calls.txt") == ""
     assert list(project.iterdir()) == []
@@ -650,13 +622,10 @@ def test_draft_dry_run_without_text_has_no_seed(phasekit, sandbox):
     code, text = draft(phasekit, project)
     after = date.today()
     assert code == 0, text
-    assert text == expected_draft(text, project, "", before, after, impl=phasekit.impl)
+    assert text == expected_draft(text, project, "", before, after)
     assert "What the person wants" not in text
     assert "{{" not in text.replace("{{TASK}}", "").replace("{{SECTION}}", "")
-    if phasekit.impl == "python":
-        assert "bin/phasekit.ps1" not in text
-        assert "Run `phasekit lint`" in text
-    else:
-        assert 'bin/phasekit.ps1" lint' in text
+    assert "phasekit.ps1" not in text
+    assert "Run `phasekit lint`" in text
     assert phasekit.fake_file("calls.txt") == ""
     assert list(project.iterdir()) == []

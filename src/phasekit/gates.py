@@ -1,5 +1,5 @@
 """
-The gates: the Python counterpart of the gate functions of lib/PhaseKit.ps1 (PLAN.md 3.5).
+The gates: the Python counterpart of the gate functions of legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.5).
 
 `Invoke-Gates` runs each gate's command with `Invoke-Expression`, inside the pwsh process. A gate
 is written in PowerShell syntax (`$global:LASTEXITCODE = 3`, `Test-Path`, `if (...) {...}`), so
@@ -135,7 +135,7 @@ def select_failure_lines(output: list[Any] | str | None, tail: int = 8, before: 
 # The body of the pwsh loop of Invoke-Gates, run in a pwsh child. The command and the result
 # file come in environment variables, which are removed before the command runs; the result
 # file holds the exit code, then each captured output item as `[string]`, NUL-separated.
-# `$ErrorActionPreference = 'Stop'` is the one bin/phasekit.ps1 and lib/PhaseKit.ps1 set: a
+# `$ErrorActionPreference = 'Stop'` is the one legacy/pwsh/bin/phasekit.ps1 and legacy/pwsh/lib/PhaseKit.ps1 set: a
 # cmdlet's non-terminating error then lands in the catch, as it does in the original.
 _WRAPPER = r"""
 $__pkRun = $env:PHASEKIT_GATE_RUN

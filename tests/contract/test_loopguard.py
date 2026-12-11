@@ -1,6 +1,6 @@
 """
 An agent that loops on compaction is noticed and set back to work (PLAN.md 1.15). Mirrors
-tests/loopguard.tests.ps1.
+legacy/pwsh/tests/loopguard.tests.ps1.
 
 The context notice (`phasekit context-notice`, what a run's SessionStart hook prints), the hook
 on a run's command line, the watchdog's setting and what `status` shows are in areas Python has,
@@ -100,10 +100,7 @@ def test_a_run_gets_a_hook_that_prints_the_notice_after_a_compaction_and_a_resum
     assert [h["matcher"] for h in hooks] == ["compact", "resume"]
     for h, source in zip(hooks, ("compact", "resume"), strict=True):
         cmd = h["hooks"][0]["command"]
-        if phasekit.impl == "python":
-            assert re.search(rf" context-notice ['\"]?A\.1['\"]? {source} -Config .*phasekit\.json['\"]?$", cmd), h
-        else:
-            assert re.search(r' context-notice "A\.1" ' + source + r' -Config "[^"]+phasekit\.json"$', cmd), h
+        assert re.search(rf" context-notice ['\"]?A\.1['\"]? {source} -Config .*phasekit\.json['\"]?$", cmd), h
         # The command it names runs, from the shell, and prints the notice.
         done = subprocess.run(h["hooks"][0]["command"], shell=True, cwd=empty_repo, capture_output=True, timeout=120,
                               env=phasekit.environment())

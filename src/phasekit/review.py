@@ -2,8 +2,8 @@
 The independent reviewer, the fix rounds and the arbiter, PLAN.md 3.12: the Python counterpart
 of `Test-ReviewWanted`, `Get-FixRounds`, `Get-ReviewPrompt`, `ConvertFrom-ReviewVerdict`,
 `Get-RejectionMessage`, `Get-ArbiterPrompt`, `ConvertFrom-ArbiterDecision` and
-`Add-ArbiterDecision` of lib/PhaseKit.ps1, and of `Invoke-Review`, `Resume-RefusedReadOnlyRun`,
-`Invoke-OneReview` and `Invoke-Arbiter` of bin/phasekit.ps1.
+`Add-ArbiterDecision` of legacy/pwsh/lib/PhaseKit.ps1, and of `Invoke-Review`, `Resume-RefusedReadOnlyRun`,
+`Invoke-OneReview` and `Invoke-Arbiter` of legacy/pwsh/bin/phasekit.ps1.
 
 The reviewer and the arbiter are read-only (PLAN.md invariant 7): a Claude one is given only the
 tools that read files and run read-only git commands, an Antigravity one runs with `--mode plan`

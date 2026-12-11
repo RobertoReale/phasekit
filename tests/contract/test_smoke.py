@@ -2,9 +2,9 @@
 The smoke contract: `init` then `lint` on a fresh repository.
 
 Init writes the four starter files from templates/ and ignores .phasekit/, and lint on the
-untouched starter refuses to run it until its placeholder gate is replaced (tests/lint.tests.ps1,
+untouched starter refuses to run it until its placeholder gate is replaced (legacy/pwsh/tests/lint.tests.ps1,
 "the template's placeholder gate"). No pwsh test runs `init` itself (Invoke-Init in
-bin/phasekit.ps1); this is its first.
+legacy/pwsh/bin/phasekit.ps1); this is its first.
 """
 
 import pytest
