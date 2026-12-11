@@ -272,18 +272,25 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 def process_start(pid: int) -> int | None:
     """
-    When the live process `pid` started, as a number to compare (Windows: its creation time,
-    a FILETIME), or None when no running process has that pid. Off Windows 0 for any live pid:
-    pids there come back only after the whole range has been used, so the pid is the process.
+    When the live process `pid` started, as a number to compare, or None when no running
+    process has that pid. Windows: its creation time, a FILETIME. Linux: field 22 of
+    /proc/<pid>/stat (starttime, in clock ticks since boot), and a zombie counts as gone, as in
+    phasekit.agent._proc_start. macOS and other POSIX: `ps -o lstart=` in whole epoch seconds.
+    The same number tests/fakes/_fake.py's process_start writes for the same process.
     """
     if pid <= 0:
         return None
-    if os.name != "nt":
+    if sys.platform == "linux":
         try:
-            os.kill(pid, 0)
-        except OSError:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                tail = f.read().rsplit(b")", 1)[1].split()
+            if tail[0] == b"Z":
+                return None
+            return int(tail[19])  # field 22, starttime
+        except (OSError, IndexError, ValueError):
             return None
-        return 0
+    if os.name != "nt":
+        return _lstart(pid)
     import ctypes
     from ctypes import wintypes
     k = ctypes.WinDLL("kernel32")
@@ -307,18 +314,33 @@ def process_start(pid: int) -> int | None:
         k.CloseHandle(h)
 
 
+def _lstart(pid: int) -> int | None:
+    """When process `pid` started by `ps -o lstart=`, in whole epoch seconds, or None when ps shows none."""
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                              capture_output=True, env=dict(os.environ, LC_ALL="C"), timeout=30)
+        text = " ".join(done.stdout.decode("ascii", "replace").split())
+        return int(time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y")))
+    except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
+        return None
+
+
 @dataclass(frozen=True)
 class Proc:
     """
     A process by its pid and its start (process_start). A start of None: the process was gone
-    when the test learned its pid, so whatever has that pid now is another process.
+    when the test learned its pid, so whatever has that pid now is another process. A start of
+    0: unknown (a fake could not read it), so the pid alone tells.
     """
     pid: int
     start: int | None
 
     @property
     def alive(self) -> bool:
-        return self.start is not None and process_start(self.pid) == self.start
+        if self.start is None:
+            return False
+        now = process_start(self.pid)
+        return now is not None and (self.start == 0 or now == self.start)
 
 
 def seen(pid: int) -> Proc:

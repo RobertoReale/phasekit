@@ -7,17 +7,26 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 
 def process_start(pid):
     """
-    When process `pid` started (Windows: its creation time, a FILETIME), 0 off Windows or when
-    it cannot be read. Written next to a pid in pids.txt: Windows hands a pid on to another
-    process within seconds, and the contract tests compare the two before they call a pid
-    alive or kill it (tests/contract/conftest.py, Proc).
+    When process `pid` started, or 0 when it cannot be read (0: unknown). Windows: its creation
+    time, a FILETIME. Linux: field 22 of /proc/<pid>/stat (starttime, in clock ticks since
+    boot). macOS and other POSIX: `ps -o lstart=` in whole epoch seconds. Written next to a pid
+    in pids.txt: a pid can be handed on to another process (Windows does it within seconds),
+    and the contract tests compare the two before they call a pid alive or kill it
+    (tests/contract/conftest.py, process_start and Proc, which give the same number).
     """
+    if sys.platform == "linux":
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as f:
+                return int(f.read().rsplit(b")", 1)[1].split()[19])  # field 22, starttime
+        except (OSError, IndexError, ValueError):
+            return 0
     if os.name != "nt":
-        return 0
+        return _lstart(pid) or 0
     import ctypes
     from ctypes import wintypes
 
@@ -36,6 +45,17 @@ def process_start(pid):
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
         k.CloseHandle(h)
+
+
+def _lstart(pid):
+    """When process `pid` started by `ps -o lstart=`, in whole epoch seconds, or None."""
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                              capture_output=True, env=dict(os.environ, LC_ALL="C"), timeout=30)
+        text = " ".join(done.stdout.decode("ascii", "replace").split())
+        return int(time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y")))
+    except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
+        return None
 
 
 def own_start():
