@@ -5,6 +5,41 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
+## [Unreleased]
+
+### Added
+
+- **A gate has a time limit**: `"timeoutMinutes"` on a gate, 120 by default, 0 for none. A
+  gate past it is stopped with every process it started and fails once, without its retries:
+  a hung browser suite or a watcher that never exits no longer holds a sequence forever.
+- **`phasekit lint` warns of keys `phasekit.json` holds but phasekit does not read as
+  written**: a misspelt or wrongly cased key, at the top, in `usageLimit` or on a gate (with
+  the key it was probably meant to be), and an on/off key written in quotes, where `"false"`
+  counts as true.
+
+### Fixed
+
+- A new target's branch starts from the main branch. It started from whatever was checked
+  out, so a target that followed a stopped, unmerged one carried that one's unfinished work.
+- `-DryRun` with `-Detach` runs in the terminal and changes nothing. It started a detached
+  run that was not a dry one.
+- A ledger row ticked with no title after its target (`- [x] 1.1`) counts as done.
+- A merge git refuses during `phasekit auto` (a conflict with work merged since the branch
+  left) stops the sequence with main put back as it was and the conflict in the stop, instead
+  of leaving a half-done merge and starting a fix round on code that had passed every check.
+  A `phasekit merge` by hand still leaves the conflict to resolve.
+- An unattended `-Push` never waits for a person: git runs with no terminal prompt and no
+  credential manager window, so a missing login fails at once and is not retried, and a push
+  still running after 30 minutes is stopped.
+- The pinned session file is written whole, so a stop mid-write cannot leave it empty, and
+  an empty one is read as no session instead of stopping the run with a PowerShell error.
+- Orphaned work belongs to the project only when a command line names its folder on a path
+  boundary: `C:\work\app` no longer claims the processes of `C:\work\app-old`.
+- A damaged runner mark (`auto-running.json` with a pid that is not a number) is read as no
+  runner instead of crashing every command that reads it (`auto`, the dashboard, the
+  forecast, pause, resume, the watchdog), and a live runner whose mark
+  has no start time is still refused instead of stopping with a PowerShell error.
+
 ## [2.0.0] - 2026-12-11
 
 phasekit is now a Python package, and the PowerShell version it began as is archived. 1.0.0 was

@@ -113,6 +113,13 @@ it left off.
 
 Leave irreversible steps out of the sequence and run them by hand.
 
+`-Push` runs `git push` on main after every merge (and in the notes repository, when the ledger lives in one
+with an upstream). Nobody is there to type a password, so git runs with its terminal prompt and
+the credential manager's window turned off: set up the login once by hand (an SSH key with an
+agent, or a credential helper that has already stored the token) and run one `git push` before
+leaving. A push the remote refuses, or one with no login, stops the sequence at once; a network
+failure is tried again three times; a push still running after 30 minutes is stopped.
+
 ### Stopping for a person on purpose: `"pauseAfter"`
 
 The reviewer judges one target against its own spec. Nobody in the loop judges the product
