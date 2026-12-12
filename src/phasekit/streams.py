@@ -24,7 +24,7 @@ from stat import S_ISREG
 from typing import Any
 
 from phasekit import usage
-from phasekit.config import Config, ps_truthy
+from phasekit.config import Config, atomic_write_bytes, ps_truthy
 from phasekit.gates import join_path, write_host
 from phasekit.git import safe_name
 from phasekit.lessons import _JSON_EXTRA, _NET_WS, _S, ieq, lower_invariant, net_len, net_trim, ps_array
@@ -337,9 +337,11 @@ def write_stream_tool_result(result: Any) -> None:
 
 
 def _set_content(path: str, value: str) -> None:
-    """Set-Content -Value: the value and a line break, UTF-8 without a BOM."""
-    with open(path, "w", encoding="utf-8", errors="replace", newline="") as f:
-        f.write(value + os.linesep)
+    """Set-Content -Value: the value and a line break, UTF-8 without a BOM.
+
+    Written whole or not at all: a stop mid-write must not leave the session file empty.
+    """
+    atomic_write_bytes(path, (value + os.linesep).encode("utf-8", errors="replace"))
 
 
 def _stream_instant(value: Any) -> datetime | None:
