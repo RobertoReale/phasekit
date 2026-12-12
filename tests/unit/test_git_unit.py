@@ -62,3 +62,58 @@ def test_a_ticked_ledger_row_without_a_title_counts_as_done(tmp_path: Path) -> N
     # And an unticked one with no title still holds the target back.
     Path(cfg.plan).write_text("# Plan\n\n- [ ] 1.1\n", encoding="utf-8")
     assert not git_module.target_done(cfg, "1.1")
+
+
+def test_a_push_reaches_the_remote_and_never_asks_anyone(tmp_path: Path, monkeypatch) -> None:
+    repo, _ = _repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-q", "-u", "origin", "main")
+    (repo / "f.txt").write_text("moved\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "moved")
+
+    assert git_module.push_with_retry(str(repo), sleep=lambda _s: None) == 0
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"], capture_output=True, text=True,
+                          check=True).stdout.strip() == _git(repo, "rev-parse", "main")
+
+    # What the push ran with: no terminal prompt, no credential manager window.
+    envs: list[dict[str, str]] = []
+    real_popen = subprocess.Popen
+
+    def spy(*args, **kwargs):
+        envs.append(kwargs["env"])
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(git_module.subprocess, "Popen", spy)
+    assert git_module.push_once(str(repo)).code == 0
+    assert envs[0]["GIT_TERMINAL_PROMPT"] == "0" and envs[0]["GCM_INTERACTIVE"] == "never"
+
+
+def test_a_push_that_hangs_is_stopped_and_not_tried_again(tmp_path: Path, monkeypatch, capsys) -> None:
+    from phasekit import agent as agent_module
+
+    stopped: list[int] = []
+    started: list[int] = []
+
+    class Hanging:
+        pid = 4242
+        returncode = None
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            started.append(1)
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("git push", timeout)
+
+    monkeypatch.setattr(git_module.subprocess, "Popen", Hanging)
+    monkeypatch.setattr(agent_module, "stop_process_tree", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(git_module.push_once, "__defaults__", (60,))
+
+    code = git_module.push_with_retry(str(tmp_path), sleep=lambda _s: None)
+
+    assert code == 124
+    assert started == [1] and stopped == [4242]
+    out = capsys.readouterr().out
+    assert "git push did not finish in 1 min and was stopped" in out
+    assert "Not retrying" in out

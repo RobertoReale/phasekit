@@ -11,6 +11,7 @@ commands that write in pwsh too.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -384,15 +385,50 @@ def restore_phase_branch(config: Config, phase: str, no_branch: bool = False) ->
 # same way. "Could not resolve host" is deliberately not in it.
 PUSH_REFUSED = re.compile(
     "rejected|non-fast-forward|fetch first|protected branch|pre-receive hook declined|"
-    "Permission denied|Authentication failed|could not read Username|"
+    "Permission denied|Authentication failed|could not read Username|could not read Password|"
     "has no upstream branch|No configured push destination|src refspec|Repository not found|"
-    "does not appear to be a git repository", _I)
+    "does not appear to be a git repository|did not finish in", _I)
+
+# A push nobody watches must never wait for a person: with no terminal prompt and no credential
+# manager window, a missing or expired login fails at once, and PUSH_REFUSED reads it.
+NON_INTERACTIVE_GIT = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+# Past this a push is stopped with everything it started (an ssh asking for a passphrase in a
+# console nobody sees, a stalled connection), and not tried again.
+PUSH_TIMEOUT_SECONDS = 30 * 60
+
+
+def push_once(repo_dir: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> GitResult:
+    """`git push`, non-interactive and bounded in time; stdout and stderr together, through a file."""
+    import tempfile
+
+    env = dict(os.environ, **NON_INTERACTIVE_GIT)
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(["git", "-C", repo_dir, "push"], stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, env=env)
+        except OSError as exc:
+            return GitResult(1, [str(exc)])
+        finished = True
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            finished = False
+            from phasekit import agent  # agent imports modules that import this one
+
+            agent.stop_process_tree(proc.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)
+        out.seek(0)
+        lines = out.read().decode("utf-8", errors="replace").splitlines()
+    if not finished:
+        return GitResult(124, [*lines, f"git push did not finish in {timeout / 60:g} min and was stopped"])
+    return GitResult(proc.returncode, lines)
 
 
 def push_with_retry(repo_dir: str, max_attempts: int = 4, sleep: Callable[[float], None] = time.sleep) -> int:
     """Invoke-GitPushWithRetry: a transient failure is retried, a refusal is not. The exit code."""
     for attempt in range(1, max_attempts + 1):
-        r = git(repo_dir, "push", merge_stderr=True)
+        r = push_once(repo_dir)
         out = r.text
         if out.strip():
             print(out.rstrip(), flush=True)
