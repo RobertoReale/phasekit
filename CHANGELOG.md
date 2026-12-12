@@ -17,6 +17,13 @@ version you are running, and every agent log opens with the same line.
   the key it was probably meant to be), and an on/off key written in quotes, where `"false"`
   counts as true.
 
+### Changed
+
+- **An unknown command exits 2**, with the help and a line naming the command it was probably
+  meant to be (`phasekit atuo` - did you mean `phasekit auto`?). It showed the help and exited
+  0, as the PowerShell version did, so a typo in a script or a scheduled task looked like a
+  success, and `-Detach` started a detached help. An unknown parameter already exited 2.
+
 ### Fixed
 
 - A new target's branch starts from the main branch. It started from whatever was checked
@@ -30,7 +37,11 @@ version you are running, and every agent log opens with the same line.
   A `phasekit merge` by hand still leaves the conflict to resolve.
 - An unattended `-Push` never waits for a person: git runs with no terminal prompt and no
   credential manager window, so a missing login fails at once and is not retried, and a push
-  still running after 30 minutes is stopped.
+  still running after 30 minutes awake is stopped. The stop says which of these it was,
+  instead of "retrying did not help" for a push that was never retried.
+- The Claude reviewer is refused `git ... --output=<file>`, which its `git diff`, `git log`
+  and `git show` permissions allowed and which writes a file, anywhere on disk. The
+  Antigravity reviewer already was.
 - The pinned session file is written whole, so a stop mid-write cannot leave it empty, and
   an empty one is read as no session instead of stopping the run with a PowerShell error.
 - Orphaned work belongs to the project only when a command line names its folder on a path
