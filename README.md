@@ -53,8 +53,8 @@ phasekit auto -Detach  # go; follow it with  phasekit dashboard -Watch
 
 Or by hand: `phasekit init` writes the files from the templates; set the **gates** in
 `phasekit.json` (the exact commands that must be green before every commit), write `PLAN.md`
-([docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)), then `phasekit lint`, `phasekit gates` and
-`phasekit run 0`.
+([docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)), then `phasekit lint`, `phasekit gates`,
+`phasekit run 0` and, once you have read its commits, `phasekit merge 0`.
 
 ## How a sequence runs
 
@@ -91,6 +91,8 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | `phasekit run <phase>` | Create `plan/phase-<n>`, send the phase block, stream the run |
 | `phasekit reply <phase> -Text "…" \| -File <f>` | Answer a question in the same conversation |
 | `phasekit continue <phase>` | Pick up an interrupted phase where it stopped |
+| `phasekit finish <phase>` | Commit the work a lost conversation left on its branch |
+| `phasekit check <phase>` / `merge <phase>` | Are the merge preconditions met (changes nothing); verify, show the commits, merge into main |
 | `phasekit auto [-Detach] [-Push]` | Walk the sequence unattended: run, verify, merge, next |
 | `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation |
 | `phasekit status [<phase>]` | Branch, dirty files, commits, the ledger against the git log |

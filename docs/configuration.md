@@ -464,3 +464,19 @@ Optional in `phasekit.json` (and `-DateFormat` on `dashboard`, `forecast`, `acco
 `status`, Python version): `"dmy"` (default `dd/MM/yyyy`), `"mdy"`, `"iso"`, or a custom
 pattern such as `"yyyy-MM-dd HH:mm"`. `phasekit lint` warns if lowercase `mm` appears without
 `HH` or `MM`, since `mm` means minutes rather than month.
+
+### The other keys
+
+Explained where they are used; their defaults, in one place:
+
+| Key | Default | What it does |
+|---|---|---|
+| `"mainBranch"` | detected | The branch targets start from and merge into. Unset, it is `origin`'s default branch, else `main`, else `master`. |
+| `"planSections"` | `["Done when"]` | The labels every task section must have; lint checks them ([guide](guide.md#writing-the-plan-draft-and-lint)). |
+| `"planReferenceLabel"` | `"Reference"` | The label lint reads a task's citations after; `""` turns the check off ([writing a plan](writing-a-plan.md#cite-what-the-task-builds-on)). |
+| `"lintBeforeAuto"` | `true` | `phasekit auto` lints first and does not start on an error ([guide](guide.md#writing-the-plan-draft-and-lint)). |
+| `"preflight"` | `true` | `phasekit auto` runs `phasekit doctor` first and does not start on an error ([guide](guide.md#before-a-sequence-starts-phasekit-doctor)). |
+| `"stallMinutes"` | `45` | Minutes with a silent log before a run is stopped and resumed; 0 is off ([guide](guide.md#watching-a-run-that-is-not-talking)). |
+| `"noProgressMinutes"` | `120` | Agent minutes with no change to the tree before the watchdog acts; 0 is off ([guide](guide.md#watching-a-run-that-is-not-talking)). |
+| `"resumeAtLogon"` | `false` | `phasekit auto` registers a logon task that resumes the sequence after a reboot ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |
+| `"keepAwake"` | `false` | The machine does not sleep on its own while a sequence runs ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |

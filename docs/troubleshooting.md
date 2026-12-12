@@ -578,6 +578,30 @@ but `phasekit status` shows a clean tree, the ledger ticked, and the phase branc
 already an ancestor of main. Rerunning `phasekit auto` is safe — targets that are
 ticked *and* merged are skipped, so it picks up at the next real one.
 
+## `auto` stopped: `git could not merge ... - every check had passed`
+
+The target is done and verified, but git refused the merge, almost always because main
+changed the same lines since the branch left it (a commit by hand, or a target merged in the
+meantime). The stop shows git's output with the conflicting files. The merge was aborted and
+main is as it was ("main was put back as it was"), so nothing is half-merged; no fix round
+runs, because the branch is not what is wrong.
+
+Do the merge by hand, as the stop's next step says: check out main, `git merge --no-ff` the
+branch, resolve the conflict, run the gates (`phasekit gates`), commit the merge, then rerun
+`phasekit auto`; the target is ticked and merged, so the sequence carries on after it. If the
+stop says main "could not be put back", a merge is in progress: resolve or
+`git merge --abort` it first.
+
+## `push failed` with `-Push`
+
+The push runs with git's terminal prompt and the credential manager's window turned off, since
+nobody is there to answer them. A missing or expired login, or a remote that refuses the push
+(a protected branch, a non-fast-forward), stops the sequence at once; what git said is in the
+runner's output just above the stop. Run `git push` once by hand in the repository: if it asks for anything, store the login
+(an SSH key loaded in an agent, or a credential helper that keeps the token) until it does not,
+then rerun `phasekit auto -Push`. A push still running after 30 minutes is stopped ("did not
+finish"); that is usually an SSH key that wants a passphrase with no agent to give it.
+
 ## `Get-Content: The 'Raw' and 'Tail' parameters cannot be specified in the same command`
 
 An old bug in hand-rolled runners: reading the log tail crashes the error handler, so the
