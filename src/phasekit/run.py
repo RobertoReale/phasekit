@@ -436,8 +436,10 @@ def invoke_merge(phase: str | None, opts: RunOptions, quiet: bool = False, allow
         write_host("")
         if quiet:
             # Unattended, nobody is there to resolve it: main goes back to how it was, rather than
-            # being left half-merged under the next command that runs.
-            restored = git_module.git(repo, "merge", "--abort", quiet=True).code == 0
+            # being left half-merged under the next command that runs. A merge git refused before
+            # it began (untracked files in the way) left main untouched: nothing to abort.
+            in_progress = git_module.git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", quiet=True).code == 0
+            restored = not in_progress or git_module.git(repo, "merge", "--abort", quiet=True).code == 0
             write_host(f"Merge failed — {main} was put back as it was." if restored
                        else f"Merge failed, and {main} could not be put back — resolve it by hand.")
             raise MergeGitError(f"git could not merge {report.branch} into {main} (exit {merge.code})",

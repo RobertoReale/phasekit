@@ -60,6 +60,27 @@ def test_a_merge_conflict_in_the_sequence_puts_main_back_and_raises(tmp_path: Pa
     assert (repo / "f.txt").read_text(encoding="utf-8") == "main's line\n"
 
 
+def test_a_merge_git_refuses_before_it_begins_reports_main_untouched(tmp_path: Path, monkeypatch) -> None:
+    repo = _conflicting_repo(tmp_path)
+    main_before = _git(repo, "rev-parse", "main").stdout.strip()
+    real_git = run_module.git_module.git
+
+    def lock_held(repo_dir: str, *args: str, **kwargs):
+        # As with an index.lock a crashed git left behind: the merge is refused before it starts.
+        if args[:1] == ("merge",) and "--abort" not in args:
+            return run_module.git_module.GitResult(128, ["fatal: Unable to create '.git/index.lock': File exists."])
+        return real_git(repo_dir, *args, **kwargs)
+
+    monkeypatch.setattr(run_module.git_module, "git", lock_held)
+    with pytest.raises(run_module.MergeGitError) as caught:
+        run_module.invoke_merge("A.1", run_module.RunOptions(config=str(repo / "phasekit.json")), quiet=True)
+
+    # Nothing was begun, so main is as it was: the stop must not send anyone to resolve a merge.
+    assert caught.value.main_restored
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert _git(repo, "rev-parse", "main").stdout.strip() == main_before
+
+
 def test_by_hand_a_merge_conflict_is_left_to_resolve(tmp_path: Path) -> None:
     repo = _conflicting_repo(tmp_path)
     code = run_module.invoke_merge("A.1", run_module.RunOptions(config=str(repo / "phasekit.json"), force=True))
