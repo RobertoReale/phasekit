@@ -448,6 +448,36 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
 
 
 @pytest.mark.area("streams", "runs", "sequence")
+def test_a_spent_week_is_waited_out_until_its_reset_not_retried_on_the_fixed_interval(empty_repo, phasekit, state):
+    """
+    Claude's weekly message ("resets Mon 12:00am") names a day, which the words of the
+    message do not read; the rate_limit_event in the stream gives the reset in unix seconds.
+    The run waits until then (three days here, two minutes of margin), where it used to spend
+    its retries on waitMinutes and stop two hours later. The runner is stopped once its wait
+    is written down.
+    """
+    add_plan(empty_repo, {"usageLimit": {"waitMinutes": 20}}, good=True)
+    env = phasekit.environment({"PK_CLAUDE_LIMIT": "1", "PK_CLAUDE_LIMIT_WEEK": "1"})
+    guard_fakes(env)
+    proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
+    try:
+        deadline = time.monotonic() + 300
+        while proc.poll() is None and time.monotonic() < deadline and not journal_has(state, "Usage limit reached. Waiting"):
+            time.sleep(0.5)
+        waiting = proc.poll() is None
+    finally:
+        kill_tree(proc)
+        proc.wait(timeout=60)
+    assert waiting, "the runner ended instead of waiting"
+    assert calls(phasekit) == ["run sonnet medium"], calls(phasekit)
+    m = re.search(r"\[phasekit\] Usage limit reached\. Waiting (\d+) min \(until the announced reset\)", phase_logs(state))
+    assert m is not None, phase_logs(state)
+    # Three days and two minutes, less the seconds between the fake's clock and the runner's.
+    assert 3 * 1440 <= int(m.group(1)) <= 3 * 1440 + 2, m.group(0)
+
+
+@pytest.mark.area("streams", "runs", "sequence")
 def test_a_wait_on_a_spent_account_ends_when_another_account_gets_a_login_of_its_own(empty_repo, phasekit, state):
     """
     PLAN.md 1.14, measured on 2026-11-21: both account directories held the same login, so both

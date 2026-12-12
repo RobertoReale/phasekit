@@ -392,11 +392,15 @@ test is not worth retrying blindly.
 You've hit your session limit ⎿ resets 10:50pm (Europe/Rome)
 ```
 
-`phasekit` reads that time and sleeps until it. This matters more than it looks: a fixed
+`phasekit` sleeps until the allowance is back. This matters more than it looks: a fixed
 twenty-minute wait against a reset three hours away burns every one of six retries without
 ever reaching it, and the run gives up two hours early having spent six pointless
-round-trips. When no time can be read — a wording change, a timezone that makes the
-answer implausible — it falls back to `waitMinutes`, and says which of the two it used:
+round-trips. The time comes first from the `rate_limit_event` Claude Code writes into the
+log when it refuses (the reset in unix seconds, with no clock face or time zone to
+misread), then from the message's words. The event is what makes a **weekly** limit a
+wait too: its message (`resets Mon 12:00am`) names a day the words are not read for, and
+the run waits the days until that reset. When neither gives a time, it falls back to
+`waitMinutes`, and says which of the two it used:
 
 ```
 Usage limit reached. Waiting 172 min (until the announced reset), resuming at ~22:52 (attempt 1 of 6).

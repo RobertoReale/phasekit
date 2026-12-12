@@ -26,6 +26,12 @@ version you are running, and every agent log opens with the same line.
 
 ### Fixed
 
+- **A spent weekly Claude allowance is waited out until its reset.** The reset was read only
+  from the limit message's words, and the weekly one (`resets Mon 12:00am`) names a day they
+  were not read for: the run retried every `waitMinutes`, spent its six retries in two hours
+  and stopped days before the reset. The reset now comes first from the `rate_limit_event`
+  Claude Code writes when it refuses (unix seconds, no time zone to misread), then from the
+  words; an account switched away from is written down as spent until that reset too.
 - A new target's branch starts from the main branch. It started from whatever was checked
   out, so a target that followed a stopped, unmerged one carried that one's unfinished work.
 - `-DryRun` with `-Detach` runs in the terminal and changes nothing. It started a detached
