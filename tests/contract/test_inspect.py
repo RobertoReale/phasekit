@@ -254,8 +254,9 @@ def test_version_needs_no_project(sandbox, phasekit):
 @pytest.mark.parametrize("args", [("help",), ("bogus",)])
 def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
     r = phasekit(*args, cwd=sandbox)
-    assert r.code == 0, r.output
-    lines = r.lines
+    # An unknown command shows the help too, but fails: a typo in a script must not pass for a run.
+    assert r.code == (0 if args == ("help",) else 2), r.output
+    lines = r.stdout.splitlines()
     assert lines[0].startswith("phasekit ") and lines[0].endswith("plan-driven, unattended agent runs"), r.output
     version_help = "  phasekit version                 which phasekit, python and OS this is; quote it in a bug report"
     for line in (
@@ -270,6 +271,15 @@ def test_help_lists_the_commands_and_the_options(sandbox, phasekit, args):
         assert line in lines, line
     for command in ("lint", "steps", "status", "check", "models", "doctor", "run", "auto", "merge", "gates", "lessons"):
         assert any(l.startswith(f"  phasekit {command}") for l in lines), command
+
+
+@pytest.mark.area("config")
+def test_an_unknown_command_names_itself_and_the_likely_one(sandbox, phasekit):
+    r = phasekit("atuo", "-Detach", cwd=sandbox)
+    assert r.code == 2, r.output
+    assert r.stderr.strip() == 'phasekit: "atuo" is not a command - did you mean  phasekit auto ?', r.output
+    # Nothing was detached: no sequence starts from a typo.
+    assert "detached" not in r.output.lower(), r.output
 
 
 @pytest.mark.area("config")
