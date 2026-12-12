@@ -7,6 +7,8 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-12
+
 ### Added
 
 - **A gate has a time limit**: `"timeoutMinutes"` on a gate, 120 by default, 0 for none. A
@@ -390,5 +392,7 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main
