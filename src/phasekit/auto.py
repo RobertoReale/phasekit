@@ -733,11 +733,10 @@ class _Sequence:
         cfg = self.cfg
         runner = runner_state(cfg)
         if runner is not None and runner.alive and runner.pid != os.getpid() and not self.opts.force:
-            if runner.started is None:
-                raise run_module.RunError("You cannot call a method on a null-valued expression.")
+            # A mark without a readable start time still names a live runner: refuse all the same.
+            started = f", started {runner.started:%d/%m/%Y %H:%M}" if runner.started is not None else ""
             write_host("")
-            write_host(f"  A sequence is already running here - process {runner.pid}, started "
-                       f"{runner.started:%d/%m/%Y %H:%M}, on {runner.target}.")
+            write_host(f"  A sequence is already running here - process {runner.pid}{started}, on {runner.target}.")
             write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
             write_host("  -Force starts anyway, which is almost never what you want.")
             return True
@@ -1146,9 +1145,12 @@ class _Sequence:
                 rejection = reviewed
 
             if rejection is None:
-                rejection = self._merge_rejection(item)
-                if rejection is None:
+                merge_rejection = self._merge_rejection(item)
+                if isinstance(merge_rejection, int):
+                    return merge_rejection
+                if merge_rejection is None:
                     return "merged"
+                rejection = merge_rejection
 
             if round_no >= len(rounds):
                 more = f" (after {len(rounds)} fix round(s))" if rounds else ""
@@ -1202,12 +1204,27 @@ class _Sequence:
             write_auto_progress(f"{target} : review inconclusive - the gates decide alone")
         return None
 
-    def _merge_rejection(self, item: models_module.SequenceEntry) -> _Rejection | None:
-        """The gates, then the merge: None when it merged, else the gates' rejection."""
+    def _merge_rejection(self, item: models_module.SequenceEntry) -> _Rejection | int | None:
+        """
+        The gates, then the merge: None when it merged, else the gates' rejection, or the stop
+        when git itself could not merge (no fix round on the branch mends that).
+        """
+        cfg = self.cfg
         target = item.target
         write_auto_progress(f"{target} : merging - the gates run first")
-        merged = run_module.invoke_merge(target, self._options(), quiet=True,
-                                         allow_no_commits=item.allow_no_commits)
+        try:
+            merged = run_module.invoke_merge(target, self._options(), quiet=True,
+                                             allow_no_commits=item.allow_no_commits)
+        except run_module.MergeGitError as exc:
+            main = git_module.main_branch(cfg)
+            branch = f"{ps_str(cfg.branch_prefix)}{target}"
+            state = (f"{main} was put back as it was." if exc.main_restored
+                     else f"{main} could not be put back: it is mid-merge, resolve that first.")
+            self.stop(target, f"{exc} - every check had passed. {state}",
+                      f'git -C "{cfg.code_dir}" checkout {main}; git -C "{cfg.code_dir}" merge --no-ff {branch}   '
+                      "to see it; resolve the conflict and commit the merge, then rerun phasekit auto",
+                      [Detail("git", None, "\n".join(exc.output))])
+            return 1
         if merged == 0:
             return None
         failures = gates_module.last_gate_failures()
@@ -1330,7 +1347,7 @@ class _Sequence:
         """-Push: the code repository, then the notes repository that carries the ledger."""
         cfg = self.cfg
         if git_module.push_with_retry(cfg.code_dir) != 0:
-            self.stop(target, "push failed, and retrying did not help",
+            self.stop(target, f"push {git_module.last_push_failure() or 'failed'}",
                       f'git -C "{cfg.code_dir}" push   to see what the remote says, then rerun phasekit auto')
             return 1
         # The notes repo carries the ledger: pushing only the code repo leaves it alone.
@@ -1338,7 +1355,7 @@ class _Sequence:
         tracked = bool(notes) and bool(git_module.git(notes or "", "rev-parse", "--abbrev-ref", "@{upstream}",
                                                       quiet=True).lines)
         if notes and tracked and git_module.push_with_retry(notes) != 0:
-            self.stop(target, "push of the notes repository failed, and retrying did not help",
+            self.stop(target, f"push of the notes repository {git_module.last_push_failure() or 'failed'}",
                       f'git -C "{notes}" push   to see what the remote says, then rerun phasekit auto')
             return 1
         write_auto_progress(f"{target} : pushed")

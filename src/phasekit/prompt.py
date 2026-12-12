@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from phasekit.config import Config, ps_str, ps_truthy
+from phasekit.config import Config, ps_str, ps_truthy, read_replaced_bytes
 from phasekit.gates import _field, gate_plan, green_gates_note, is_slow_gate, join_path, write_host
 from phasekit.git import main_branch, safe_name
 from phasekit.lessons import _log_tail, ieq, lessons_note, net_len, net_trim, remove_lessons_block
@@ -495,15 +495,16 @@ def session_file(config: Config, phase: str) -> str:
 
 
 def pinned_session(config: Config, phase: str) -> str | None:
-    """Get-PinnedSession: the first line of the session file, trimmed; None without one."""
+    """Get-PinnedSession: the first line of the session file, trimmed; None without one.
+
+    An empty file (pwsh stopped on it with a null-method error) is no session either: the
+    sequence goes on with `-c`, as with no file, instead of stopping on a file a crash emptied.
+    """
     path = session_file(config, phase)
     if not os.path.exists(path):
         return None
-    lines = re.split(r"\r\n|\r|\n", Path(path).read_text(encoding="utf-8-sig", errors="replace"))
-    if lines == [""]:
-        # Get-Content returns $null for an empty file, and .Trim() on it stops the script.
-        raise PromptError("You cannot call a method on a null-valued expression.")
-    return net_trim(lines[0])
+    lines = re.split(r"\r\n|\r|\n", read_replaced_bytes(path).decode("utf-8-sig", errors="replace"))
+    return net_trim(lines[0]) or None
 
 
 def resume_args(session_id: str | None) -> list[str]:
@@ -525,7 +526,7 @@ def common_args(config: Config, target: str = "") -> list[str]:
     writes code on it, which gets the SessionStart hook printing the context notice after every
     compaction and resume (phasekit.loopguard.context_hook_settings).
     """
-    out = ["--permission-mode", "bypassPermissions", "--model", ps_str(config.model), "--effort",
+    out = ["--permission-mode", ps_str(config.permission_mode), "--model", ps_str(config.model), "--effort",
            ps_str(config.effort), "--output-format", "stream-json", "--verbose"]
     if ps_truthy(config.auto_compact) and ps_str(config.auto_compact).lower() not in ("off", "none"):
         out += ["--autocompact", ps_str(config.auto_compact)]

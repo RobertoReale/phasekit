@@ -69,9 +69,6 @@ ALLOWANCE_READING_FLOOR = 0.05
 
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
-# Every reset shown on screen carries the full date (day/month/year) alongside the weekday and time.
-RESET_FMT = "ddd dd/MM/yyyy HH:mm"
-
 
 @dataclass(frozen=True)
 class DateFormats:

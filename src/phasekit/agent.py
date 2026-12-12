@@ -602,6 +602,12 @@ def invoke_agent(claude_args: list[str], log_path: str, session_file: str, *, al
     if not env.get("CLAUDE_CONFIG_DIR"):
         env.pop("CLAUDE_CONFIG_DIR", None)
     claude = ieq(cmd.backend, "claude")
+    # `claude -p` stops background subagents ten minutes after its own last turn, working or not,
+    # drops what they had done and still reports success. The stall guard already stops an
+    # agent that has gone silent, and a working subagent writes to the log: with the guard on,
+    # it alone decides, so no work is cut off at ten minutes. A value the user set stays.
+    if claude and stall_minutes > 0 and "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" not in env:
+        env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     if claude and account.chosen:
         write_host(f"account {account.name}  ({account.dir})")
         # A `--resume <id>` whose conversation is in another account is copied across first.

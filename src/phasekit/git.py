@@ -11,6 +11,7 @@ commands that write in pwsh too.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -19,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from phasekit import clock
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.plan import CaseInsensitiveDict, read_lines
 
@@ -277,7 +279,8 @@ def target_done(config: Config, target: str, snapshot: RepoSnapshot | None = Non
     """Test-TargetDone: every ledger box ticked, and the branch gone or contained in main."""
     if snapshot is None:
         snapshot = repo_snapshot(config)
-    row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(target)}(\.|\s)", _I)
+    # The id may end the line (`- [x] 1.1`): lint and phase_ready accept that row, so must this.
+    row = re.compile(rf"^\s*- \[( |x)\]\s+{re.escape(target)}(\.|\s|$)", _I)
     boxes = [m.group(1) for m in (row.search(line) for line in snapshot.plan_lines) if m]
     if snapshot.has_plan and (not boxes or " " in boxes):
         return False
@@ -319,7 +322,8 @@ def _git_checked(repo: str, *args: str) -> GitResult:
 def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = False) -> PhaseBranch | None:
     """
     Assert-CleanTreeAndBranch of legacy/pwsh/bin/phasekit.ps1: refuse a dirty tree (requireCleanTree), put
-    the phase on its branch (re-pointing a leftover empty one at main), and record its base.
+    the phase on its branch (a new one made from main, a leftover empty one re-pointed at main), and
+    record its base. pwsh made a new branch from whatever was checked out.
     """
     if no_branch:
         return None
@@ -335,8 +339,8 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
         raise GitError(f"the working tree is not clean, so {phase} cannot be started fresh")
 
     branch = f"{ps_str(config.branch_prefix)}{phase}"
+    main = main_branch(config)
     if _verify(config, branch):
-        main = main_branch(config)
         own = _count(git(repo, "rev-list", "--count", f"{main}..{branch}").text)
         behind = _count(git(repo, "rev-list", "--count", f"{branch}..{main}").text)
         if own == 0 and behind > 0:
@@ -346,7 +350,9 @@ def assert_clean_tree_and_branch(config: Config, phase: str, no_branch: bool = F
             _git_checked(repo, "branch", "-f", branch, main)
         _git_checked(repo, "checkout", branch)
     else:
-        _git_checked(repo, "checkout", "-b", branch)
+        # From main, whatever is checked out: a branch made from another target's unmerged branch
+        # would carry that work into main with this one, outside the diff its review is shown.
+        _git_checked(repo, "checkout", "-b", branch, main)
 
     base = git(repo, "rev-parse", "HEAD").text.strip()
     lines = [base]
@@ -380,15 +386,70 @@ def restore_phase_branch(config: Config, phase: str, no_branch: bool = False) ->
 # same way. "Could not resolve host" is deliberately not in it.
 PUSH_REFUSED = re.compile(
     "rejected|non-fast-forward|fetch first|protected branch|pre-receive hook declined|"
-    "Permission denied|Authentication failed|could not read Username|"
+    "Permission denied|Authentication failed|could not read Username|could not read Password|"
     "has no upstream branch|No configured push destination|src refspec|Repository not found|"
-    "does not appear to be a git repository", _I)
+    "does not appear to be a git repository|did not finish in", _I)
+
+# A push nobody watches must never wait for a person: with no terminal prompt and no credential
+# manager window, a missing or expired login fails at once, and PUSH_REFUSED reads it.
+NON_INTERACTIVE_GIT = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+# Past this much time awake a push is stopped with everything it started (an ssh asking for a
+# passphrase in a console nobody sees, a stalled connection), and not tried again. A machine
+# asleep in between does not use it up (phasekit.clock), as for a gate.
+PUSH_TIMEOUT_SECONDS = 30 * 60
+
+# Why the last push_with_retry failed, in the words of a stop note ("" after a push that worked).
+_last_push_failure = ""
+
+
+def last_push_failure() -> str:
+    """Why the last push_with_retry failed: refused, stopped at its time limit, or failing on retry."""
+    return _last_push_failure
+
+
+def push_once(repo_dir: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> GitResult:
+    """`git push`, non-interactive and bounded in time; stdout and stderr together, through a file."""
+    import tempfile
+
+    env = dict(os.environ, **NON_INTERACTIVE_GIT)
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(["git", "-C", repo_dir, "push"], stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, env=env)
+        except OSError as exc:
+            return GitResult(1, [str(exc)])
+        finished = True
+        start = clock.awake()
+        while True:
+            try:
+                proc.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                if clock.awake() - start < timeout:
+                    continue
+            finished = False
+            from phasekit import agent  # agent imports modules that import this one
+
+            agent.stop_process_tree(proc.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)
+            break
+        out.seek(0)
+        lines = out.read().decode("utf-8", errors="replace").splitlines()
+    if not finished:
+        return GitResult(124, [*lines, f"git push did not finish in {timeout / 60:g} min and was stopped"])
+    return GitResult(proc.returncode, lines)
 
 
 def push_with_retry(repo_dir: str, max_attempts: int = 4, sleep: Callable[[float], None] = time.sleep) -> int:
-    """Invoke-GitPushWithRetry: a transient failure is retried, a refusal is not. The exit code."""
+    """
+    Invoke-GitPushWithRetry: a transient failure is retried, a refusal is not. The exit code;
+    last_push_failure() says why it failed.
+    """
+    global _last_push_failure
+    _last_push_failure = ""
     for attempt in range(1, max_attempts + 1):
-        r = git(repo_dir, "push", merge_stderr=True)
+        r = push_once(repo_dir)
         out = r.text
         if out.strip():
             print(out.rstrip(), flush=True)
@@ -396,9 +457,12 @@ def push_with_retry(repo_dir: str, max_attempts: int = 4, sleep: Callable[[float
             return 0
         if PUSH_REFUSED.search(out):
             print("  The remote refused the push. Not retrying: this needs a person.", flush=True)
+            _last_push_failure = ("did not finish in time and was stopped" if "did not finish in" in out
+                                  else "was refused, and a refusal is not retried")
             return r.code
         if attempt == max_attempts:
             print(f"  Push failed {max_attempts} times; giving up.", flush=True)
+            _last_push_failure = f"failed {max_attempts} times, and retrying did not help"
             return r.code
         wait = 15 * attempt
         print(f"  Push failed (attempt {attempt} of {max_attempts}) and the reason looks transient; "

@@ -379,10 +379,11 @@ class PhaseKit:
         # own choice (test_rendering.py), never one left in the caller's shell; so is a line
         # that makes the runner's read fail (PHASEKIT_TEST_STREAM_FAULT, test_midrun.py), and so
         # is running every gate whatever changed (PHASEKIT_FULL_GATES, test_gates.py), and a
-        # suspension made up for a gate (PHASEKIT_TEST_SUSPEND, test_gates.py).
+        # suspension made up for a gate (PHASEKIT_TEST_SUSPEND, test_gates.py). Nor Claude
+        # Code's background wait the caller may have set (test_auto.py reads what claude gets).
         for k in ("CLAUDE_CONFIG_DIR", "PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME",
                   "PHASEKIT_DETACHED", "PHASEKIT_NOW", "PHASEKIT_TEST_STREAM_FAULT", "PK_CONTRACT_TIMEOUT",
-                  "PHASEKIT_FULL_GATES", "PHASEKIT_TEST_SUSPEND"):
+                  "PHASEKIT_FULL_GATES", "PHASEKIT_TEST_SUSPEND", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"):
             base.pop(k, None)
         base["PATH"] = str(FAKES) + os.pathsep + os.environ.get("PATH", "")
         base["PK_FAKE_DIR"] = str(self.fake_dir)

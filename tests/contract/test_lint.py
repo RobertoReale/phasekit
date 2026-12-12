@@ -271,6 +271,29 @@ def test_a_gate_in_a_missing_directory_is_a_warning(repo, phasekit):
     assert finding("warning", "phasekit.json", "gate 'good' runs in build, which does not exist yet") in r.lines
 
 
+@pytest.mark.area("plan", "config")
+def test_keys_phasekit_does_not_read_as_written_are_warnings(repo, phasekit):
+    make(repo, settings={
+        "reveiw": True, "Notify": False, "requireCleanTree": "false", "$schema": "./phasekit.schema.json",
+        "usageLimit": {"waitMinutes": 20, "waitMinute": 5},
+        "gates": [dict(GOOD_GATE, timeoutMinute=10)],
+    })
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    for message in (
+        '"reveiw" is not a setting phasekit reads, so it changes nothing - did you mean "review"?',
+        '"Notify" is not a setting phasekit reads, so it changes nothing - did you mean "notify"?',
+        '"requireCleanTree" is the text "false", which counts as true: write true or false, without quotes',
+        'usageLimit "waitMinute" is not a setting phasekit reads, so it changes nothing'
+        ' - did you mean "waitMinutes"?',
+        "gate 'good' \"timeoutMinute\" is not a setting phasekit reads, so it changes nothing"
+        ' - did you mean "timeoutMinutes"?',
+    ):
+        assert finding("warning", "phasekit.json", message) in r.lines, r.output
+    assert not any("$schema" in line for line in r.lines), r.output
+    assert "  The plan checks out: 1 task(s), 5 warning(s)." in r.lines, r.output
+
+
 # ---------------------------------------------------------------------------
 # References (1.10)
 # ---------------------------------------------------------------------------

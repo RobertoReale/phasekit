@@ -28,6 +28,12 @@ Every key of `phasekit.json`, with the reasons behind the defaults. The
 }
 ```
 
+Keys are case-sensitive. A key phasekit does not read (`"reveiw"`, `"Notify"`, a gate's
+`"timeoutMinute"`) changes nothing, and an on/off key written in quotes is read the way
+PowerShell reads it: `"false"` is a non-empty text, so it counts as true. Neither stops a run, so
+`phasekit lint` (and the lint before every `phasekit auto`) warns of each, with the key it was
+probably meant to be.
+
 `retries` on a gate is opt-in and absent everywhere it is not written down. A failing test
 is not worth running twice, and a gate that quietly does turns a regression into a coin
 toss. It is there for the one kind of gate whose failures are not all the code's own — a
@@ -80,6 +86,21 @@ version): `"auto"` (default, keeps existing `pwsh`-first detection), `"native"` 
 or `cmd` on Windows, `/bin/sh` on POSIX), `"pwsh"`, `"sh"`, or `"cmd"`. Useful on Linux
 and macOS runners that have `pwsh` on `PATH` when a gate runs POSIX syntax such as
 `FOO=bar pytest`.
+
+### A gate's time limit: `"timeoutMinutes"`
+
+A gate that never ends - a deadlocked test, a server waiting on a port, a test runner left in
+watch mode - would hold an unattended sequence until somebody noticed. So every gate has a time
+limit, 120 minutes unless it sets its own:
+
+```json
+{ "name": "e2e", "cwd": "frontend", "run": "npm run e2e", "timeoutMinutes": 240 }
+```
+
+Past it, phasekit stops the gate together with everything the gate started, and the gate fails
+with exit 124 and a last line that names the limit. A gate stopped at its limit is not run
+again, whatever its `retries`: another attempt would only wait as long again. The limit counts
+only the time the machine is awake. `0` turns it off for that gate.
 
 ### How much to verify: `"verify"`
 
@@ -443,3 +464,20 @@ Optional in `phasekit.json` (and `-DateFormat` on `dashboard`, `forecast`, `acco
 `status`, Python version): `"dmy"` (default `dd/MM/yyyy`), `"mdy"`, `"iso"`, or a custom
 pattern such as `"yyyy-MM-dd HH:mm"`. `phasekit lint` warns if lowercase `mm` appears without
 `HH` or `MM`, since `mm` means minutes rather than month.
+
+### The other keys
+
+Explained where they are used; their defaults, in one place:
+
+| Key | Default | What it does |
+|---|---|---|
+| `"mainBranch"` | detected | The branch targets start from and merge into. Unset, it is `origin`'s default branch, else `main`, else `master`. |
+| `"planSections"` | `["Done when"]` | The labels every task section must have; lint checks them ([guide](guide.md#writing-the-plan-draft-and-lint)). |
+| `"planReferenceLabel"` | `"Reference"` | The label lint reads a task's citations after; `""` turns the check off ([writing a plan](writing-a-plan.md#cite-what-the-task-builds-on)). |
+| `"lintBeforeAuto"` | `true` | `phasekit auto` lints first and does not start on an error ([guide](guide.md#writing-the-plan-draft-and-lint)). |
+| `"preflight"` | `true` | `phasekit auto` runs `phasekit doctor` first and does not start on an error ([guide](guide.md#before-a-sequence-starts-phasekit-doctor)). |
+| `"permissionMode"` | `"bypassPermissions"` | The Claude Code permission mode a session that writes code runs in. `"bypassPermissions"` checks nothing. `"auto"` has Claude Code's classifier review each action and refuse the risky ones: safer, but a refused step can leave a target stopped for a person, and the mode needs a plan and a model that offer it. The reviewer and the arbiter stay read-only either way; Antigravity sessions are not affected ([README](../README.md#what-the-agent-is-allowed-to-do)). |
+| `"stallMinutes"` | `45` | Minutes with a silent log before a run is stopped and resumed; 0 is off. While the guard is on, Claude Code's ten-minute cap on background work after a session's last turn is lifted, so the guard alone stops what has gone silent; a `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` you set is kept ([guide](guide.md#watching-a-run-that-is-not-talking)). |
+| `"noProgressMinutes"` | `120` | Agent minutes with no change to the tree before the watchdog acts; 0 is off ([guide](guide.md#watching-a-run-that-is-not-talking)). |
+| `"resumeAtLogon"` | `false` | `phasekit auto` registers a logon task that resumes the sequence after a reboot ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |
+| `"keepAwake"` | `false` | The machine does not sleep on its own while a sequence runs ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |

@@ -667,6 +667,7 @@ def lint_plan(config: Config) -> list[Finding]:
     out += _agy_findings(config, seq)
     out += _gate_findings(config)
     out += _date_format_findings(config)
+    out += [_warning(CONFIG_WHERE, w) for w in config.key_warnings]
     return out
 
 

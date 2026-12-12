@@ -5,6 +5,75 @@ Every notable change to phasekit is recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `phasekit version` prints the
 version you are running, and every agent log opens with the same line.
 
+## [Unreleased]
+
+### Added
+
+- **A gate has a time limit**: `"timeoutMinutes"` on a gate, 120 by default, 0 for none. A
+  gate past it is stopped with every process it started and fails once, without its retries:
+  a hung browser suite or a watcher that never exits no longer holds a sequence forever.
+- **`phasekit lint` warns of keys `phasekit.json` holds but phasekit does not read as
+  written**: a misspelt or wrongly cased key, at the top, in `usageLimit` or on a gate (with
+  the key it was probably meant to be), and an on/off key written in quotes, where `"false"`
+  counts as true.
+- **`phasekit doctor` warns of running as root** on Linux and macOS: Claude Code refuses
+  the permission mode every session runs in (`bypassPermissions`) as root outside a sandbox
+  it recognises, so the first target would stop at once.
+- **The README says what the agent is allowed to do**: every session runs without
+  permission prompts, and what that asks of the machine it runs on.
+- **`"permissionMode"`**: `"bypassPermissions"` (the default, as before) or `"auto"`, where
+  Claude Code's classifier reviews each action of a session that writes code and refuses the
+  risky ones.
+
+### Changed
+
+- **An unknown command exits 2**, with the help and a line naming the command it was probably
+  meant to be (`phasekit atuo` - did you mean `phasekit auto`?). It showed the help and exited
+  0, as the PowerShell version did, so a typo in a script or a scheduled task looked like a
+  success, and `-Detach` started a detached help. An unknown parameter already exited 2.
+
+### Fixed
+
+- **No project hook runs in the reviewer's or the arbiter's session.** `claude -p` runs the
+  hooks of the project's `.claude/settings.json` unasked, and the agent under review, which
+  runs with no permission checks, can write that file on its branch: its hooks would have
+  run inside the review of its own work. Both read-only sessions now start with
+  `disableAllHooks`.
+- **Background work is no longer cut off at ten minutes.** `claude -p` stops background
+  subagents ten minutes after its last turn, drops what they did and still reports success.
+  With the stall guard on, phasekit lifts that cap and the guard alone stops what has gone
+  silent; a `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` you set is kept.
+- **A spent weekly Claude allowance is waited out until its reset.** The reset was read only
+  from the limit message's words, and the weekly one (`resets Mon 12:00am`) names a day they
+  were not read for: the run retried every `waitMinutes`, spent its six retries in two hours
+  and stopped days before the reset. The reset now comes first from the `rate_limit_event`
+  Claude Code writes when it refuses (unix seconds, no time zone to misread), then from the
+  words; an account switched away from is written down as spent until that reset too.
+- A new target's branch starts from the main branch. It started from whatever was checked
+  out, so a target that followed a stopped, unmerged one carried that one's unfinished work.
+- `-DryRun` with `-Detach` runs in the terminal and changes nothing. It started a detached
+  run that was not a dry one.
+- A ledger row ticked with no title after its target (`- [x] 1.1`) counts as done.
+- A merge git refuses during `phasekit auto` (a conflict with work merged since the branch
+  left) stops the sequence with main put back as it was and the conflict in the stop, instead
+  of leaving a half-done merge and starting a fix round on code that had passed every check.
+  A `phasekit merge` by hand still leaves the conflict to resolve.
+- An unattended `-Push` never waits for a person: git runs with no terminal prompt and no
+  credential manager window, so a missing login fails at once and is not retried, and a push
+  still running after 30 minutes awake is stopped. The stop says which of these it was,
+  instead of "retrying did not help" for a push that was never retried.
+- The Claude reviewer is refused `git ... --output=<file>`, which its `git diff`, `git log`
+  and `git show` permissions allowed and which writes a file, anywhere on disk. The
+  Antigravity reviewer already was.
+- The pinned session file is written whole, so a stop mid-write cannot leave it empty, and
+  an empty one is read as no session instead of stopping the run with a PowerShell error.
+- Orphaned work belongs to the project only when a command line names its folder on a path
+  boundary: `C:\work\app` no longer claims the processes of `C:\work\app-old`.
+- A damaged runner mark (`auto-running.json` with a pid that is not a number) is read as no
+  runner instead of crashing every command that reads it (`auto`, the dashboard, the
+  forecast, pause, resume, the watchdog), and a live runner whose mark
+  has no start time is still refused instead of stopping with a PowerShell error.
+
 ## [2.0.0] - 2026-12-11
 
 phasekit is now a Python package, and the PowerShell version it began as is archived. 1.0.0 was

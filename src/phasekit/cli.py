@@ -171,6 +171,22 @@ def run_help(args: argparse.Namespace) -> int:
     return 0
 
 
+def unknown_command(word: str) -> int:
+    """
+    A word that is no command: the help, and exit 2 as for an unknown parameter. pwsh showed the
+    help with exit 0, so `phasekit atuo -Detach` in a script or a scheduled task looked like a
+    sequence started.
+    """
+    import difflib
+
+    close = difflib.get_close_matches(word.lower(), [*HANDLERS, *ALIASES], n=1, cutoff=0.6)
+    hint = f" - did you mean  phasekit {close[0]} ?" if close else ""
+    run_help(argparse.Namespace())
+    sys.stdout.flush()
+    print(f"phasekit: \"{word}\" is not a command{hint}", file=sys.stderr, flush=True)
+    return 2
+
+
 def run_version(args: argparse.Namespace) -> int:
     write_stdout(version_line() + "\n")
     return 0
@@ -1100,6 +1116,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_intermixed_args(normalized)
     word = args.command  # as typed: a detached child is handed the same word
     args.command = resolve_command(args.command)
+    if args.command == HELP and word.lower() != HELP:
+        return unknown_command(word)
     # Invariant 1: never a sequence on the installation itself (PLAN.md 0.3). Checked before
     # anything else, as pwsh checks it before detaching. A dry run changes nothing and is let
     # through; merge has no dry run, so it is always checked.
@@ -1109,7 +1127,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if run_module.guarded(args.command, args.dry_run) and run_module.refuse_installation(args.command, args.config):
             return 1
     # Detaching forwards the same command minus -Detach, so the child does the real work. Any
-    # command detaches, as in pwsh; inside a detached runner -Detach is ignored.
+    # command detaches, as in pwsh; inside a detached runner -Detach is ignored. A dry run is not
+    # detached: the child is not handed -DryRun, so pwsh's detached dry run was a real run.
     if args.detach and not os.environ.get("PHASEKIT_DETACHED"):
-        return run_detached(args, word)
+        if not getattr(args, "dry_run", False):
+            return run_detached(args, word)
+        print("  -DryRun runs here, in this terminal, and changes nothing: -Detach is ignored.", flush=True)
     return HANDLERS[args.command](args)

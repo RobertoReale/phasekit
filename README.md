@@ -25,6 +25,25 @@ It is not a framework, an orchestrator, or a way to avoid thinking about your co
 The plan is the product; `phasekit` is the thing that presses play and refuses to let a
 bad run look like a good one.
 
+## What the agent is allowed to do
+
+Nobody is there to approve a command, so every session runs without permission prompts:
+Claude Code with `--permission-mode bypassPermissions`, Antigravity with
+`--dangerously-skip-permissions`. The agent can run any command and change any file your
+user can, inside the repository or outside it. Only the reviewer and the arbiter are held to
+reading, and no hook from the project runs in their sessions. `"permissionMode": "auto"` runs
+the Claude Code sessions under Claude Code's own classifier instead, which refuses the actions
+it judges risky
+([configuration](https://github.com/RobertoReale/phasekit/blob/main/docs/configuration.md)).
+Anthropic advises using that mode only in an isolated environment (a container, a VM or a
+[dev container](https://code.claude.com/docs/en/devcontainer)), because a prompt injection in
+something the agent reads, such as a dependency's docs, a web page or an issue, runs
+unreviewed. So run sequences under a user, on a machine, that holds nothing you could not
+lose, keep credentials the work does not need out of reach, and keep the remote's main
+branch protected. On Linux and macOS, run phasekit as a user that is not root: Claude Code
+refuses this mode as root, and `phasekit doctor` warns of it. The commits can be reviewed
+afterwards, but what a command did outside the repository cannot.
+
 ## Install
 
 phasekit needs Python 3.10 or later, [Claude Code](https://claude.com/claude-code) (`claude`
@@ -53,8 +72,8 @@ phasekit auto -Detach  # go; follow it with  phasekit dashboard -Watch
 
 Or by hand: `phasekit init` writes the files from the templates; set the **gates** in
 `phasekit.json` (the exact commands that must be green before every commit), write `PLAN.md`
-([docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)), then `phasekit lint`, `phasekit gates` and
-`phasekit run 0`.
+([docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)), then `phasekit lint`, `phasekit gates`,
+`phasekit run 0` and, once you have read its commits, `phasekit merge 0`.
 
 ## How a sequence runs
 
@@ -91,6 +110,8 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | `phasekit run <phase>` | Create `plan/phase-<n>`, send the phase block, stream the run |
 | `phasekit reply <phase> -Text "…" \| -File <f>` | Answer a question in the same conversation |
 | `phasekit continue <phase>` | Pick up an interrupted phase where it stopped |
+| `phasekit finish <phase>` | Commit the work a lost conversation left on its branch |
+| `phasekit check <phase>` / `merge <phase>` | Are the merge preconditions met (changes nothing); verify, show the commits, merge into main |
 | `phasekit auto [-Detach] [-Push]` | Walk the sequence unattended: run, verify, merge, next |
 | `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation |
 | `phasekit status [<phase>]` | Branch, dirty files, commits, the ledger against the git log |

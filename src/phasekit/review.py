@@ -43,11 +43,13 @@ _I = re.IGNORECASE
 # How much of the diff an Antigravity reviewer's prompt carries ($script:ReviewDiffMaxChars).
 REVIEW_DIFF_MAX_CHARS = 20000
 
-# The tools a read-only run is given and refused, in pwsh's order.
+# The tools a read-only run is given and refused, in pwsh's order. `git diff:*` also allows
+# `git diff --output=<file>`, which writes that file: the deny rule refuses it (a deny beats an
+# allow), as AGY_READ_ONLY_REGEX does for Antigravity. git takes no abbreviation of --output.
 _READ_ONLY_TOOLS = [
     "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
     "Bash(git status:*)", "Bash(git blame:*)",
-    "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
+    "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git *--output*)",
 ]
 
 
@@ -493,8 +495,16 @@ def resume_refused_read_only_run(config: Config, target: str, role: str, finish:
     return limits.invoke_agent_with_limit_retry(config, target, resume, log_path, session_file, common)
 
 
+# No hooks in a read-only session. `claude -p` runs the hooks of the project's .claude/settings.json
+# unasked, and the agent under review, which runs with no permission checks, can write that file
+# on its branch: its hooks would then speak inside the review of its own work. Flag settings win
+# over the project's and the local ones (agy's conversion drops this flag).
+_NO_HOOKS = ["--settings", '{"disableAllHooks":true}']
+
+
 def _read_only_common(model: str, effort: str) -> list[str]:
-    return ["--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", *_READ_ONLY_TOOLS]
+    return ["--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", *_READ_ONLY_TOOLS,
+            *_NO_HOOKS]
 
 
 def _remove(path: str) -> None:

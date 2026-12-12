@@ -260,6 +260,10 @@ def main():
     else:
         kind = "run"
     add_content(calls, "%s %s %s" % (kind, get_arg(a, "--model"), get_arg(a, "--effort")))
+    # How long a print-mode run waits for its background work, as each call was started with.
+    add_content(os.path.join(fake, "bgwait.txt"), os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "unset"))
+    # And the permission mode each call ran in ("default" when none was given).
+    add_content(os.path.join(fake, "permission.txt"), "%s %s" % (kind, get_arg(a, "--permission-mode") or "default"))
     add_content(os.path.join(fake, "prompts.txt"), "=== %s\n%s" % (kind, prompt))
     count = count_calls(calls, kind)
 
@@ -291,6 +295,18 @@ def main():
     if ((env("PK_CLAUDE_LIMIT") == "1" or spent_here or spent_kind or spent_model or spent_login)
             and kind not in ("review", "arbiter")):
         print(init)
+        # PK_CLAUDE_LIMIT_WEEK=1: the weekly window is the spent one, as the CLI reports it -
+        # a rejecting rate_limit_event with the reset in unix seconds (three days out), and
+        # a message whose reset names a day.
+        if env("PK_CLAUDE_LIMIT_WEEK") == "1":
+            now = int(time.time())
+            week = {"status": "rejected", "resetsAt": now + 3 * 86400, "utilization": 1.0}
+            print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+                "status": "rejected", "resetsAt": week["resetsAt"], "rateLimitType": "seven_day",
+                "unifiedWindows": {"five_hour": {"status": "allowed", "resetsAt": now + 3600, "utilization": 0.2},
+                                   "seven_day": week}}, "session_id": sid}, separators=(",", ":")))
+            print("You've hit your weekly limit · resets Mon 12:00am")
+            return 1
         # The real CLI prints this on stderr, which the runner's 2>&1 captures; the pwsh fake
         # writes it to its output, and so does this one.
         print("You've hit your usage limit · resets 9pm (Europe/Rome)")

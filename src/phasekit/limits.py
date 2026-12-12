@@ -31,7 +31,7 @@ from phasekit.config import Config, claude_env_command, ps_str, ps_truthy
 from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
 from phasekit.prompt import _has, _prop
-from phasekit.usage import NOTE_MARKER
+from phasekit.usage import NOTE_MARKER, is_rate_limit_line, rate_limit_readings
 
 # ---------------------------------------------------------------------------
 # What the log says
@@ -228,6 +228,59 @@ def reset_wait_minutes(log_tail: str) -> int | None:
     if wait <= 0 or wait > 720:
         return None
     return int(wait)
+
+
+def _rejected_resets(line: str) -> list[float]:
+    """The reset (unix seconds) of every window one rate_limit_event line says is spent."""
+    spent = [r.resets_at for r in rate_limit_readings(line) if ieq(r.status, "rejected")]
+    if spent:
+        return spent
+    # A line whose windows carry no status of their own: the event's own status speaks for it.
+    try:
+        info = _prop(json.loads(line), "rate_limit_info")
+    except ValueError:
+        return []
+    resets = _prop(info, "resetsAt") if isinstance(info, dict) else None
+    if isinstance(info, dict) and ieq(_prop(info, "status"), "rejected") and isinstance(resets, (int, float)):
+        return [float(resets)]
+    return []
+
+
+def rejected_reset_at(log_tail: str) -> float | None:
+    """
+    When the allowance is back by Claude's own reading: the rate_limit_event the CLI writes
+    into the stream names each spent window and its reset in unix seconds, with no clock face
+    or time zone to misread. The last such event of the tail decides (a later one that allows
+    means the stop was something else); of its spent windows, the latest reset. None when the
+    last event allows, or there is none.
+    """
+    last: list[float] | None = None
+    for line in log_tail.split("\n"):
+        trimmed = line.strip()
+        if is_rate_limit_line(trimmed):
+            last = _rejected_resets(trimmed)
+    return max(last) if last else None
+
+
+# A week and a day: past that, a reading of the reset is not one.
+_MAX_STRUCTURED_WAIT = 8 * 24 * 60
+
+
+def announced_wait_minutes(log_tail: str, signal: str, now: float | None = None) -> int | None:
+    """
+    The minutes until the spent allowance is back, two of margin included: from the
+    rate_limit_event when the tail has one that rejects, else from the limit message's words
+    (`reset_wait_minutes`). The event is what makes a weekly limit a wait: its message ("resets
+    Mon 12:00am") names a day the words do not read, and the run spent its retries on the
+    fixed interval and stopped long before the reset. None when neither says.
+    """
+    reset = rejected_reset_at(log_tail)
+    at = time.time() if now is None else now
+    if reset is not None and at < reset:
+        wait = int(math.ceil((reset - at) / 60) + 2)
+        if wait <= _MAX_STRUCTURED_WAIT:
+            return wait
+    return reset_wait_minutes(signal)
 
 
 def limit_wait_file(log_dir: str) -> str:
@@ -763,7 +816,7 @@ class _Retries:
             set_agent_login_gone("agy", cfg, phase)
 
         if reason in ("limit", "auth") and ieq(agent.AGENT.backend, "claude"):
-            switched = self._switch_account(reason, signal)
+            switched = self._switch_account(reason, signal, tail)
             if switched is not None:
                 return switched
 
@@ -786,9 +839,9 @@ class _Retries:
             self.live = list(self.common)
             return self.run(["-p", prompt_module.CONTINUE_PROMPT, *self.common])
 
-        return self._wait_and_resume(reason, signal)
+        return self._wait_and_resume(reason, signal, tail)
 
-    def _switch_account(self, reason: str, signal: str) -> int | None:
+    def _switch_account(self, reason: str, signal: str, tail: str) -> int | None:
         """
         A Claude account's allowance ran out, or its login did: written down, then with
         switchAccounts the same conversation carries on under an account that is not spent.
@@ -799,7 +852,7 @@ class _Retries:
         if reason == "auth":
             until = datetime.now() + timedelta(hours=6)
         else:
-            announced = reset_wait_minutes(signal)
+            announced = announced_wait_minutes(tail, signal)
             until = datetime.now() + timedelta(minutes=announced if announced else cfg.wait_minutes)
         if spent.name and not ieq(spent.name, "(environment)"):
             with contextlib.suppress(Exception):
@@ -873,7 +926,7 @@ class _Retries:
             return True
         return False
 
-    def _wait_and_resume(self, reason: str, signal: str) -> int | None:
+    def _wait_and_resume(self, reason: str, signal: str, tail: str) -> int | None:
         """
         A dropped connection or a spent allowance: wait, keeping the machine awake, then resume.
         None when the wait of a fallback model ended because a Claude account is usable again:
@@ -889,7 +942,7 @@ class _Retries:
                     f"~{datetime.now() + timedelta(minutes=wait):%d/%m/%Y %H:%M} "
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
         else:
-            announced = reset_wait_minutes(signal)
+            announced = announced_wait_minutes(tail, signal)
             wait = announced if announced else cfg.wait_minutes
             source = "until the announced reset" if announced else "fixed interval"
             note = (f"{NOTE_MARKER} Usage limit reached. Waiting {wait} min ({source}), resuming at "

@@ -45,6 +45,19 @@ class RunError(Exception):
     """A pwsh `throw` of the run paths nobody catches: the command stops with the message."""
 
 
+class MergeGitError(RunError):
+    """
+    `merge -Quiet` (the sequence's): every check passed, but git could not check out the main
+    branch or merge into it. Not the gates' rejection, which no fix round on the branch mends.
+    `output` is what git said; `main_restored` whether a failed merge was aborted.
+    """
+
+    def __init__(self, message: str, output: list[str], main_restored: bool) -> None:
+        super().__init__(message)
+        self.output = output
+        self.main_restored = main_restored
+
+
 @dataclass
 class RunOptions:
     """The parameters of legacy/pwsh/bin/phasekit.ps1 the run paths read."""
@@ -407,17 +420,30 @@ def invoke_merge(phase: str | None, opts: RunOptions, quiet: bool = False, allow
             write_host("Left alone.")
             return 1
 
-    checkout = git_module.git(repo, "checkout", main)
+    # Unattended, what git said goes into the stop note too, so its errors are kept with it.
+    checkout = git_module.git(repo, "checkout", main, merge_stderr=quiet)
     _out_host(checkout.lines)
     if checkout.code != 0:
         write_host("")
         write_host(f"Failed to check out {main} (exit {checkout.code}) — resolve it by hand. Not merging.")
+        if quiet:
+            raise MergeGitError(f"git could not check out {main} (exit {checkout.code})", checkout.lines, True)
         return checkout.code
 
-    merge = git_module.git(repo, "merge", "--no-ff", "--no-edit", report.branch)
+    merge = git_module.git(repo, "merge", "--no-ff", "--no-edit", report.branch, merge_stderr=quiet)
     _out_host(merge.lines)
     if merge.code != 0:
         write_host("")
+        if quiet:
+            # Unattended, nobody is there to resolve it: main goes back to how it was, rather than
+            # being left half-merged under the next command that runs. A merge git refused before
+            # it began (untracked files in the way) left main untouched: nothing to abort.
+            in_progress = git_module.git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", quiet=True).code == 0
+            restored = not in_progress or git_module.git(repo, "merge", "--abort", quiet=True).code == 0
+            write_host(f"Merge failed — {main} was put back as it was." if restored
+                       else f"Merge failed, and {main} could not be put back — resolve it by hand.")
+            raise MergeGitError(f"git could not merge {report.branch} into {main} (exit {merge.code})",
+                                merge.lines, restored)
         write_host("Merge failed — resolve it by hand. Nothing else here will help.")
         return merge.code
 

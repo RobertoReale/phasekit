@@ -392,11 +392,15 @@ test is not worth retrying blindly.
 You've hit your session limit ⎿ resets 10:50pm (Europe/Rome)
 ```
 
-`phasekit` reads that time and sleeps until it. This matters more than it looks: a fixed
+`phasekit` sleeps until the allowance is back. This matters more than it looks: a fixed
 twenty-minute wait against a reset three hours away burns every one of six retries without
 ever reaching it, and the run gives up two hours early having spent six pointless
-round-trips. When no time can be read — a wording change, a timezone that makes the
-answer implausible — it falls back to `waitMinutes`, and says which of the two it used:
+round-trips. The time comes first from the `rate_limit_event` Claude Code writes into the
+log when it refuses (the reset in unix seconds, with no clock face or time zone to
+misread), then from the message's words. The event is what makes a **weekly** limit a
+wait too: its message (`resets Mon 12:00am`) names a day the words are not read for, and
+the run waits the days until that reset. When neither gives a time, it falls back to
+`waitMinutes`, and says which of the two it used:
 
 ```
 Usage limit reached. Waiting 172 min (until the announced reset), resuming at ~22:52 (attempt 1 of 6).
@@ -577,6 +581,33 @@ How to tell this is what happened: the stop reason mentions the merge or the gat
 but `phasekit status` shows a clean tree, the ledger ticked, and the phase branch
 already an ancestor of main. Rerunning `phasekit auto` is safe — targets that are
 ticked *and* merged are skipped, so it picks up at the next real one.
+
+## `auto` stopped: `git could not merge ... - every check had passed`
+
+The target is done and verified, but git refused the merge, almost always because main
+changed the same lines since the branch left it (a commit by hand, or a target merged in the
+meantime). The stop shows git's output with the conflicting files. The merge was aborted and
+main is as it was ("main was put back as it was"), so nothing is half-merged; no fix round
+runs, because the branch is not what is wrong.
+
+Do the merge by hand, as the stop's next step says: check out main, `git merge --no-ff` the
+branch, resolve the conflict, run the gates (`phasekit gates`), commit the merge, then rerun
+`phasekit auto`; the target is ticked and merged, so the sequence carries on after it. If the
+stop says main "could not be put back", a merge is in progress: resolve or
+`git merge --abort` it first.
+
+## `push was refused`, `push did not finish in time` or `push failed 4 times` with `-Push`
+
+The push runs with git's terminal prompt and the credential manager's window turned off, since
+nobody is there to answer them. A missing or expired login, or a remote that refuses the push
+(a protected branch, a non-fast-forward), stops the sequence at once ("was refused"); what git
+said is in the runner's output just above the stop. Run `git push` once by hand in the
+repository: if it asks for anything, store the login (an SSH key loaded in an agent, or a
+credential helper that keeps the token) until it does not, then rerun `phasekit auto -Push`.
+A push still running after 30 minutes awake is stopped ("did not finish in time"); that is
+usually an SSH key that wants a passphrase with no agent to give it. A failure that looks like
+the network (a host that does not resolve, a dropped connection) is tried 4 times before the
+sequence stops ("failed 4 times").
 
 ## `Get-Content: The 'Raw' and 'Tail' parameters cannot be specified in the same command`
 

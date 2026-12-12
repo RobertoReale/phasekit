@@ -160,3 +160,47 @@ def test_send_notice_nonblocking_on_windows_and_timeout_on_posix(monkeypatch) ->
     monkeypatch.setattr(sys, "platform", "linux")
     limits.send_notice("t", "m")
     assert any(cmd[0] == "notify-send" and timeout == 15 for cmd, timeout in run_calls)
+
+
+def _rate_event(status: str, resets_at: int, windows: dict | None = None) -> str:
+    import json
+
+    info: dict = {"status": status, "resetsAt": resets_at, "rateLimitType": "seven_day"}
+    if windows is not None:
+        info["unifiedWindows"] = windows
+    return json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
+
+
+def test_the_reset_of_a_spent_week_is_read_from_the_rate_limit_event() -> None:
+    now = 1_800_000_000.0
+    week = int(now) + 3 * 86400
+    tail = "\n".join([
+        '{"type":"system","subtype":"init","session_id":"s"}',
+        _rate_event("rejected", week, {"five_hour": {"status": "allowed", "resetsAt": int(now) + 3600},
+                                       "seven_day": {"status": "rejected", "resetsAt": week}}),
+        "You've hit your weekly limit · resets Mon 12:00am",
+    ])
+    # The words alone name a day, which they do not read.
+    assert limits.reset_wait_minutes("You've hit your weekly limit · resets Mon 12:00am") is None
+    assert limits.rejected_reset_at(tail) == week
+    assert limits.announced_wait_minutes(tail, limits.limit_signal(tail), now=now) == 3 * 1440 + 2
+
+
+def test_an_event_with_no_window_status_speaks_for_its_windows() -> None:
+    now = 1_800_000_000.0
+    tail = _rate_event("rejected", int(now) + 600, {"five_hour": {"resetsAt": int(now) + 600}})
+    assert limits.announced_wait_minutes(tail, "", now=now) == 12
+
+
+def test_the_words_decide_when_the_last_event_allows_or_is_past_or_absent() -> None:
+    now = 1_800_000_000.0
+    spent = _rate_event("rejected", int(now) + 7200)
+    allowed = _rate_event("allowed", int(now) + 7200)
+    # A later event that allows: the stop was not this limit.
+    assert limits.rejected_reset_at(spent + "\n" + allowed) is None
+    # A reset already past, or none at all: the message's own time, or nothing.
+    past = _rate_event("rejected", int(now) - 60)
+    assert limits.announced_wait_minutes(past, "resets in 1h", now=now) == 62
+    assert limits.announced_wait_minutes("", "no time here", now=now) is None
+    # A reading too far out to be one is not trusted.
+    assert limits.announced_wait_minutes(_rate_event("rejected", int(now) + 30 * 86400), "", now=now) is None

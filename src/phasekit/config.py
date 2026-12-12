@@ -37,6 +37,31 @@ _SPEC = re.compile(r"^(agy:)?[\w.-]+(/[\w-]+)?$")
 _FLOAT = re.compile(r"^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$")
 _INT = re.compile(r"^\s*[+-]?\d+\s*$")
 
+# The on/off keys. Read as PowerShell's [bool], so the text "false" is true: lint says so.
+BOOLEAN_KEYS = (
+    "requireCleanTree", "notify", "strictMcp", "skipVerifiedGates", "handoff", "lessons", "review",
+    "lintBeforeAuto", "preflight", "agyCredits", "autoTier", "switchAccounts", "resumeAtLogon",
+    "keepAwake", "arbiter",
+)
+# Every key phasekit.json is read for (tests/unit/test_config_keys_unit.py keeps this in step
+# with the readers below). Any other key is a typo, and a typo is a default quietly kept.
+CONFIG_KEYS = frozenset({
+    *BOOLEAN_KEYS,
+    "workingDir", "codeDir", "plan", "prompts", "logDir", "model", "effort", "branchPrefix", "mainBranch",
+    "verify", "dateFormat", "shell", "permissionMode", "stallMinutes", "noProgressMinutes", "escalationTimeoutHours",
+    "notifyUrl", "lessonsMax", "lessonsMaxChars", "reviewModel", "reviewEffort", "arbiterModel",
+    "arbiterEffort", "tiers", "limitFallback", "fixRounds", "planSections", "planReferenceLabel",
+    "usageLimit", "autoCompact", "gates", "autoSequence",
+    # An editor's schema reference is not a setting, and not a typo.
+    "$schema",
+})
+# The Claude Code permission modes a session may write code in: none asks a person, who is
+# not there. bypassPermissions checks nothing; auto has a classifier review each action and
+# refuse the risky ones, which the agent is told and works around, or stops on.
+PERMISSION_MODES = ("bypassPermissions", "auto")
+USAGE_LIMIT_KEYS = frozenset({"maxRetries", "waitMinutes", "maxContextRestarts"})
+GATE_KEYS = frozenset({"name", "run", "cwd", "shell", "retries", "timeoutMinutes", "paths", "slow"})
+
 # Named presets for "dateFormat" in phasekit.json and -DateFormat on the CLI.
 DATE_FORMAT_PRESETS: dict[str, str] = {
     "dmy": "dd/MM/yyyy",
@@ -101,6 +126,8 @@ class Config:
     date_format: str = ""
     # Default shell for gates ("auto", "native", "pwsh", "sh", "cmd").
     shell: str = "auto"
+    # The Claude Code permission mode a session that writes code runs in (PERMISSION_MODES).
+    permission_mode: str = "bypassPermissions"
     require_clean_tree: bool = True
     max_retries: int = 6
     wait_minutes: int = 20
@@ -146,6 +173,9 @@ class Config:
     review_models: list[str] = field(default_factory=lambda: ["opus"])
     gates: list[Any] = field(default_factory=list)
     auto_sequence: list[Any] = field(default_factory=list)
+    # What the file holds that phasekit does not read as written (a misspelt key, "false" in
+    # quotes): not errors, since the run would work, but `phasekit lint` warns of each.
+    key_warnings: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +334,37 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
         if not _is_rooted(value):
             value = os.path.join(config_dir, value)
         setattr(cfg, attr, os.path.abspath(value))
+    cfg.key_warnings = key_warnings(raw)
     return cfg
+
+
+def _unknown_key(key: str, known: frozenset[str], where: str) -> str:
+    """The warning for a key phasekit does not read, with the known key it was probably meant to be."""
+    import difflib
+
+    folded = {k.casefold(): k for k in known if not k.startswith("$")}
+    close = difflib.get_close_matches(key.casefold(), list(folded), n=1, cutoff=0.75)
+    hint = f" - did you mean \"{folded[close[0]]}\"?" if close else ""
+    return f"{where}\"{key}\" is not a setting phasekit reads, so it changes nothing{hint}"
+
+
+def key_warnings(raw: dict[str, Any]) -> list[str]:
+    """Keys phasekit.json holds that are not read as written: unknown keys, and on/off keys in quotes."""
+    out = [_unknown_key(k, CONFIG_KEYS, "") for k in raw if k not in CONFIG_KEYS]
+    for key in BOOLEAN_KEYS:
+        value = raw.get(key)
+        if isinstance(value, str):
+            means = "true" if ps_bool(value) else "false"
+            out.append(f"\"{key}\" is the text \"{value}\", which counts as {means}: "
+                       "write true or false, without quotes")
+    usage = raw.get("usageLimit")
+    if isinstance(usage, dict):
+        out += [_unknown_key(k, USAGE_LIMIT_KEYS, "usageLimit ") for k in usage if k not in USAGE_LIMIT_KEYS]
+    for g in _as_list(raw.get("gates")):
+        if isinstance(g, dict):
+            gate_name = ps_str(g.get("name")) or "<unnamed>"
+            out += [_unknown_key(k, GATE_KEYS, f"gate '{gate_name}' ") for k in g if k not in GATE_KEYS]
+    return out
 
 
 def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
@@ -328,6 +388,13 @@ def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
         cfg.date_format = resolve_date_format(raw["dateFormat"])
     if "shell" in raw and ps_truthy(raw["shell"]):
         cfg.shell = validate_gate_shell(raw["shell"])
+    if "permissionMode" in raw and ps_truthy(raw["permissionMode"]):
+        given = ps_str(raw["permissionMode"]).strip()
+        chosen = next((m for m in PERMISSION_MODES if m.lower() == given.lower()), None)
+        # A typo must not quietly mean either mode.
+        if chosen is None:
+            raise _fail(f"\"permissionMode\" is '{given}'. It must be \"bypassPermissions\" or \"auto\".")
+        cfg.permission_mode = chosen
 
 
 def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:
@@ -453,18 +520,26 @@ def _read_switches(cfg: Config, raw: dict[str, Any]) -> None:
             gate_name = ps_str(g.get("name")) or "<unnamed>"
             if "shell" in g and ps_truthy(g["shell"]):
                 validate_gate_shell(g["shell"], where=f'gate \'{gate_name}\' "shell"')
-            if g.get("retries") is not None:
-                r_val = g["retries"]
-                r_text = ps_str(r_val)
-                r_num = (
-                    float(r_val)
-                    if isinstance(r_val, (int, float)) and not isinstance(r_val, bool)
-                    else (float(r_text) if _FLOAT.match(r_text) else float("nan"))
-                )
-                if not math.isfinite(r_num) or r_num < 0:
-                    raise _fail(f"gate '{gate_name}' \"retries\" is '{r_text}'. It must be 0 or above.")
+            _check_gate_number(g, "retries", gate_name, "It must be 0 or above.")
+            _check_gate_number(g, "timeoutMinutes", gate_name,
+                               "It must be a number of minutes, 0 for no limit.")
     if ps_truthy(raw.get("autoSequence")):
         cfg.auto_sequence = _as_list(raw["autoSequence"])
+
+
+def _check_gate_number(gate: dict[str, Any], key: str, gate_name: str, rule: str) -> None:
+    """A gate's number (`retries`, `timeoutMinutes`): absent, or finite and 0 or above."""
+    value = gate.get(key)
+    if value is None:
+        return
+    text = ps_str(value)
+    number = (
+        float(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else (float(text) if _FLOAT.match(text) else float("nan"))
+    )
+    if not math.isfinite(number) or number < 0:
+        raise _fail(f"gate '{gate_name}' \"{key}\" is '{text}'. {rule}")
 
 
 def _snake(key: str) -> str:
