@@ -43,11 +43,13 @@ _I = re.IGNORECASE
 # How much of the diff an Antigravity reviewer's prompt carries ($script:ReviewDiffMaxChars).
 REVIEW_DIFF_MAX_CHARS = 20000
 
-# The tools a read-only run is given and refused, in pwsh's order.
+# The tools a read-only run is given and refused, in pwsh's order. `git diff:*` also allows
+# `git diff --output=<file>`, which writes that file: the deny rule refuses it (a deny beats an
+# allow), as AGY_READ_ONLY_REGEX does for Antigravity. git takes no abbreviation of --output.
 _READ_ONLY_TOOLS = [
     "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
     "Bash(git status:*)", "Bash(git blame:*)",
-    "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
+    "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Bash(git *--output*)",
 ]
 
 

@@ -156,3 +156,29 @@ def test_one_review_detects_edit_to_already_modified_file(tmp_path: Path, monkey
     res = review.one_review(cfg, "A.1")
     assert res.verdict == "TAMPERED"
     assert "changed while the read-only reviewer ran" in res.findings
+
+
+def test_the_claude_reviewer_may_not_write_a_file_through_git_output(monkeypatch) -> None:
+    import fnmatch
+
+    args = review._read_only_common("opus", "high")
+    denied = args[args.index("--disallowedTools") + 1:]
+    rules = [r[len("Bash("):-1] for r in denied if r.startswith("Bash(")]
+    assert rules, "no Bash deny rule: git diff --output=<file> would write a file"
+
+    def refused(command: str) -> bool:
+        return any(fnmatch.fnmatchcase(command, rule) for rule in rules)
+
+    # `git diff:*` allows these; each writes a file, anywhere on disk.
+    for command in ("git diff --output=../../x.txt", "git diff main..HEAD --output x.txt",
+                    'git log -p "--output=C:/x.txt"', "git show HEAD --output=/tmp/x"):
+        assert refused(command), command
+    # What a review needs is still allowed.
+    for command in ("git diff main...HEAD", "git log --oneline -5", "git show HEAD --stat",
+                    "git diff --stat main", "git blame -L 1,9 src/a.py"):
+        assert not refused(command), command
+
+    # Antigravity is given none of it: its own regex refuses --output, and the rule is no flag.
+    monkeypatch.setattr(models, "agy_executable", lambda: "agy")
+    cmd = models.convert_to_agent_command(["-p", "x", *review._read_only_common("agy:gemini-3-pro", "high")])
+    assert not any(a.startswith("Bash(") for a in cmd.args)
