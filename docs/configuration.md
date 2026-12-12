@@ -28,6 +28,12 @@ Every key of `phasekit.json`, with the reasons behind the defaults. The
 }
 ```
 
+Keys are case-sensitive. A key phasekit does not read (`"reveiw"`, `"Notify"`, a gate's
+`"timeoutMinute"`) changes nothing, and an on/off key written in quotes is read the way
+PowerShell reads it: `"false"` is a non-empty text, so it counts as true. Neither stops a run, so
+`phasekit lint` (and the lint before every `phasekit auto`) warns of each, with the key it was
+probably meant to be.
+
 `retries` on a gate is opt-in and absent everywhere it is not written down. A failing test
 is not worth running twice, and a gate that quietly does turns a regression into a coin
 toss. It is there for the one kind of gate whose failures are not all the code's own — a
