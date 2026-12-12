@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from phasekit import clock
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.plan import CaseInsensitiveDict, read_lines
 
@@ -392,9 +393,18 @@ PUSH_REFUSED = re.compile(
 # A push nobody watches must never wait for a person: with no terminal prompt and no credential
 # manager window, a missing or expired login fails at once, and PUSH_REFUSED reads it.
 NON_INTERACTIVE_GIT = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
-# Past this a push is stopped with everything it started (an ssh asking for a passphrase in a
-# console nobody sees, a stalled connection), and not tried again.
+# Past this much time awake a push is stopped with everything it started (an ssh asking for a
+# passphrase in a console nobody sees, a stalled connection), and not tried again. A machine
+# asleep in between does not use it up (phasekit.clock), as for a gate.
 PUSH_TIMEOUT_SECONDS = 30 * 60
+
+# Why the last push_with_retry failed, in the words of a stop note ("" after a push that worked).
+_last_push_failure = ""
+
+
+def last_push_failure() -> str:
+    """Why the last push_with_retry failed: refused, stopped at its time limit, or failing on retry."""
+    return _last_push_failure
 
 
 def push_once(repo_dir: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> GitResult:
@@ -409,15 +419,21 @@ def push_once(repo_dir: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> GitResult
         except OSError as exc:
             return GitResult(1, [str(exc)])
         finished = True
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        start = clock.awake()
+        while True:
+            try:
+                proc.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                if clock.awake() - start < timeout:
+                    continue
             finished = False
             from phasekit import agent  # agent imports modules that import this one
 
             agent.stop_process_tree(proc.pid)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=30)
+            break
         out.seek(0)
         lines = out.read().decode("utf-8", errors="replace").splitlines()
     if not finished:
@@ -426,7 +442,12 @@ def push_once(repo_dir: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> GitResult
 
 
 def push_with_retry(repo_dir: str, max_attempts: int = 4, sleep: Callable[[float], None] = time.sleep) -> int:
-    """Invoke-GitPushWithRetry: a transient failure is retried, a refusal is not. The exit code."""
+    """
+    Invoke-GitPushWithRetry: a transient failure is retried, a refusal is not. The exit code;
+    last_push_failure() says why it failed.
+    """
+    global _last_push_failure
+    _last_push_failure = ""
     for attempt in range(1, max_attempts + 1):
         r = push_once(repo_dir)
         out = r.text
@@ -436,9 +457,12 @@ def push_with_retry(repo_dir: str, max_attempts: int = 4, sleep: Callable[[float
             return 0
         if PUSH_REFUSED.search(out):
             print("  The remote refused the push. Not retrying: this needs a person.", flush=True)
+            _last_push_failure = ("did not finish in time and was stopped" if "did not finish in" in out
+                                  else "was refused, and a refusal is not retried")
             return r.code
         if attempt == max_attempts:
             print(f"  Push failed {max_attempts} times; giving up.", flush=True)
+            _last_push_failure = f"failed {max_attempts} times, and retrying did not help"
             return r.code
         wait = 15 * attempt
         print(f"  Push failed (attempt {attempt} of {max_attempts}) and the reason looks transient; "

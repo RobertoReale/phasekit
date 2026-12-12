@@ -592,15 +592,18 @@ branch, resolve the conflict, run the gates (`phasekit gates`), commit the merge
 stop says main "could not be put back", a merge is in progress: resolve or
 `git merge --abort` it first.
 
-## `push failed` with `-Push`
+## `push was refused`, `push did not finish in time` or `push failed 4 times` with `-Push`
 
 The push runs with git's terminal prompt and the credential manager's window turned off, since
 nobody is there to answer them. A missing or expired login, or a remote that refuses the push
-(a protected branch, a non-fast-forward), stops the sequence at once; what git said is in the
-runner's output just above the stop. Run `git push` once by hand in the repository: if it asks for anything, store the login
-(an SSH key loaded in an agent, or a credential helper that keeps the token) until it does not,
-then rerun `phasekit auto -Push`. A push still running after 30 minutes is stopped ("did not
-finish"); that is usually an SSH key that wants a passphrase with no agent to give it.
+(a protected branch, a non-fast-forward), stops the sequence at once ("was refused"); what git
+said is in the runner's output just above the stop. Run `git push` once by hand in the
+repository: if it asks for anything, store the login (an SSH key loaded in an agent, or a
+credential helper that keeps the token) until it does not, then rerun `phasekit auto -Push`.
+A push still running after 30 minutes awake is stopped ("did not finish in time"); that is
+usually an SSH key that wants a passphrase with no agent to give it. A failure that looks like
+the network (a host that does not resolve, a dropped connection) is tried 4 times before the
+sequence stops ("failed 4 times").
 
 ## `Get-Content: The 'Raw' and 'Tail' parameters cannot be specified in the same command`
 

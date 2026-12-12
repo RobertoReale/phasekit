@@ -1347,7 +1347,7 @@ class _Sequence:
         """-Push: the code repository, then the notes repository that carries the ledger."""
         cfg = self.cfg
         if git_module.push_with_retry(cfg.code_dir) != 0:
-            self.stop(target, "push failed, and retrying did not help",
+            self.stop(target, f"push {git_module.last_push_failure() or 'failed'}",
                       f'git -C "{cfg.code_dir}" push   to see what the remote says, then rerun phasekit auto')
             return 1
         # The notes repo carries the ledger: pushing only the code repo leaves it alone.
@@ -1355,7 +1355,7 @@ class _Sequence:
         tracked = bool(notes) and bool(git_module.git(notes or "", "rev-parse", "--abbrev-ref", "@{upstream}",
                                                       quiet=True).lines)
         if notes and tracked and git_module.push_with_retry(notes) != 0:
-            self.stop(target, "push of the notes repository failed, and retrying did not help",
+            self.stop(target, f"push of the notes repository {git_module.last_push_failure() or 'failed'}",
                       f'git -C "{notes}" push   to see what the remote says, then rerun phasekit auto')
             return 1
         write_auto_progress(f"{target} : pushed")

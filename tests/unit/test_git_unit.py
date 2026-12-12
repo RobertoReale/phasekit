@@ -4,6 +4,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from phasekit import config as config_module
 from phasekit import git as git_module
 
@@ -106,8 +108,11 @@ def test_a_push_that_hangs_is_stopped_and_not_tried_again(tmp_path: Path, monkey
         def wait(self, timeout=None):
             raise subprocess.TimeoutExpired("git push", timeout)
 
+    # Time awake, as phasekit.clock gives it: 20 s more at every look.
+    ticks = iter(range(0, 10_000, 20))
     monkeypatch.setattr(git_module.subprocess, "Popen", Hanging)
     monkeypatch.setattr(agent_module, "stop_process_tree", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(git_module.clock, "awake", lambda: float(next(ticks)))
     monkeypatch.setattr(git_module.push_once, "__defaults__", (60,))
 
     code = git_module.push_with_retry(str(tmp_path), sleep=lambda _s: None)
@@ -117,3 +122,44 @@ def test_a_push_that_hangs_is_stopped_and_not_tried_again(tmp_path: Path, monkey
     out = capsys.readouterr().out
     assert "git push did not finish in 1 min and was stopped" in out
     assert "Not retrying" in out
+    assert git_module.last_push_failure() == "did not finish in time and was stopped"
+
+
+def test_a_push_that_waits_while_the_machine_sleeps_is_not_stopped(monkeypatch) -> None:
+    from phasekit import agent as agent_module
+
+    class SlowThenDone:
+        pid = 4343
+        returncode = None
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.waits = 0
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits < 5:
+                raise subprocess.TimeoutExpired("git push", timeout)
+            self.returncode = 0
+            return 0
+
+    # The machine slept for hours between looks, but was awake for only a few seconds.
+    monkeypatch.setattr(git_module.subprocess, "Popen", SlowThenDone)
+    monkeypatch.setattr(agent_module, "stop_process_tree", lambda pid: pytest.fail("a sleeping push was stopped"))
+    monkeypatch.setattr(git_module.clock, "awake", iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]).__next__)
+    assert git_module.push_once("unused", timeout=60).code == 0
+
+
+def test_why_a_push_failed_is_kept_for_the_stop_note(tmp_path: Path, monkeypatch) -> None:
+    repo, _ = _repo(tmp_path)
+    # No remote at all: git refuses, and nothing is retried.
+    assert git_module.push_with_retry(str(repo), sleep=lambda _s: None) != 0
+    assert git_module.last_push_failure() == "was refused, and a refusal is not retried"
+
+    # A failure that looks transient is retried, and the note says retrying did not help.
+    monkeypatch.setattr(git_module, "push_once", lambda _r: git_module.GitResult(128, ["fatal: Could not resolve host"]))
+    assert git_module.push_with_retry(str(repo), sleep=lambda _s: None) == 128
+    assert git_module.last_push_failure() == "failed 4 times, and retrying did not help"
+
+    monkeypatch.setattr(git_module, "push_once", lambda _r: git_module.GitResult(0, []))
+    assert git_module.push_with_retry(str(repo), sleep=lambda _s: None) == 0
+    assert git_module.last_push_failure() == ""
