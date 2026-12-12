@@ -182,3 +182,16 @@ def test_the_claude_reviewer_may_not_write_a_file_through_git_output(monkeypatch
     monkeypatch.setattr(models, "agy_executable", lambda: "agy")
     cmd = models.convert_to_agent_command(["-p", "x", *review._read_only_common("agy:gemini-3-pro", "high")])
     assert not any(a.startswith("Bash(") for a in cmd.args)
+
+
+def test_no_hook_of_the_project_runs_in_a_read_only_session(monkeypatch) -> None:
+    import json
+
+    args = review._read_only_common("opus", "high")
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings == {"disableAllHooks": True}
+    # Antigravity has no such setting: its own --settings carries only what it reads.
+    monkeypatch.setattr(models, "agy_executable", lambda: "agy")
+    cmd = models.convert_to_agent_command(["-p", "x", *review._read_only_common("agy:gemini-3-pro", "high")])
+    assert cmd.args.count("--settings") == 1
+    assert "disableAllHooks" not in cmd.args[cmd.args.index("--settings") + 1]

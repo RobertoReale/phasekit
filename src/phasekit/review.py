@@ -495,8 +495,16 @@ def resume_refused_read_only_run(config: Config, target: str, role: str, finish:
     return limits.invoke_agent_with_limit_retry(config, target, resume, log_path, session_file, common)
 
 
+# No hooks in a read-only session. `claude -p` runs the hooks of the project's .claude/settings.json
+# unasked, and the agent under review, which runs with no permission checks, can write that file
+# on its branch: its hooks would then speak inside the review of its own work. Flag settings win
+# over the project's and the local ones (agy's conversion drops this flag).
+_NO_HOOKS = ["--settings", '{"disableAllHooks":true}']
+
+
 def _read_only_common(model: str, effort: str) -> list[str]:
-    return ["--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", *_READ_ONLY_TOOLS]
+    return ["--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", *_READ_ONLY_TOOLS,
+            *_NO_HOOKS]
 
 
 def _remove(path: str) -> None:
