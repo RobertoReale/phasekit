@@ -53,5 +53,5 @@ Options
   -MaxRetries -WaitMinutes   how long to wait out a usage limit
 
 Read docs/method.md before writing your first PLAN.md. The plan is the product;
-this script is only the thing that presses play.
+phasekit is only the thing that presses play.
 """
