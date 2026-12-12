@@ -733,11 +733,10 @@ class _Sequence:
         cfg = self.cfg
         runner = runner_state(cfg)
         if runner is not None and runner.alive and runner.pid != os.getpid() and not self.opts.force:
-            if runner.started is None:
-                raise run_module.RunError("You cannot call a method on a null-valued expression.")
+            # A mark without a readable start time still names a live runner: refuse all the same.
+            started = f", started {runner.started:%d/%m/%Y %H:%M}" if runner.started is not None else ""
             write_host("")
-            write_host(f"  A sequence is already running here - process {runner.pid}, started "
-                       f"{runner.started:%d/%m/%Y %H:%M}, on {runner.target}.")
+            write_host(f"  A sequence is already running here - process {runner.pid}{started}, on {runner.target}.")
             write_host("  Watch it with  phasekit dashboard -Watch , or stop that process first.")
             write_host("  -Force starts anyway, which is almost never what you want.")
             return True

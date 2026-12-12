@@ -22,7 +22,7 @@ from typing import Any
 
 from phasekit import gates as gates_module
 from phasekit import plan as plan_module
-from phasekit.config import Config, atomic_write_bytes, file_lock, ps_str, ps_truthy
+from phasekit.config import Config, _parse_int, atomic_write_bytes, file_lock, ps_str, ps_truthy
 from phasekit.gates import write_host
 from phasekit.lessons import _read_text, ieq
 from phasekit.prompt import _prop
@@ -147,11 +147,12 @@ def runner_state(config: Config) -> RunnerState | None:
         m = json.loads(_read_text(Path(file)), object_pairs_hook=from_json_object)
     except (OSError, ValueError):
         return None
-    if not ps_truthy(_prop(m, "pid")):
+    # A mark whose pid is not a process number (a damaged file, an edit by hand) names no runner.
+    pid = _parse_int(ps_str(_prop(m, "pid"))) if ps_truthy(_prop(m, "pid")) else None
+    if pid is None or pid <= 0:
         return None
 
     here = ieq(_prop(m, "machine"), socket.gethostname())
-    pid = int(_prop(m, "pid"))
     alive = False
     if here:
         exists, start = _process_start(pid)
