@@ -48,13 +48,17 @@ BOOLEAN_KEYS = (
 CONFIG_KEYS = frozenset({
     *BOOLEAN_KEYS,
     "workingDir", "codeDir", "plan", "prompts", "logDir", "model", "effort", "branchPrefix", "mainBranch",
-    "verify", "dateFormat", "shell", "stallMinutes", "noProgressMinutes", "escalationTimeoutHours",
+    "verify", "dateFormat", "shell", "permissionMode", "stallMinutes", "noProgressMinutes", "escalationTimeoutHours",
     "notifyUrl", "lessonsMax", "lessonsMaxChars", "reviewModel", "reviewEffort", "arbiterModel",
     "arbiterEffort", "tiers", "limitFallback", "fixRounds", "planSections", "planReferenceLabel",
     "usageLimit", "autoCompact", "gates", "autoSequence",
     # An editor's schema reference is not a setting, and not a typo.
     "$schema",
 })
+# The Claude Code permission modes a session may write code in: none asks a person, who is
+# not there. bypassPermissions checks nothing; auto has a classifier review each action and
+# refuse the risky ones, which the agent is told and works around, or stops on.
+PERMISSION_MODES = ("bypassPermissions", "auto")
 USAGE_LIMIT_KEYS = frozenset({"maxRetries", "waitMinutes", "maxContextRestarts"})
 GATE_KEYS = frozenset({"name", "run", "cwd", "shell", "retries", "timeoutMinutes", "paths", "slow"})
 
@@ -122,6 +126,8 @@ class Config:
     date_format: str = ""
     # Default shell for gates ("auto", "native", "pwsh", "sh", "cmd").
     shell: str = "auto"
+    # The Claude Code permission mode a session that writes code runs in (PERMISSION_MODES).
+    permission_mode: str = "bypassPermissions"
     require_clean_tree: bool = True
     max_retries: int = 6
     wait_minutes: int = 20
@@ -382,6 +388,13 @@ def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
         cfg.date_format = resolve_date_format(raw["dateFormat"])
     if "shell" in raw and ps_truthy(raw["shell"]):
         cfg.shell = validate_gate_shell(raw["shell"])
+    if "permissionMode" in raw and ps_truthy(raw["permissionMode"]):
+        given = ps_str(raw["permissionMode"]).strip()
+        chosen = next((m for m in PERMISSION_MODES if m.lower() == given.lower()), None)
+        # A typo must not quietly mean either mode.
+        if chosen is None:
+            raise _fail(f"\"permissionMode\" is '{given}'. It must be \"bypassPermissions\" or \"auto\".")
+        cfg.permission_mode = chosen
 
 
 def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:

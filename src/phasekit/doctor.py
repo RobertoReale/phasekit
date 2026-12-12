@@ -89,7 +89,7 @@ def _claude_findings(cfg: config_module.Config, claude_models: list[NamedModel])
     # Every session runs in bypassPermissions, which Claude Code refuses to start as root on
     # Linux and macOS outside a sandbox it recognises: the first target would stop at once.
     geteuid = getattr(os, "geteuid", None)
-    if geteuid is not None and geteuid() == 0:
+    if geteuid is not None and geteuid() == 0 and cfg.permission_mode == "bypassPermissions":
         out.append(DoctorFinding(
             "warning", "claude",
             "phasekit runs as root, and Claude Code refuses the permission mode every session runs in "

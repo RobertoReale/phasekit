@@ -8,7 +8,7 @@ from phasekit import config as config_module
 from phasekit import doctor
 
 
-def _findings(monkeypatch, euid: int | None) -> list[doctor.DoctorFinding]:
+def _findings(monkeypatch, euid: int | None, mode: str = "bypassPermissions") -> list[doctor.DoctorFinding]:
     import shutil
 
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/claude")
@@ -19,7 +19,7 @@ def _findings(monkeypatch, euid: int | None) -> list[doctor.DoctorFinding]:
     else:
         monkeypatch.setattr(doctor.os, "geteuid", lambda: euid, raising=False)
     cfg = config_module.Config(config_path="phasekit.json", config_dir=".", working_dir=".", code_dir=".",
-                               switch_accounts=False)
+                               switch_accounts=False, permission_mode=mode)
     return doctor._claude_findings(cfg, [doctor.NamedModel("model", "sonnet")])
 
 
@@ -32,3 +32,7 @@ def test_running_as_root_is_said_before_claude_refuses_it(monkeypatch) -> None:
 def test_a_user_and_windows_are_not_warned(monkeypatch) -> None:
     assert _findings(monkeypatch, 1000) == []
     assert _findings(monkeypatch, None) == []
+
+
+def test_root_in_auto_mode_is_not_warned_of_bypass(monkeypatch) -> None:
+    assert _findings(monkeypatch, 0, mode="auto") == []

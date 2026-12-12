@@ -260,6 +260,10 @@ def main():
     else:
         kind = "run"
     add_content(calls, "%s %s %s" % (kind, get_arg(a, "--model"), get_arg(a, "--effort")))
+    # How long a print-mode run waits for its background work, as each call was started with.
+    add_content(os.path.join(fake, "bgwait.txt"), os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "unset"))
+    # And the permission mode each call ran in ("default" when none was given).
+    add_content(os.path.join(fake, "permission.txt"), "%s %s" % (kind, get_arg(a, "--permission-mode") or "default"))
     add_content(os.path.join(fake, "prompts.txt"), "=== %s\n%s" % (kind, prompt))
     count = count_calls(calls, kind)
 

@@ -30,7 +30,11 @@ bad run look like a good one.
 Nobody is there to approve a command, so every session runs without permission prompts:
 Claude Code with `--permission-mode bypassPermissions`, Antigravity with
 `--dangerously-skip-permissions`. The agent can run any command and change any file your
-user can, inside the repository or outside it. Only the reviewer is held to reading.
+user can, inside the repository or outside it. Only the reviewer and the arbiter are held to
+reading, and no hook from the project runs in their sessions. `"permissionMode": "auto"` runs
+the Claude Code sessions under Claude Code's own classifier instead, which refuses the actions
+it judges risky
+([configuration](https://github.com/RobertoReale/phasekit/blob/main/docs/configuration.md)).
 Anthropic advises using that mode only in an isolated environment (a container, a VM or a
 [dev container](https://code.claude.com/docs/en/devcontainer)), because a prompt injection in
 something the agent reads, such as a dependency's docs, a web page or an issue, runs

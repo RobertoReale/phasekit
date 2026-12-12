@@ -21,6 +21,9 @@ version you are running, and every agent log opens with the same line.
   it recognises, so the first target would stop at once.
 - **The README says what the agent is allowed to do**: every session runs without
   permission prompts, and what that asks of the machine it runs on.
+- **`"permissionMode"`**: `"bypassPermissions"` (the default, as before) or `"auto"`, where
+  Claude Code's classifier reviews each action of a session that writes code and refuses the
+  risky ones.
 
 ### Changed
 
@@ -31,6 +34,15 @@ version you are running, and every agent log opens with the same line.
 
 ### Fixed
 
+- **No project hook runs in the reviewer's or the arbiter's session.** `claude -p` runs the
+  hooks of the project's `.claude/settings.json` unasked, and the agent under review, which
+  runs with no permission checks, can write that file on its branch: its hooks would have
+  run inside the review of its own work. Both read-only sessions now start with
+  `disableAllHooks`.
+- **Background work is no longer cut off at ten minutes.** `claude -p` stops background
+  subagents ten minutes after its last turn, drops what they did and still reports success.
+  With the stall guard on, phasekit lifts that cap and the guard alone stops what has gone
+  silent; a `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` you set is kept.
 - **A spent weekly Claude allowance is waited out until its reset.** The reset was read only
   from the limit message's words, and the weekly one (`resets Mon 12:00am`) names a day they
   were not read for: the run retried every `waitMinutes`, spent its six retries in two hours

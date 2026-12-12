@@ -189,7 +189,7 @@ def test_a_config_with_every_key_is_accepted(repo, sandbox, phasekit):
         "model": "sonnet", "effort": "medium", "branchPrefix": "plan/phase-", "mainBranch": "main",
         "requireCleanTree": True,
         "usageLimit": {"maxRetries": 3, "waitMinutes": 10, "maxContextRestarts": 1},
-        "stallMinutes": 30, "autoCompact": 120000, "strictMcp": False,
+        "stallMinutes": 30, "autoCompact": 120000, "strictMcp": False, "permissionMode": "auto",
         "skipVerifiedGates": True, "handoff": True, "notify": False, "verify": "full",
         "lessons": True, "lessonsMax": 10, "lessonsMaxChars": 2000,
         "review": False, "reviewModel": "opus", "reviewEffort": "high", "fixRounds": ["same"],
@@ -220,6 +220,8 @@ FIX_ROUNDS_TAIL = ('Each entry is "same", a model ("opus"), a model and effort (
 @pytest.mark.area("config")
 @pytest.mark.parametrize("settings, message", [
     ({"verify": "sometimes"}, "\"verify\" is 'sometimes'. It must be \"full\" or \"fast\"."),
+    ({"permissionMode": "yolo"},
+     "\"permissionMode\" is 'yolo'. It must be \"bypassPermissions\" or \"auto\"."),
     ({"stallMinutes": -5}, "\"stallMinutes\" is '-5'. It must be a number of minutes, 0 to turn the guard off."),
     ({"stallMinutes": "soon"}, "\"stallMinutes\" is 'soon'. It must be a number of minutes, 0 to turn the guard off."),
     ({"lessonsMax": 0}, "\"lessonsMax\" is '0'. It must be a whole number above 0."),

@@ -62,6 +62,41 @@ def test_a_sequence_that_lands_leaves_the_finish_note(empty_repo, phasekit, stat
     assert "Sequence complete. Every target ran, verified and merged." in r.lines
 
 
+@pytest.mark.parametrize(("config", "env", "expected"), [
+    ({}, {}, "0"),
+    ({"stallMinutes": 0}, {}, "unset"),
+    ({}, {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000"}, "1800000"),
+], ids=["guard-on", "guard-off", "user-set"])
+def test_background_work_is_left_to_the_stall_guard_not_cut_off_at_ten_minutes(empty_repo, phasekit, config, env,
+                                                                                expected):
+    """
+    `claude -p` stops background subagents ten minutes after its last turn and still reports
+    success. With the stall guard on, phasekit lifts that cap; with the guard off, or with a
+    value the user set, Claude Code's own wait stays.
+    """
+    add_plan(empty_repo, config, good=True)
+    r = auto(phasekit, **env)
+    assert r.code == 0, r.output
+    assert (phasekit.fake_file("bgwait.txt") or "").splitlines() == [expected]
+
+
+@pytest.mark.parametrize(("config", "expected"), [
+    ({}, "bypassPermissions"),
+    ({"permissionMode": "Auto"}, "auto"),
+], ids=["default", "auto"])
+def test_a_session_runs_in_the_permission_mode_the_config_names(empty_repo, phasekit, config, expected):
+    """
+    `"permissionMode"`: a session that writes code runs without checks (bypassPermissions) or
+    with Claude Code's classifier reviewing each action (auto). The reviewer is not one of
+    them: it is held to its read-only tools either way.
+    """
+    add_plan(empty_repo, {**config, "review": True, "reviewModel": "opus"}, good=True)
+    r = auto(phasekit)
+    assert r.code == 0, r.output
+    modes = (phasekit.fake_file("permission.txt") or "").splitlines()
+    assert modes == [f"run {expected}", "review default"], modes
+
+
 def test_the_journal_records_each_step_in_order(empty_repo, phasekit, state):
     add_plan(empty_repo, good=True)
     assert auto(phasekit).code == 0

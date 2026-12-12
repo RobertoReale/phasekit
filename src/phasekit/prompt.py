@@ -526,7 +526,7 @@ def common_args(config: Config, target: str = "") -> list[str]:
     writes code on it, which gets the SessionStart hook printing the context notice after every
     compaction and resume (phasekit.loopguard.context_hook_settings).
     """
-    out = ["--permission-mode", "bypassPermissions", "--model", ps_str(config.model), "--effort",
+    out = ["--permission-mode", ps_str(config.permission_mode), "--model", ps_str(config.model), "--effort",
            ps_str(config.effort), "--output-format", "stream-json", "--verbose"]
     if ps_truthy(config.auto_compact) and ps_str(config.auto_compact).lower() not in ("off", "none"):
         out += ["--autocompact", ps_str(config.auto_compact)]
