@@ -5,6 +5,7 @@ background that outlived the runner which started them. Windows only; elsewhere 
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -84,6 +85,19 @@ else:
         return []
 
 
+def names_dir(command_line: str, directory: str) -> bool:
+    """
+    Whether a command line names `directory` or a path inside it: C:\\work\\app is in
+    `cd C:\\work\\app && npm test` and `C:/work/app/run.cmd`, never in `C:\\work\\app-old\\...`,
+    whose processes belong to another project. Case and slash direction do not count.
+    """
+    d = directory.replace("/", "\\").rstrip("\\")
+    if not d:
+        return False
+    pattern = re.escape(d) + r"(?=$|[\\\s\"';,&|)])"
+    return re.search(pattern, command_line.replace("/", "\\"), re.IGNORECASE) is not None
+
+
 def orphaned_work(since: datetime, dirs: list[str], processes: list[ProcessInfo] | None = None) -> list[ProcessInfo]:
     """
     Get-OrphanedWork: process trees a runner started and no longer holds. A root counts when its
@@ -117,9 +131,8 @@ def orphaned_work(since: datetime, dirs: list[str], processes: list[ProcessInfo]
         pending = [p]
         while pending and not names_project:
             n = pending.pop()
-            for d in dirs:
-                if d and n.command_line and d.lower() in n.command_line.lower():
-                    names_project = True
+            if n.command_line and any(names_dir(n.command_line, d) for d in dirs):
+                names_project = True
             for c in children.get(n.pid, []):
                 if c.created is not None and n.created is not None and c.created >= n.created:
                     pending.append(c)
