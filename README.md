@@ -25,6 +25,21 @@ It is not a framework, an orchestrator, or a way to avoid thinking about your co
 The plan is the product; `phasekit` is the thing that presses play and refuses to let a
 bad run look like a good one.
 
+## What the agent is allowed to do
+
+Nobody is there to approve a command, so every session runs without permission prompts:
+Claude Code with `--permission-mode bypassPermissions`, Antigravity with
+`--dangerously-skip-permissions`. The agent can run any command and change any file your
+user can, inside the repository or outside it. Only the reviewer is held to reading.
+Anthropic advises using that mode only in an isolated environment (a container, a VM or a
+[dev container](https://code.claude.com/docs/en/devcontainer)), because a prompt injection in
+something the agent reads, such as a dependency's docs, a web page or an issue, runs
+unreviewed. So run sequences under a user, on a machine, that holds nothing you could not
+lose, keep credentials the work does not need out of reach, and keep the remote's main
+branch protected. On Linux and macOS, run phasekit as a user that is not root: Claude Code
+refuses this mode as root, and `phasekit doctor` warns of it. The commits can be reviewed
+afterwards, but what a command did outside the repository cannot.
+
 ## Install
 
 phasekit needs Python 3.10 or later, [Claude Code](https://claude.com/claude-code) (`claude`

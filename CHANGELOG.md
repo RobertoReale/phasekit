@@ -16,6 +16,11 @@ version you are running, and every agent log opens with the same line.
   written**: a misspelt or wrongly cased key, at the top, in `usageLimit` or on a gate (with
   the key it was probably meant to be), and an on/off key written in quotes, where `"false"`
   counts as true.
+- **`phasekit doctor` warns of running as root** on Linux and macOS: Claude Code refuses
+  the permission mode every session runs in (`bypassPermissions`) as root outside a sandbox
+  it recognises, so the first target would stop at once.
+- **The README says what the agent is allowed to do**: every session runs without
+  permission prompts, and what that asks of the machine it runs on.
 
 ### Changed
 

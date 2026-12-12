@@ -86,6 +86,16 @@ def _claude_findings(cfg: config_module.Config, claude_models: list[NamedModel])
                               f"{_unique_specs(claude_models)} need the Claude Code CLI (claude), which is not on PATH",
                               "install it: https://code.claude.com/docs/en/setup")]
     out: list[DoctorFinding] = []
+    # Every session runs in bypassPermissions, which Claude Code refuses to start as root on
+    # Linux and macOS outside a sandbox it recognises: the first target would stop at once.
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        out.append(DoctorFinding(
+            "warning", "claude",
+            "phasekit runs as root, and Claude Code refuses the permission mode every session runs in "
+            "(bypassPermissions) as root, unless it recognises a sandbox",
+            "run phasekit as a user that is not root (Claude Code's dev container does: "
+            "https://code.claude.com/docs/en/devcontainer)"))
     accounts = accounts_module.claude_accounts() if config_module.ps_truthy(cfg.switch_accounts) else []
     if accounts:
         bad = [a for a in accounts if not accounts_module.claude_logged_in(a.dir)]

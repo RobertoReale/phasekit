@@ -52,6 +52,8 @@ without spending any quota, everything a sequence needs:
   name, and its CLI is installed;
 - `claude auth status` succeeds for the account runs use, or for every account when
   `"switchAccounts"` is on (one logged out of several is a warning; all of them, an error);
+- phasekit is not running as root on Linux or macOS (a warning: Claude Code refuses the
+  permission mode every session runs in as root, outside a sandbox it recognises);
 - no two account directories hold the same Claude login (a warning: they share one
   allowance, so switching between them gains nothing);
 - every `agy:<model>` is in the list `agy models` prints for this account, and agy's Google
