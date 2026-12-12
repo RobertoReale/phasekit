@@ -1146,9 +1146,12 @@ class _Sequence:
                 rejection = reviewed
 
             if rejection is None:
-                rejection = self._merge_rejection(item)
-                if rejection is None:
+                merge_rejection = self._merge_rejection(item)
+                if isinstance(merge_rejection, int):
+                    return merge_rejection
+                if merge_rejection is None:
                     return "merged"
+                rejection = merge_rejection
 
             if round_no >= len(rounds):
                 more = f" (after {len(rounds)} fix round(s))" if rounds else ""
@@ -1202,12 +1205,27 @@ class _Sequence:
             write_auto_progress(f"{target} : review inconclusive - the gates decide alone")
         return None
 
-    def _merge_rejection(self, item: models_module.SequenceEntry) -> _Rejection | None:
-        """The gates, then the merge: None when it merged, else the gates' rejection."""
+    def _merge_rejection(self, item: models_module.SequenceEntry) -> _Rejection | int | None:
+        """
+        The gates, then the merge: None when it merged, else the gates' rejection, or the stop
+        when git itself could not merge (no fix round on the branch mends that).
+        """
+        cfg = self.cfg
         target = item.target
         write_auto_progress(f"{target} : merging - the gates run first")
-        merged = run_module.invoke_merge(target, self._options(), quiet=True,
-                                         allow_no_commits=item.allow_no_commits)
+        try:
+            merged = run_module.invoke_merge(target, self._options(), quiet=True,
+                                             allow_no_commits=item.allow_no_commits)
+        except run_module.MergeGitError as exc:
+            main = git_module.main_branch(cfg)
+            branch = f"{ps_str(cfg.branch_prefix)}{target}"
+            state = (f"{main} was put back as it was." if exc.main_restored
+                     else f"{main} could not be put back: it is mid-merge, resolve that first.")
+            self.stop(target, f"{exc} - every check had passed. {state}",
+                      f'git -C "{cfg.code_dir}" checkout {main}; git -C "{cfg.code_dir}" merge --no-ff {branch}   '
+                      "to see it; resolve the conflict and commit the merge, then rerun phasekit auto",
+                      [Detail("git", None, "\n".join(exc.output))])
+            return 1
         if merged == 0:
             return None
         failures = gates_module.last_gate_failures()
