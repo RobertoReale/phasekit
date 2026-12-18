@@ -477,8 +477,9 @@ five-hour and weekly share as a bar, with when it resets and when it was read; t
 dashboard's `accounts` lines show the same. The shares come from the `rate_limit_event`
 Claude sends with every request, as runs record it in their logs. A reading made by any
 project's run is kept in `~/.phasekit/account-readings.json`, so every project's dashboard
-shows it: the allowance belongs to the account, not to the project. A reading more than three
-hours old is marked `old`. A window whose reset has passed since it was read shows `--  reset
+shows it: the allowance belongs to the account, not to the project. A run reads only
+the account it uses, so a reading more than 15 minutes old is marked `old: may be higher now`:
+what you have spent on that account since, in a session of your own, is not in it. A window whose reset has passed since it was read shows `--  reset
 01:40, not read since` (its share now is not known), or `0%  reset 01:40` when the account was
 read again after the reset with nothing used in that window. An account no run has used
 lately has no reading at all; to read every account now:
@@ -507,8 +508,10 @@ sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logge
 
 **Switching on its own: `"switchAccounts": true`.** In `phasekit.json`, this makes the
 runner do the switch itself the moment an account's allowance runs out: it carries on at
-once under the next account that is not known to be spent, in the same conversation, on the
-same model. Every limit met is written to `~/.phasekit/account-limits.json` with the time
+once under another account that is not known to be spent, in the same conversation, on the
+same model. Of several, it takes the one with the most room as last read, judged by the fuller
+of its two windows (an account never read counts as empty); of equals, the next in the order
+`phasekit account` lists them. Every limit met is written to `~/.phasekit/account-limits.json` with the time
 the allowance is expected back (the reset the CLI announced, or `waitMinutes`), and
 `phasekit account` shows it, so a switch never goes back to an account that ran out ten
 minutes earlier. Only when every account is spent does the run move on to `limitFallback`,

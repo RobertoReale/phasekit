@@ -466,13 +466,13 @@ phasekit dashboard -Watch   # the same, redrawn every 20 seconds
             ~20h 54m at the typical pace, and 3 waits for an allowance to reset
             ~9d 6h at the pace so far: 5h 52m per target, sleep, stops and waits included
   forecast  ends ~Fri 05/09 10:05 at the typical pace   (between Thu 04/09 09:10 and Tue 09/09 18:40)
-  allowance 5h 73% used, resets 01:40   week 78% used, resets Wed 03/09 12:00   (estimated, all accounts together)
+  allowance 5h 73% used, resets 01:40   week 78% used, resets Wed 03/09 12:00   (estimated, account in use)
   since     29/08 21:59   (3d 15h elapsed)
 
   accounts * ada@example.com  5h   ████░░░░░░  41%  resets 15:10
                               week ██████░░░░  62%  resets Wed 12:00   read 13:52
              bob@example.com  5h   ██████████ 100%  resets 19:42
-                              week █████████░  91%  resets Fri 03:00   read Mon 14:42, old
+                              week █████████░  91%  resets Fri 03:00   read Mon 14:42, old: may be higher now
 
   0 ████ 4/4   A █▓████ 6/6   G ██▓██░░░░░ 5/10   H ░░░░ 0/4   B ░░░░░ 0/5
   C ░░░░ 0/4   D ░░░░░░░░░ 0/9   E ░░░░░░ 0/6   F ░░░░░ 0/5
@@ -533,8 +533,11 @@ tokens into a share of a five-hour or weekly allowance. What Claude states is ex
 Code reports both windows' shares with every request, the same numbers `/usage` shows (logs
 from older versions carry a share only near the limit, as a warning, or at it, as a
 refusal). **accounts** shows the latest of those statements as they are, per account: each
-window's share, when it resets, and when it was read. **allowance** is phasekit's estimate
-from those statements and the tokens spent since, for every account together.
+window's share, when it resets, and when it was read. A run reads only the account it uses, so
+what you spend on another one yourself does not show until that one is read again: past 15
+minutes a reading is marked `old: may be higher now`, and `phasekit account -Live` reads them
+all. **allowance** is phasekit's estimate for the account in use: the last of those statements
+in this project's logs and the tokens spent since.
 
 ### When it ends, usage limits included
 
@@ -562,8 +565,8 @@ and the weekly one, the way the run will meet them:
 - **Between targets.** The gates, the review and the merge run outside every agent's log.
   Their time is the median gap between one target's last request and the next one's first.
   Gaps of two hours or more were waits, and they are left out.
-- **When the work can go elsewhere.** The windows are measured from every account's logs
-  together, as one pool. With `limitFallback` set, a spent Claude allowance hands the
+- **When the work can go elsewhere.** The size of a window is measured from every account's
+  logs together; how full it is, from the account in use. With `limitFallback` set, a spent Claude allowance hands the
   target to the fallback instead of stopping it, so the walk waits for no reset, and the
   allowance line says so. With `switchAccounts` and another account free now, the walk
   starts on an empty allowance.

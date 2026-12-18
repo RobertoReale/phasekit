@@ -7,6 +7,25 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-18
+
+### Changed
+
+- **`switchAccounts` moves to the account with the most room**, judged by the fuller of its
+  two windows as last read, not to the next one in the list: that one could be at 94%, and
+  the run met its limit again within minutes. An account never read counts as empty, and of
+  equals the next in the list is taken, as before.
+
+### Fixed
+
+- **An account's reading is marked old after 15 minutes, not three hours**, and says what
+  that means: `old: may be higher now`. A run reads only the account it uses, so the
+  dashboard went on showing 22% for an account that a session outside phasekit had taken to
+  93%, with nothing to say the number was out of date but its time.
+- **The dashboard's `allowance` line says whose allowance it is**: `estimated, account in
+  use`. It said `all accounts together`, but how full a window is comes from the last reading
+  in the project's logs, which is the account in use.
+
 ## [2.1.0] - 2026-12-12
 
 ### Added
@@ -392,7 +411,8 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0
 [1.0.0]: https://github.com/RobertoReale/phasekit/commits/main

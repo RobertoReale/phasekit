@@ -385,7 +385,7 @@ def test_the_dashboard_shows_every_account_from_the_shared_readings(sandbox, pha
         "  accounts * main   5h   ██████████ 100%  resets Wed 10/06/2026 12:00",
         "                    week ████░░░░░░  40%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:20",
         "             b      5h   ░░░░░░░░░░   --  reset Wed 10/06/2026 09:00, not read since",
-        "                    week █████████░  89%  resets Thu 11/06/2026 05:00   read 10/06/2026 06:00, old",
+        "                    week █████████░  89%  resets Thu 11/06/2026 05:00   read 10/06/2026 06:00, old: may be higher now",
         "             c      no reading yet",
         "            read every account now:  phasekit account -Live   (a tiny Haiku call each)",
         "",
@@ -419,9 +419,9 @@ def test_directories_logged_in_to_one_subscription_are_one_allowance(sandbox, ph
     at = next(i for i, line in enumerate(lines) if line.startswith("  accounts "))
     assert lines[at:at + 4] == [
         "  accounts * ada@example.com (main, b) 5h   ███░░░░░░░  31%  resets Wed 10/06/2026 12:00",
-        "                                       week ███░░░░░░░  30%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00",
+        "                                       week ███░░░░░░░  30%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00, old: may be higher now",
         "             c                         5h   ░░░░░░░░░░   0%  reset Wed 10/06/2026 09:00",
-        "                                       week █░░░░░░░░░  10%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00",
+        "                                       week █░░░░░░░░░  10%  resets Sat 13/06/2026 12:00   read 10/06/2026 10:00, old: may be higher now",
     ], out
 
 

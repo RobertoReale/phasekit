@@ -212,6 +212,85 @@ def test_cancelled_login_cleans_up_fresh_account_dir(tmp_path: Path, monkeypatch
     assert keep_file.exists()
 
 
+@pytest.fixture
+def four_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """main, b, c and d, each with its own login; the PHASEKIT_HOME that holds their readings."""
+    home = tmp_path / "home"
+    root = home / "accounts"
+    for folder in (".claude", ".claude-b", ".claude-c", ".claude-d"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / ".credentials.json").write_text("{}", encoding="utf-8")
+        (root / folder / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": f"login-of{folder}"}}), encoding="utf-8")
+    monkeypatch.setenv("PHASEKIT_HOME", str(home))
+    monkeypatch.setenv("PHASEKIT_CLAUDE_HOME", str(root))
+    return home
+
+
+def _read_as(home: Path, shares: dict[str, tuple[float, float]], resets_in: float = 3600) -> None:
+    """account-readings.json: name -> its (5-hour, weekly) shares, read a minute ago."""
+    now = time.time()
+    (home / "account-readings.json").write_text(json.dumps({
+        name: {"login": None, "windows": {
+            "five_hour": {"used": five, "resetsAt": now + resets_in, "readAt": now - 60},
+            "seven_day": {"used": week, "resetsAt": now + 3 * 86400, "readAt": now - 60}}}
+        for name, (five, week) in shares.items()}), encoding="utf-8")
+
+
+def _free(exclude: str) -> str | None:
+    a = accounts_module.select_free_account(exclude)
+    return a.name if a else None
+
+
+def test_the_account_with_the_most_room_is_switched_to(four_accounts: Path) -> None:
+    # Nothing read: the next one in the list, and around its end.
+    assert _free("main") == "b"
+    assert _free("d") == "main"
+    # b is nearly spent: passed over, though it comes first.
+    _read_as(four_accounts, {"b": (0.94, 0.27), "c": (0.10, 0.20), "d": (0.17, 0.02)})
+    assert _free("main") == "d"
+    # The fuller window decides: c's five hours are empty, its week is not.
+    _read_as(four_accounts, {"b": (0.30, 0.10), "c": (0.0, 0.95), "d": (0.40, 0.10)})
+    assert _free("main") == "b"
+    # Equals keep the order of the list; an account never read counts as empty.
+    _read_as(four_accounts, {"b": (0.50, 0.10), "c": (0.50, 0.10), "d": (0.50, 0.10)})
+    assert _free("main") == "b"
+    _read_as(four_accounts, {"b": (0.50, 0.10), "d": (0.50, 0.10)})
+    assert _free("main") == "c"
+
+
+def test_a_window_that_has_reset_counts_as_empty(four_accounts: Path) -> None:
+    _read_as(four_accounts, {"b": (0.99, 0.10), "c": (0.20, 0.20), "d": (0.20, 0.20)}, resets_in=-60)
+    assert _free("main") == "b"
+
+
+def test_a_nearly_spent_account_is_better_than_none(four_accounts: Path) -> None:
+    from datetime import datetime, timedelta
+
+    _read_as(four_accounts, {"b": (0.94, 0.27), "c": (1.0, 0.20), "d": (0.0, 0.0)})
+    accounts_module.set_account_limited("d", datetime.now() + timedelta(hours=2))
+    assert _free("main") == "b"
+    accounts_module.set_account_limited("b", datetime.now() + timedelta(hours=2))
+    assert _free("main") is None
+
+
+def test_of_one_logins_readings_the_latest_counts(four_accounts: Path) -> None:
+    # b and c hold one login now; b's reading is its former login's, two days old.
+    for folder in (".claude-b", ".claude-c"):
+        (four_accounts / "accounts" / folder / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": "shared"}}), encoding="utf-8")
+    now = time.time()
+    week = now + 3 * 86400
+    (four_accounts / "account-readings.json").write_text(json.dumps({
+        "b": {"login": "shared", "windows": {"seven_day": {"used": 0.9, "resetsAt": week, "readAt": now - 172800}}},
+        "c": {"login": "shared", "windows": {"seven_day": {"used": 0.1, "resetsAt": week, "readAt": now - 60}}},
+        "d": {"login": None, "windows": {"seven_day": {"used": 0.5, "resetsAt": week, "readAt": now - 60}}},
+    }), encoding="utf-8")
+    shares = accounts_module.used_shares(accounts_module.claude_accounts())
+    assert shares == {"main": 0.0, "b": 0.1, "c": 0.1, "d": 0.5}
+    assert _free("main") == "b"
+
+
 def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     accounts_module._CREATED_ACCOUNT_DIRS.clear()
     monkeypatch.setattr(os.path, "normcase", lambda p: p)

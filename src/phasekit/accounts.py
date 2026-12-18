@@ -511,12 +511,36 @@ def set_account_limited(name: str, until: datetime, accounts: list[Account] | No
         _write_account_limit_records_unlocked(f, records)
 
 
+def used_shares(accounts: list[Account]) -> dict[str, float]:
+    """
+    name -> the share of its fullest window, 5-hour or weekly, as last read: the one that stops
+    it first. A window that has reset since counts as empty, and so does an account never read.
+    Of one login's readings the latest wins, as in read_account_limits. Python version only.
+    """
+    now_unix = datetime.now().timestamp()
+    logins = _logins(accounts)
+
+    def allowance(name: str) -> str:
+        return lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+
+    latest: dict[str, dict[str, AccountReading]] = {}
+    for name, windows in read_shared_readings(now_unix, accounts).items():
+        mine = latest.setdefault(allowance(name), {})
+        for window, r in windows.items():
+            if window not in mine or r.t >= mine[window].t:
+                mine[window] = r
+    return {a.name: max((r.pct for r in latest.get(allowance(a.name), {}).values() if r.resets_at > now_unix),
+                        default=0.0)
+            for a in accounts}
+
+
 def select_free_account(exclude: str, home_dir: str | None = None) -> Account | None:
     """
-    Select-FreeAccount: the next account after `exclude`, in the order `phasekit account` lists
-    them, whose allowance is not known to be spent. None when every other one ran out. An
-    account whose directory holds the same login as `exclude` shares its allowance, so it is
-    no way out of `exclude`'s limit.
+    Select-FreeAccount: of the other accounts whose allowance is not known to be spent, the one
+    with the most room as last read (used_shares; Python version only); of equals, the next
+    after `exclude` in the order `phasekit account` lists them. None when every other one ran
+    out. An account whose directory holds the same login as `exclude` shares its allowance, so
+    it is no way out of `exclude`'s limit.
     """
     accounts = claude_accounts(home_dir)
     if len(accounts) < 2:
@@ -528,14 +552,18 @@ def select_free_account(exclude: str, home_dir: str | None = None) -> Account | 
     names = [a.name for a in accounts]
     start = names.index(exclude) if exclude in names else -1  # [array]::IndexOf: case-sensitive
     n = len(accounts)
+    free: list[Account] = []
     for i in range(1, n + 1):
         a = accounts[(start + i + n) % n]
         if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
             continue
         if a.name in limits and limits[a.name] > now:
             continue
-        return a
-    return None
+        free.append(a)
+    if len(free) < 2:
+        return free[0] if free else None
+    used = used_shares(accounts)
+    return min(free, key=lambda a: used[a.name])  # min keeps the first of equals
 
 
 # What each account's allowance was last read at, shared by every project on the machine.

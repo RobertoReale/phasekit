@@ -545,7 +545,7 @@ def format_forecast_lines(forecast: Forecast | None, walking: bool = True,
         parts.append(f"{label} {net_percent0(a.used)} used{reset}")
     after = {"fallback": "; when spent, limitFallback takes over, so the forecast waits for no reset",
              "account": "; a free account takes over now"}.get(forecast.elsewhere.lower(), "")
-    lines.append(Line("  allowance " + "   ".join(parts) + "   (estimated, all accounts together" + after + ")",
+    lines.append(Line("  allowance " + "   ".join(parts) + "   (estimated, account in use" + after + ")",
                       "DarkGray"))
     return lines
 
@@ -623,12 +623,12 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
                     latest = r.t
         if latest is not None:
             at = to_local(from_unix(latest))
-            old = (now - at).total_seconds() > STALE_READING_HOURS * 3600
+            old = (now - at).total_seconds() > STALE_READING_MINUTES * 60
             stale = stale or old
             fmt = fmts.read_same_day if at.date() == now.date() else fmts.read_other_day
             texts[-1] += "   read " + invariant(at, fmt)
             if old:
-                texts[-1] += ", old"
+                texts[-1] += ", old: may be higher now"
         else:
             stale = True
             texts.append("no reading yet")
@@ -648,7 +648,9 @@ def format_account_lines(readings: CaseInsensitiveDict[CaseInsensitiveDict[Accou
 
 
 # A reading older than this is marked old: the share has grown since, if the account was used.
-STALE_READING_HOURS = 3
+# A run reads only the account it uses, and one interactive session can spend most of another's
+# five hours in half an hour (2026-12-18: 22% shown, 93% true, 35 minutes after the reading).
+STALE_READING_MINUTES = 15
 
 
 def usage_bar(share: float, width: int = 10) -> str:

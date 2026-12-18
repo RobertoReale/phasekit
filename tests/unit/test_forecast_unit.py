@@ -57,6 +57,27 @@ def test_frame_forecast_excludes_active_account(tmp_path: Path, monkeypatch) -> 
     assert captured == ["none"]
 
 
+def test_a_reading_is_marked_old_after_a_quarter_of_an_hour() -> None:
+    # 2026-12-18: the dashboard showed 22% for an account at 93%, read 35 minutes before, unmarked.
+    now = datetime(2026, 6, 10, 10, 30)
+    account = accounts_module.Account(name="b", dir="nowhere")
+
+    def shown(minutes: int) -> list[str]:
+        read_at = (now - timedelta(minutes=minutes)).timestamp()
+        readings = usage_module.CaseInsensitiveDict()
+        readings["b"] = usage_module.CaseInsensitiveDict()
+        readings["b"]["five_hour"] = usage_module.AccountReading(0.22, (now + timedelta(hours=4)).timestamp(), read_at)
+        lines = forecast_module.format_account_lines(
+            readings, accounts=[account], limits=usage_module.CaseInsensitiveDict(), now=now)
+        return [line.text for line in lines]
+
+    fresh = shown(14)
+    assert len(fresh) == 1 and "old" not in fresh[0], fresh
+    late = shown(35)
+    assert late[0].endswith(", old: may be higher now"), late
+    assert "phasekit account -Live" in late[1], late
+
+
 def test_frame_row_passes_allow_no_commits(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True, capture_output=True)
     for k, v in (("user.email", "test@example.invalid"), ("user.name", "test")):
