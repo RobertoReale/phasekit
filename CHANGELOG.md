@@ -7,6 +7,23 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-19
+
+### Changed
+
+- **Every agent is told what it may use, and when not to.** Each prompt opened with "Do not
+  go beyond what they ask for", which a model that follows instructions to the letter can
+  read as a limit on its tools too. It now goes on: that bounds the work, not the means; a
+  web search, an MCP server, a subagent or a tool installed into the project (never
+  system-wide) when the task needs one, and direct work when the plan, the code or a search
+  of the repository answers. The wording is plain on purpose: pressed to use a tool, recent
+  models over-use it, subagents most of all. The project's rules still come first.
+- **The AGENT-RULES.md template** has the same, under "Looking things up, and other tools",
+  with a place to name the servers and tools a project relies on.
+- **`phasekit draft`** asks what a task needs from outside the repository (an MCP server, a
+  service, a tool to install), names it in the plan, and checks that a headless session
+  reaches it.
+
 ## [2.2.1] - 2026-12-19
 
 ### Fixed
@@ -454,7 +471,8 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/RobertoReale/phasekit/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/RobertoReale/phasekit/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...v2.1.1

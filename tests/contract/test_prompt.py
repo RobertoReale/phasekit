@@ -48,6 +48,12 @@ HEADER = (
     "You are executing task {target} of PLAN.md, unattended, in a headless session.\n"
     "The instructions below are the prompt for it, copied verbatim from PROMPTS.md.\n"
     "Follow them exactly. Do not go beyond what they ask for.\n"
+    "That bounds the work, not the means. Use what this session offers when the task needs it: "
+    "a web search for an error or an API the repository cannot explain, an MCP server that reaches "
+    "what the task needs, a subagent for independent work that can run alongside yours, a tool the "
+    "task needs installed into the project (a dev dependency, a local environment), never "
+    "system-wide. Where the plan, the code or a direct search of the repository answers, work "
+    "directly: every extra call costs time and context. The project's rules come first.\n"
 )
 
 FLAGS = "--permission-mode bypassPermissions --model sonnet --effort medium --output-format stream-json --verbose"

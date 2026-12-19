@@ -44,6 +44,12 @@ branch protected. On Linux and macOS, run phasekit as a user that is not root: C
 refuses this mode as root, and `phasekit doctor` warns of it. The commits can be reviewed
 afterwards, but what a command did outside the repository cannot.
 
+Every session also has the tools of an ordinary one: web search, the MCP servers configured
+on the machine (unless `"strictMcp": true`), subagents. Each prompt tells the agent it may use
+them when the task needs them, and install a missing tool into the project, never
+system-wide, and to work directly when the plan, the code or a search of the repository
+answers.
+
 ## Install
 
 phasekit needs Python 3.10 or later, [Claude Code](https://claude.com/claude-code) (`claude`

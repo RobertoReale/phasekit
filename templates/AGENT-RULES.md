@@ -26,7 +26,7 @@ in their own language, and you copy them as they are.
 <!-- If some file is written for a person who reads another language (manual-check
      instructions, say), name it and its language here. -->
 
-## Looking things up
+## Looking things up, and other tools
 
 The session has `WebSearch` and `WebFetch`. Use them when the repository cannot answer and
 guessing would cost more than a search: an API that does not behave as the plan says, an
@@ -35,6 +35,18 @@ that changed after your training. Prefer the official documentation and the proj
 source over forums, and cite the page in the decision it supports. Do not search for what
 the plan, the code or the tests already say: every result is carried by every later
 request of the session.
+
+The rest of what the session offers follows the same rule, used when the task needs it:
+
+- **MCP servers** configured on this machine, when one reaches what the task needs (a
+  service, a database, a browser) and the repository has no other way to it.
+- **Subagents**, for work that can run in parallel or needs a context of its own, such as
+  an independent search across a large tree. For a simple search, a single-file change or
+  steps that build on each other, work directly.
+- **A tool the task needs and the machine lacks**: install it into the project (a dev
+  dependency, a local virtual environment), and say so in the commit. Never system-wide,
+  never with administrator rights.
+<!-- Name here any MCP server, service or tool this project's tasks rely on. -->
 
 ## Committing
 

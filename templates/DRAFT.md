@@ -103,6 +103,12 @@ write the files, look for them on purpose, and settle each one with the person n
   a platform limit. For each, either check it now (a quick probe, the official docs) and
   write what you found into the task, or make the first task that depends on it a small
   probe task whose "Done when" is the answer, so the run finds out early and cheaply.
+- **What a task needs from outside the repository**: an MCP server, a service and its
+  login, a tool to install, a site to consult. The agents get the session's tools without
+  being told, but not the knowledge that this project relies on one: name it in the task
+  and in AGENT-RULES.md, and check now that a headless session reaches it (`claude -p` in
+  the project folder; `/mcp` lists the servers). A tool the run would install goes in the
+  task's Change, as a dev dependency or in a local environment, never system-wide.
 - **Choices only the person can make**, hidden inside a technical task: what is recorded,
   shown, counted or published. Name them and get the answer into the plan.
 

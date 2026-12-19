@@ -348,6 +348,18 @@ def _read_block(config: Config, phase: str) -> str | None:
         raise PromptError(str(exc)) from exc
 
 
+# "Do not go beyond" bounds the work; read literally, it also kept agents from the tools the
+# session gives them. Plain wording, with when not to: a model that follows instructions to the
+# letter over-uses a tool it is pressed to use, subagents most of all (Anthropic's prompting
+# guide, 2026). The project's rules still come first.
+MEANS = ("That bounds the work, not the means. Use what this session offers when the task needs it: "
+         "a web search for an error or an API the repository cannot explain, an MCP server that reaches "
+         "what the task needs, a subagent for independent work that can run alongside yours, a tool the "
+         "task needs installed into the project (a dev dependency, a local environment), never "
+         "system-wide. Where the plan, the code or a direct search of the repository answers, work "
+         "directly: every extra call costs time and context. The project's rules come first.")
+
+
 def build_phase_prompt(config: Config, phase: str) -> str:
     """Build-PhasePrompt: the header, where the files are, every note that holds, then the block."""
     block = _read_block(config, phase)
@@ -396,7 +408,8 @@ def build_phase_prompt(config: Config, phase: str) -> str:
     of = f" of {plan_name}" if plan_exists else ""
     header = (f"You are executing {what}{of}, unattended, in a headless session.\n"
               f"The instructions below are the prompt for it, copied verbatim from {prompts_name}.\n"
-              "Follow them exactly. Do not go beyond what they ask for.\n\n")
+              "Follow them exactly. Do not go beyond what they ask for.\n"
+              f"{MEANS}\n\n")
     return header + where + known + block
 
 
