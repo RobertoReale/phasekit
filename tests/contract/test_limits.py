@@ -335,6 +335,27 @@ def test_switch_accounts_passes_over_a_directory_holding_the_spent_login(empty_r
 
 
 @pytest.mark.area("streams", "runs", "sequence")
+def test_a_switch_reads_the_other_accounts_again_before_it_chooses(empty_repo, phasekit, state):
+    # Read two hours ago, b had the most room; read now, b is spent and c is not. The run carries
+    # on under c, and the readings are kept for every project. Python version only.
+    add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit, ".claude", ".claude-b", ".claude-c")
+    assert phasekit("account", "main").code == 0
+    then = time.time() - 2 * 3600
+    write(phasekit.home / "account-readings.json", json.dumps({
+        name: {"login": None, "windows": {"five_hour": {"used": used, "resetsAt": then + 4 * 3600, "readAt": then}}}
+        for name, used in (("b", 0.1), ("c", 0.5))}))
+    r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude", PK_PROBE=".claude-b=1/0.4,.claude-c=0.2/0.2")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert sorted((phasekit.fake_file("probes.txt") or "").splitlines()) == [".claude-b haiku", ".claude-c haiku"]
+    assert accounts_used(phasekit) == [".claude", ".claude-c"], accounts_used(phasekit)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
+    shared = json.loads((phasekit.home / "account-readings.json").read_text(encoding="utf-8"))
+    assert shared["b"]["windows"]["five_hour"]["used"] == 1.0, shared
+
+
+@pytest.mark.area("streams", "runs", "sequence")
 def test_with_every_account_spent_the_target_goes_to_the_fallback(empty_repo, phasekit, state):
     add_plan(empty_repo, {"switchAccounts": True, "limitFallback": [FALLBACK]}, good=True)
     add_accounts(phasekit)

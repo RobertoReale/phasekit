@@ -291,6 +291,80 @@ def test_of_one_logins_readings_the_latest_counts(four_accounts: Path) -> None:
     assert _free("main") == "b"
 
 
+def _probing(monkeypatch: pytest.MonkeyPatch, says: dict[str, tuple[float, float] | None]) -> list[str]:
+    """probe_account replaced: name -> the (5-hour, weekly) shares Claude states, None for no answer."""
+    asked: list[str] = []
+
+    def fake_probe(a: accounts_module.Account, timeout: float = 120) -> accounts_module.ProbeResult:
+        asked.append(a.name)
+        found: accounts_module.CaseInsensitiveDict = accounts_module.CaseInsensitiveDict()
+        shares = says.get(a.name)
+        if shares is None:
+            return accounts_module.ProbeResult(a.name, found, "no answer in 60s")
+        now = time.time()
+        found["five_hour"] = accounts_module.AccountReading(shares[0], now + 3600, now)
+        found["seven_day"] = accounts_module.AccountReading(shares[1], now + 3 * 86400, now)
+        return accounts_module.ProbeResult(a.name, found)
+
+    monkeypatch.setattr(accounts_module, "probe_account", fake_probe)
+    return asked
+
+
+def _read_at(home: Path, shares: dict[str, tuple[float, float]], ago: float) -> None:
+    now = time.time()
+    (home / "account-readings.json").write_text(json.dumps({
+        name: {"login": None, "windows": {
+            "five_hour": {"used": five, "resetsAt": now + 3600, "readAt": now - ago},
+            "seven_day": {"used": week, "resetsAt": now + 3 * 86400, "readAt": now - ago}}}
+        for name, (five, week) in shares.items()}), encoding="utf-8")
+
+
+def test_a_switch_reads_old_readings_again_before_it_chooses(four_accounts: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 2026-12-19: d was shown at 17%, read hours before; it was at 100%.
+    _read_at(four_accounts, {"b": (0.50, 0.30), "c": (0.40, 0.30), "d": (0.17, 0.10)}, ago=3 * 3600)
+    asked = _probing(monkeypatch, {"b": (0.20, 0.30), "c": (0.60, 0.30), "d": (1.0, 0.36)})
+    assert _free("main") == "d", "without live, the old reading decides"
+    assert asked == []
+    a = accounts_module.select_free_account("main", live=True)
+    assert a is not None and a.name == "b"
+    assert sorted(asked) == ["b", "c", "d"]
+    # What it read is kept for every project, and d's full window keeps it out.
+    assert accounts_module.read_account_limits().get("d") is not None
+    assert _free("main") == "b"
+
+
+def test_a_fresh_reading_is_not_read_again(four_accounts: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _read_at(four_accounts, {"b": (0.50, 0.30), "c": (0.40, 0.30), "d": (0.17, 0.10)}, ago=5 * 60)
+    asked = _probing(monkeypatch, {"b": (0.0, 0.0), "c": (0.0, 0.0), "d": (1.0, 1.0)})
+    a = accounts_module.select_free_account("main", live=True)
+    assert a is not None and a.name == "d"
+    assert asked == []
+
+
+def test_one_directory_per_login_is_read(four_accounts: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for folder in (".claude-b", ".claude-c"):
+        (four_accounts / "accounts" / folder / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": "shared"}}), encoding="utf-8")
+    asked = _probing(monkeypatch, {"b": (0.3, 0.3), "c": (0.3, 0.3), "d": (0.1, 0.1)})
+    a = accounts_module.select_free_account("main", live=True)
+    assert sorted(asked) == ["b", "d"], asked
+    assert a is not None and a.name == "d"
+
+
+def test_a_reading_that_fails_leaves_the_choice_as_it_was(four_accounts: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _read_at(four_accounts, {"b": (0.50, 0.30), "c": (0.40, 0.30), "d": (0.17, 0.10)}, ago=3 * 3600)
+    _probing(monkeypatch, {})
+    a = accounts_module.select_free_account("main", live=True)
+    assert a is not None and a.name == "d"
+
+    def broken(*_a: Any, **_k: Any) -> accounts_module.ProbeResult:
+        raise RuntimeError("no claude")
+
+    monkeypatch.setattr(accounts_module, "probe_account", broken)
+    a = accounts_module.select_free_account("main", live=True)
+    assert a is not None and a.name == "d"
+
+
 def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     accounts_module._CREATED_ACCOUNT_DIRS.clear()
     monkeypatch.setattr(os.path, "normcase", lambda p: p)

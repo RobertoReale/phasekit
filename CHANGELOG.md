@@ -7,6 +7,8 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-19
+
 ### Added
 
 - **`phasekit resume -NoStart`** lifts the pause and starts nothing: the stale `index.lock`
@@ -27,6 +29,12 @@ version you are running, and every agent log opens with the same line.
 
 ### Fixed
 
+- **`switchAccounts` reads the other accounts again before it chooses one.** A run reads
+  only the account it uses, so a switch chose by readings that could be hours old: an account
+  shown at 17% was at 100%, and the run met its limit again before moving on. Now the
+  candidates whose reading is older than 15 minutes are read first, all at once, with the
+  same tiny Haiku call as `phasekit account -Live` (one per login, a minute at most). A
+  reading that fails leaves the choice to the readings there were.
 - **A resumed or restarted runner keeps the accounts it was started with.** The runner's
   mark and the pause record `PHASEKIT_HOME`, `PHASEKIT_CLAUDE_HOME` and `CLAUDE_CONFIG_DIR`;
   `resume` and the watchdog start the runner with them. A sequence limited to some accounts
@@ -436,7 +444,8 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/RobertoReale/phasekit/tree/v2.0.0

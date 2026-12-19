@@ -540,9 +540,12 @@ sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logge
 **Switching on its own: `"switchAccounts": true`.** In `phasekit.json`, this makes the
 runner do the switch itself the moment an account's allowance runs out: it carries on at
 once under another account that is not known to be spent, in the same conversation, on the
-same model. Of several, it takes the one with the most room as last read, judged by the fuller
-of its two windows (an account never read counts as empty); of equals, the next in the order
-`phasekit account` lists them. Every limit met is written to `~/.phasekit/account-limits.json` with the time
+same model. Of several, it takes the one with the most room, judged by the fuller of its two
+windows (an account never read counts as empty); of equals, the next in the order `phasekit
+account` lists them. A run reads only the account it uses, so before choosing it reads again
+the candidates whose reading is more than 15 minutes old, or that have none: one tiny Haiku
+call each, all at once, a minute at most, as `phasekit account -Live` does. A reading that
+fails leaves the choice to the readings there were. Every limit met is written to `~/.phasekit/account-limits.json` with the time
 the allowance is expected back (the reset the CLI announced, or `waitMinutes`), and
 `phasekit account` shows it, so a switch never goes back to an account that ran out ten
 minutes earlier. Only when every account is spent does the run move on to `limitFallback`,

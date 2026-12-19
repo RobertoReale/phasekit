@@ -563,32 +563,91 @@ def used_shares(accounts: list[Account]) -> dict[str, float]:
             for a in accounts}
 
 
-def select_free_account(exclude: str, home_dir: str | None = None) -> Account | None:
+# A reading younger than this is trusted when switching; an older one is read again first. The
+# dashboard marks a reading old at the same age (forecast.STALE_READING_MINUTES).
+LIVE_READING_MINUTES = 15
+# How long a switch waits for the readings it asks for, every account at once.
+LIVE_READING_TIMEOUT = 60.0
+
+
+def refresh_readings(candidates: list[Account], accounts: list[Account]) -> list[str]:
+    """
+    Reads again, at the same time, the candidates whose allowance was last read more than
+    LIVE_READING_MINUTES ago or never (one tiny Haiku call each, as `phasekit account -Live`),
+    and shares what they say with every project. One directory per login is read: they share
+    one allowance. Returns the names read. A run reads only the account it uses, so without
+    this a switch chose by a reading hours old (2026-12-19: one account shown with a stale
+    17% was at 100%). Python version only.
+    """
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    now_unix = time.time()
+    logins = _logins(accounts)
+
+    def allowance(name: str) -> str:
+        return lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+
+    last: dict[str, float] = {}
+    for name, windows in read_shared_readings(now_unix, accounts).items():
+        for r in windows.values():
+            last[allowance(name)] = max(last.get(allowance(name), 0.0), r.t)
+    todo: list[Account] = []
+    for a in candidates:
+        key = allowance(a.name)
+        if now_unix - last.get(key, 0.0) > LIVE_READING_MINUTES * 60 and all(allowance(t.name) != key for t in todo):
+            todo.append(a)
+    if not todo:
+        return []
+    with ThreadPoolExecutor(max_workers=len(todo)) as pool:
+        results = list(pool.map(lambda a: probe_account(a, LIVE_READING_TIMEOUT), todo))
+    found: Readings = CaseInsensitiveDict()
+    for result in results:
+        if result.readings:
+            found[result.account] = result.readings
+    if found:
+        share_readings(found, time.time(), accounts)
+    return [a.name for a in todo]
+
+
+def select_free_account(exclude: str, home_dir: str | None = None, live: bool = False) -> Account | None:
     """
     Select-FreeAccount: of the other accounts whose allowance is not known to be spent, the one
     with the most room as last read (used_shares; Python version only); of equals, the next
     after `exclude` in the order `phasekit account` lists them. None when every other one ran
     out. An account whose directory holds the same login as `exclude` shares its allowance, so
-    it is no way out of `exclude`'s limit.
+    it is no way out of `exclude`'s limit. With `live` (a switch about to happen, not a look),
+    the candidates whose reading is old are read again first (refresh_readings).
     """
     accounts = claude_accounts(home_dir)
     if len(accounts) < 2:
         return None
-    limits = read_account_limits(accounts)
     logins = _logins(accounts)
     shared = logins.get(exclude, "")
-    now = datetime.now()
     names = [a.name for a in accounts]
     start = names.index(exclude) if exclude in names else -1  # [array]::IndexOf: case-sensitive
     n = len(accounts)
-    free: list[Account] = []
-    for i in range(1, n + 1):
-        a = accounts[(start + i + n) % n]
-        if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
-            continue
-        if a.name in limits and limits[a.name] > now:
-            continue
-        free.append(a)
+
+    def not_spent() -> list[Account]:
+        limits = read_account_limits(accounts)
+        now = datetime.now()
+        out: list[Account] = []
+        for i in range(1, n + 1):
+            a = accounts[(start + i + n) % n]
+            if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
+                continue
+            if a.name in limits and limits[a.name] > now:
+                continue
+            out.append(a)
+        return out
+
+    free = not_spent()
+    if live and free:
+        try:
+            if refresh_readings(free, accounts):
+                free = not_spent()
+        except Exception:  # a reading that cannot be made costs the switch nothing
+            pass
     if len(free) < 2:
         return free[0] if free else None
     used = used_shares(accounts)

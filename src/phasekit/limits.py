@@ -859,7 +859,7 @@ class _Retries:
                 accounts.set_account_limited(spent.name, until)
         free = None
         if ps_truthy(cfg.switch_accounts) and self.switches < 2 * len(accounts.claude_accounts()):
-            free = accounts.select_free_account(spent.name)
+            free = accounts.select_free_account(spent.name, live=True)
         if not free:
             return None
         self.switches += 1
