@@ -1305,6 +1305,7 @@ class _Sequence:
         `phasekit resume`, which carries on with the same command line. Exit 0: stopping here
         is the plan, not a failure.
         """
+        from phasekit.accounts import account_environment
         from phasekit.resilience import process_command_line, set_pause_state
 
         cfg = self.cfg
@@ -1317,7 +1318,8 @@ class _Sequence:
                 if not git_module.target_done(cfg, s.target, snapshot, allow_no_commits=s.allow_no_commits)]
         if not left:
             return None  # nothing after it: the sequence is complete, and its own notice says so
-        set_pause_state(cfg, left[0], process_command_line(os.getpid()), reason=f"after {target}: {what}")
+        set_pause_state(cfg, left[0], process_command_line(os.getpid()), reason=f"after {target}: {what}",
+                        env=account_environment())
         write_auto_progress(f"PAUSED after {target} for the owner's check: {what}")
         line = self._stats_line()
         if line:

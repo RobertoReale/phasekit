@@ -25,6 +25,33 @@ and a plan in another language makes every session translate
 ([why](writing-a-plan.md#write-it-in-english)). Strings a user of your product will
 see stay in their language, quoted verbatim.
 
+### A plan from an audit: `phasekit draft -File`
+
+When the work is a verified report (an audit, a review, blindjury's `FINAL.md`) that ends with
+an index of its issues, one line each,
+
+```text
+ISSUE | SE-01 | P0 | strategia-esame
+```
+
+`phasekit draft -File FINAL.md` writes the plan from it unattended: one headless session
+(`opus` at `xhigh`; `-Model` and `-Effort` change them) extends `PLAN.md`, the ledger,
+`autoSequence` and, where a task needs it, `PROMPTS.md` and `AGENT-RULES.md`. Then phasekit
+checks what it wrote:
+
+- every issue to cover is quoted by ID in a task, or in a list titled "Not planned";
+- `phasekit lint` finds no error;
+- no file but those four changed, nothing was committed, and no ticked ledger row was lost.
+
+When a check fails, the same conversation is told what is wrong and fixes it, three rounds at
+most. Nothing is committed: phasekit prints the `git add` to run once you have read the plan.
+`-Issues "SE-01,SE-02"` covers only those IDs, and a place of the index's last column
+(`-Issues strategia-esame`) takes every issue there, so one report can be planned into several
+projects. blindjury's `issues.json` works as `-File` too, and a report with no index works
+with `-Issues`. `-Text "…"` adds instructions of your own, `-DryRun` prints the prompt. The
+tree must be clean apart from those four files, so that what the session changed can be told
+apart.
+
 **`phasekit lint`** checks the plan with no model involved, for the mistakes that otherwise
 surface hours into an unattended night: a ledger row with no task section, a task with no
 ledger row or no "Done when", two sections under the same `### <id>` heading (only the

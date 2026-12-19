@@ -481,3 +481,4 @@ Explained where they are used; their defaults, in one place:
 | `"noProgressMinutes"` | `120` | Agent minutes with no change to the tree before the watchdog acts; 0 is off ([guide](guide.md#watching-a-run-that-is-not-talking)). |
 | `"resumeAtLogon"` | `false` | `phasekit auto` registers a logon task that resumes the sequence after a reboot ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |
 | `"keepAwake"` | `false` | The machine does not sleep on its own while a sequence runs ([guide](guide.md#stopping-for-a-person-on-purpose-pauseafter)). |
+| `"pauseGroup"` | `[]` | The other projects (their folder or their `phasekit.json`, relative to this one) that `phasekit pause` and `resume` hold and lift with this one: the idle ones are paused first, the running one last, so a script that runs the projects one after the other does not start the next ([troubleshooting](troubleshooting.md#when-a-program-runs-phasekit-resume--nostart-and-pausegroup)). |

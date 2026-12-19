@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,6 +31,34 @@ class Account:
     name: str
     dir: str
     chosen: bool = False
+
+
+# What says which Claude accounts a sequence may use. A runner started again (resume, the
+# watchdog) gets the values the stopped one had, not those of the window that starts it: a
+# sequence limited to some accounts must not come back on all of them.
+ACCOUNT_VARIABLES = ("PHASEKIT_HOME", "PHASEKIT_CLAUDE_HOME", "CLAUDE_CONFIG_DIR")
+
+
+def account_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The ACCOUNT_VARIABLES set (and not empty) in `environ`, this process's by default."""
+    source = os.environ if environ is None else environ
+    return {name: source[name] for name in ACCOUNT_VARIABLES if source.get(name)}
+
+
+def recorded_environment(value: Any) -> dict[str, str] | None:
+    """The account variables a mark or a pause recorded; None when it recorded none (older files)."""
+    if not isinstance(value, dict):
+        return None
+    return {k: v for k, v in value.items() if k in ACCOUNT_VARIABLES and isinstance(v, str) and v}
+
+
+def with_account_environment(env: dict[str, str], recorded: dict[str, str] | None) -> dict[str, str]:
+    """`env` with the account variables replaced by the recorded ones; unchanged when none were recorded."""
+    if recorded is None:
+        return env
+    out = {k: v for k, v in env.items() if k not in ACCOUNT_VARIABLES}
+    out.update(recorded)
+    return out
 
 
 def account_state_file() -> str:

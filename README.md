@@ -103,6 +103,7 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | Command | What it does |
 |---|---|
 | `phasekit draft [-Text "…"]` | An interactive session that interviews you and writes the plan |
+| `phasekit draft -File <report>` | The plan from a report's issue index, unattended, checked that no issue is lost ([guide](docs/guide.md#a-plan-from-an-audit-phasekit-draft--file)) |
 | `phasekit init [-Force]` | Scaffold the plan, prompts, rules and `phasekit.json` from the templates |
 | `phasekit lint` | Check the plan mechanically: ledger, task sections, sequence, gates |
 | `phasekit doctor [-Live]` | Check what a sequence needs before it starts: CLIs, logins, models, gates, plan, clean tree |
@@ -113,7 +114,7 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | `phasekit finish <phase>` | Commit the work a lost conversation left on its branch |
 | `phasekit check <phase>` / `merge <phase>` | Are the merge preconditions met (changes nothing); verify, show the commits, merge into main |
 | `phasekit auto [-Detach] [-Push]` | Walk the sequence unattended: run, verify, merge, next |
-| `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation |
+| `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation. `resume -NoStart` only lifts the pause, for a script that runs `auto` itself; `"pauseGroup"` pauses several projects as one ([troubleshooting](docs/troubleshooting.md#when-a-program-runs-phasekit-resume--nostart-and-pausegroup)) |
 | `phasekit status [<phase>]` | Branch, dirty files, commits, the ledger against the git log |
 | `phasekit dashboard [-Watch]` | How far along, what is running, how much is left |
 | `phasekit forecast [-Json]` | When the sequence ends, with the five-hour and weekly limits |

@@ -190,6 +190,56 @@ def wait_for_log_count(text, count, seconds=60.0):
         time.sleep(0.1)
 
 
+DRAFT_MARKER = "You are turning a verified report into tasks of a phasekit plan."
+DRAFT_FIX_MARKER = "phasekit checked the plan you wrote and found these problems."
+
+
+def _insert_before_ledger(text):
+    """Into PLAN.md, before add_plan's "## 2. Ledger" chapter."""
+    with open("PLAN.md", encoding="utf-8") as f:
+        plan = f.read()
+    with open("PLAN.md", "w", encoding="utf-8", newline="\n") as f:
+        f.write(plan.replace("## 2. Ledger", text + "## 2. Ledger", 1))
+
+
+def fake_draft(kind, prompt, fake):
+    """
+    `phasekit draft -File <report>` (src/phasekit/report_draft.py): the session that turns a
+    report's issues into tasks. It covers every ID the prompt lists in a new task B.1 (ledger row
+    and autoSequence entry included), unless PK_DRAFT, a comma-separated list, says otherwise:
+      miss    the first session leaves the last ID out; the fix round puts it in "Not planned"
+      touch   every session also writes notes.txt, a file it may not change
+      commit  the first session commits; the fix round undoes the commit, keeping the changes
+    """
+    flags = list_env("PK_DRAFT")
+    ids_file = os.path.join(fake, "draft-ids.txt")
+    if kind == "draft":
+        ids = re.findall(r"^- `([^`]+)`", prompt, re.MULTILINE)
+        set_content(ids_file, "\n".join(ids))
+        covered = ids[:-1] if "miss" in flags else ids
+        _insert_before_ledger("## 1b. PHASE B - From the report\n\n### B.1 - Fix the report's issues\n\n"
+                              "**Problem.** %s.\n\n**Done when.** they are fixed.\n\n" % ", ".join(covered))
+        add_content("PLAN.md", "- [ ] B.1 fix the report's issues")
+        with open("phasekit.json", encoding="utf-8") as f:
+            cfg = json.load(f)
+        cfg["autoSequence"].append("B.1")
+        with open("phasekit.json", "w", encoding="utf-8", newline="\n") as f:
+            json.dump(cfg, f, indent=2)
+        if "commit" in flags:
+            git("add", "-A")
+            git("commit", "-q", "-m", "docs(plan): from the report")
+    else:
+        with open(ids_file, encoding="utf-8") as f:
+            ids = f.read().split()
+        if "miss" in flags and ids:
+            _insert_before_ledger("Not planned:\n\n- %s: out of scope.\n\n" % ids[-1])
+        if "commit" in flags:
+            git("reset", "-q", "--soft", "HEAD~1")
+    if "touch" in flags:
+        add_content("notes.txt", "a note")
+    return "Planned %d issue(s)." % len(ids)
+
+
 def main():
     setup_output()
     a = arguments()
@@ -255,6 +305,10 @@ def main():
 
     if has_arg(a, "--allowedTools"):
         kind = "arbiter" if re.search(r"You are the ARBITER", prompt, re.IGNORECASE) else "review"
+    elif DRAFT_MARKER in prompt:
+        kind = "draft"
+    elif DRAFT_FIX_MARKER in prompt:
+        kind = "draft-fix"
     elif has_arg(a, "--resume"):
         kind = "resume"
     else:
@@ -492,7 +546,9 @@ def main():
     if kind == "run" and env("PK_ASK") == "1" and count == 1 and not has_arg(a, "--resume"):
         kind = "ask"
 
-    if kind == "ask":
+    if kind in ("draft", "draft-fix"):
+        text = fake_draft(kind, prompt, fake)
+    elif kind == "ask":
         text = ("I stopped before changing anything.\n\n**Question for the owner.** The task's budget and "
                 "section 10 contradict each other. Option (a) or option (b)?")
     elif kind == "arbiter":

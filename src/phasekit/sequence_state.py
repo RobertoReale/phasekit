@@ -95,6 +95,8 @@ class RunnerState:
     here: bool
     alive: bool
     argv: list[str] | None = None
+    # The accounts it ran with (accounts.ACCOUNT_VARIABLES); None for a mark that has no record.
+    env: dict[str, str] | None = None
 
 
 # The ISO 8601 forms ConvertFrom-Json turns into a [datetime].
@@ -142,7 +144,7 @@ def runner_state(config: Config) -> RunnerState | None:
     try:
         import json
 
-        from phasekit.accounts import from_json_object
+        from phasekit.accounts import from_json_object, recorded_environment
 
         m = json.loads(_read_text(Path(file)), object_pairs_hook=from_json_object)
     except (OSError, ValueError):
@@ -171,11 +173,13 @@ def runner_state(config: Config) -> RunnerState | None:
     raw_argv = _prop(m, "argv")
     argv = list(raw_argv) if isinstance(raw_argv, list) and all(isinstance(a, str) for a in raw_argv) else None
     return RunnerState(pid=pid, target=ps_str(_prop(m, "target")), started=started,
-                       machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv)
+                       machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv,
+                       env=recorded_environment(_prop(m, "env")))
 
 
 def _set_runner_mark_unlocked(config: Config, target: str) -> None:
     """Build and atomically write `auto-running.json`; caller must hold `<runner_file>.lock`."""
+    from phasekit.accounts import account_environment
     from phasekit.lessons import to_json
 
     pid = os.getpid()
@@ -190,6 +194,8 @@ def _set_runner_mark_unlocked(config: Config, target: str) -> None:
         "machine": socket.gethostname(),
         "config": config.config_path,
         "argv": list(sys.argv),
+        # Which accounts it may use, for whatever starts it again (resume, the watchdog).
+        "env": account_environment(),
     }
     atomic_write_bytes(runner_file(config), to_json(mark).encode("utf-8", errors="replace"))
 

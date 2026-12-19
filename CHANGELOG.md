@@ -7,6 +7,31 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+### Added
+
+- **`phasekit resume -NoStart`** lifts the pause and starts nothing: the stale `index.lock`
+  and the marker go, the stopped target is handed on, and it prints the command to start
+  with. A script that runs `phasekit auto` itself, in the foreground, could not use `resume`,
+  which started a detached runner at once, in parallel with whatever the script ran next.
+- **`"pauseGroup"`**: the other projects that pause and resume with this one. `phasekit
+  pause` holds the idle ones first and stops the running one last, so a script that runs the
+  projects one after the other does not start the next one the moment the first stops; it
+  took one `pause` per project, the last one first. `resume` brings the group back as it was:
+  what was at work carries on, what was not running is only lifted.
+- **`phasekit draft -File <report>`** writes the plan from a report's issue index
+  (`ISSUE | <ID> | <P0..P3> | <where>`, as blindjury's judge writes it, or blindjury's
+  `issues.json`), unattended, and checks it: every issue quoted in a task or in a "Not
+  planned" list, `phasekit lint` clean, no other file changed, nothing committed, no ticked
+  row lost. A failed check goes back to the same conversation, three rounds at most.
+  `-Issues` covers only some IDs, or every issue of a place.
+
+### Fixed
+
+- **A resumed or restarted runner keeps the accounts it was started with.** The runner's
+  mark and the pause record `PHASEKIT_HOME`, `PHASEKIT_CLAUDE_HOME` and `CLAUDE_CONFIG_DIR`;
+  `resume` and the watchdog start the runner with them. A sequence limited to some accounts
+  came back, from an ordinary window, on every account, including ones that must not be used.
+
 ## [2.1.1] - 2026-12-18
 
 ### Changed

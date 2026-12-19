@@ -86,6 +86,9 @@ OPTIONS: tuple[Option, ...] = (
     Option("Live", "switch"),
     Option("All", "switch"),
     Option("DateFormat", "string"),
+    # The Python version's own.
+    Option("NoStart", "switch"),
+    Option("Issues", "string"),
 )
 
 _BY_PWSH_NAME: dict[str, Option] = {o.name.lower(): o for o in OPTIONS}
@@ -307,17 +310,24 @@ def run_pause(args: argparse.Namespace) -> int:
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
+    if cfg.pause_group:
+        return resilience_module.invoke_group_pause(cfg)
     return resilience_module.invoke_pause(cfg)
 
 
 def run_resume(args: argparse.Namespace) -> int:
-    """`resume` (Invoke-Resume): lift the pause and start the sequence again, detached."""
+    """
+    `resume` (Invoke-Resume): lift the pause and start the sequence again, detached. -NoStart
+    only lifts the pause, for a program that runs `phasekit auto` itself.
+    """
     from phasekit import resilience as resilience_module
 
     cfg = load_or_throw(args)
     if cfg is None:
         return 1
-    return resilience_module.invoke_resume(cfg)
+    if cfg.pause_group:
+        return resilience_module.invoke_group_resume(cfg, start=not args.no_start)
+    return resilience_module.invoke_resume(cfg, start=not args.no_start)
 
 
 def run_detached(args: argparse.Namespace, word: str) -> int:
@@ -1059,9 +1069,26 @@ def run_init(args: argparse.Namespace) -> int:
 
 
 def run_draft(args: argparse.Namespace) -> int:
-    """Invoke-Draft: an interactive session that writes the plan; -DryRun shows its prompt."""
+    """
+    Invoke-Draft: an interactive session that writes the plan; -DryRun shows its prompt. With
+    -File <report>, an unattended session turns the report's issues (-Issues: which ones) into
+    tasks, and phasekit checks that none is lost (report_draft.py).
+    """
     from phasekit import scaffold as scaffold_module
 
+    if args.file:
+        from phasekit import report_draft
+
+        try:
+            return report_draft.run_report_draft(
+                args.file, args.issues, args.text, config=args.config, model=args.model, effort=args.effort,
+                dry_run=args.dry_run, root=scaffold_module.install_root())
+        except report_draft.DraftError as exc:
+            throw(str(exc))
+            return 1
+    if args.issues:
+        throw("-Issues names the issues of a report: give the report with -File")
+        return 1
     try:
         text, code = scaffold_module.run_draft(args.text, args.dry_run)
     except scaffold_module.ScaffoldError as exc:

@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import IO, Any
 
+from phasekit import accounts as accounts_module
 from phasekit import agent as agent_module
 from phasekit import config as config_module
 from phasekit import orphans as orphans_module
@@ -102,6 +103,14 @@ class PauseState:
     argv: list[str] | None = None
     # Why it stopped when the sequence paused itself ("pauseAfter"); empty for `phasekit pause`.
     reason: str = ""
+    # The accounts the paused runner had (accounts.ACCOUNT_VARIABLES): what its resume gets.
+    # None when the marker records none: a pause written before they were recorded.
+    env: dict[str, str] | None = None
+
+    @property
+    def was_running(self) -> bool:
+        """A runner was at work when the sequence paused: its resume has something to carry on."""
+        return bool(self.argv or self.command)
 
 
 def pause_state(config: Config) -> PauseState | None:
@@ -130,6 +139,7 @@ def pause_state(config: Config) -> PauseState | None:
         config_module.ps_str(p.get("command")),
         argv=argv,
         reason=config_module.ps_str(p.get("reason")),
+        env=accounts_module.recorded_environment(p.get("env")),
     )
 
 
@@ -139,10 +149,12 @@ def set_pause_state(
     command: str,
     reason: str = "",
     argv: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> None:
     """
     Set-PauseState: `[ordered]@{ since; target; command } | ConvertTo-Json | Set-Content`, and
-    the reason when the sequence paused itself (the pwsh version reads the marker and ignores it).
+    the reason when the sequence paused itself (the pwsh version reads the marker and ignores it),
+    and the accounts the runner had, when known.
     """
     from phasekit.lessons import to_json
 
@@ -153,6 +165,8 @@ def set_pause_state(
         state["reason"] = reason
     if argv:
         state["argv"] = list(argv)
+    if env is not None:
+        state["env"] = dict(env)
     with open(file, "wb") as f:
         f.write(to_json(state).encode("utf-8", errors="replace"))
 
@@ -534,7 +548,7 @@ def invoke_pause(cfg: Config) -> int:
     write_host("")
 
     if runner is not None and runner.alive:
-        set_pause_state(cfg, runner.target, _pause_command(runner), argv=runner.argv)
+        set_pause_state(cfg, runner.target, _pause_command(runner), argv=runner.argv, env=runner.env)
         stop_process_tree(runner.pid)
         # A command the agent sent to the background hangs from a shell that has already exited,
         # so the tree above never reached it - and it keeps the ports the next gate needs.
@@ -630,11 +644,39 @@ def _scheduled_resume_task(cfg: Config, task: str = RESUME_TASK) -> bool:
     ) or target in os.path.normcase(args_text)
 
 
-def invoke_resume(cfg: Config) -> int:
+def _assignments(values: dict[str, str]) -> str:
+    """`NAME=value` for each variable, an unset one as `NAME` (not set), for a message."""
+    return ", ".join(f"{name}={values[name]}" if values.get(name) else f"{name} not set"
+                     for name in accounts_module.ACCOUNT_VARIABLES)
+
+
+def _other_accounts(pause: PauseState | None) -> bool:
+    """The paused runner had other accounts than this window has."""
+    return (pause is not None and pause.env is not None
+            and pause.env != accounts_module.account_environment())
+
+
+def lift_pause(cfg: Config, pause: PauseState | None) -> None:
+    """
+    What a resume does before it starts anything: a stale .git/index.lock removed, the target
+    the pause stopped at work handed to the next runner (`take_resumed_target`), so that its
+    conversation is resumed even when nothing it did shows on the branch, and the marker gone.
+    """
+    if remove_stale_git_lock(cfg.code_dir):
+        write_host("  Removed a .git/index.lock left by the stopped run.")
+    if pause is not None and pause.target:
+        with contextlib.suppress(OSError), open(resumed_target_file(cfg), "w", encoding="utf-8") as f:
+            f.write(pause.target + "\n")
+    _remove(pause_file(cfg))
+
+
+def invoke_resume(cfg: Config, start: bool = True) -> int:
     """
     Invoke-Resume: ends a pause and starts the sequence again, detached. The target it stopped
     on is picked up the way `auto` picks up any unfinished one: its conversation, resumed over
-    the work on its branch.
+    the work on its branch. With `start` False (`-NoStart`) only the pause is lifted: a program
+    that runs `phasekit auto` itself, in its own time, starts it, and that target still keeps
+    its conversation.
     """
     write_host("")
     runner = runner_state(cfg)
@@ -644,19 +686,36 @@ def invoke_resume(cfg: Config) -> int:
         return 0
 
     pause = pause_state(cfg)
-    if remove_stale_git_lock(cfg.code_dir):
-        write_host("  Removed a .git/index.lock left by the stopped run.")
-    # The runner this starts reads which target the pause stopped at work, so that target's
-    # conversation is resumed even when nothing it did shows on the branch.
-    if pause is not None and pause.target:
-        with contextlib.suppress(OSError), open(resumed_target_file(cfg), "w", encoding="utf-8") as f:
-            f.write(pause.target + "\n")
-    _remove(pause_file(cfg))
-
-    # Through the logon task when there is one for this sequence: it parents the runner to the
-    # scheduler, so the run survives the terminal - and the session - that typed this.
-    task = next((t for t in (resume_task_name(cfg), RESUME_TASK) if _scheduled_resume_task(cfg, t)), None)
+    lift_pause(cfg, pause)
     saved_rest = _argv_rest(pause.argv) if pause is not None else []
+
+    if not start:
+        if pause is None:
+            write_host("  The sequence was not paused: there was no pause to lift.")
+        else:
+            where = f" {pause.target} carries on in its own conversation." if pause.target else ""
+            command = (subprocess.list2cmdline(["phasekit", *saved_rest])
+                       if saved_rest[:1] and saved_rest[0].lower() == "auto" else "phasekit auto")
+            write_host(f"  The pause is lifted; nothing was started.{where}")
+            write_host(f"  Start it with:  {command}")
+            if _other_accounts(pause):
+                assert pause is not None and pause.env is not None
+                write_host("  It ran with other accounts than this window has. Start it with the same:")
+                write_host(f"    {_assignments(pause.env)}")
+        write_host("")
+        return 0
+
+    # The runner gets the accounts the paused one had, not this window's: a sequence limited
+    # to some accounts must not come back on all of them.
+    own_accounts = _other_accounts(pause)
+    if own_accounts:
+        assert pause is not None and pause.env is not None
+        write_host(f"  The paused runner's accounts carry on: {_assignments(pause.env)}")
+    # Through the logon task when there is one for this sequence: it parents the runner to the
+    # scheduler, so the run survives the terminal - and the session - that typed this. Not when
+    # the accounts differ from this window's: the task starts the runner with its own.
+    task = None if own_accounts else next(
+        (t for t in (resume_task_name(cfg), RESUME_TASK) if _scheduled_resume_task(cfg, t)), None)
     if task is not None:
         _run_quiet(["schtasks", "/Run", "/TN", task])
         how = f"the {task} task"
@@ -669,7 +728,7 @@ def invoke_resume(cfg: Config) -> int:
         if other:
             write_host("  The paused runner was the pwsh implementation's: this one carries on, with its arguments.")
         exe, extra = interpreter()
-        env = dict(os.environ, **extra)
+        env = accounts_module.with_account_environment(dict(os.environ, **extra), pause.env)
         env["PHASEKIT_DETACHED"] = "1"
         start_hidden(exe, arguments, env)
         how = "the command the paused runner was started with"
@@ -697,6 +756,103 @@ def invoke_resume(cfg: Config) -> int:
     write_host("  Check  phasekit status  in a minute; the journal is logs/auto-progress.log.")
     write_host("")
     return 1
+
+
+# ---------------------------------------------------------------------------
+# A group of projects that pause and resume together ("pauseGroup")
+# ---------------------------------------------------------------------------
+#
+# A program that runs `phasekit auto` in one project after the other moves on to the next one
+# as soon as the running one stops: paused alone, the running project hands the turn to the
+# next, which starts. The group's pause holds every project first, so the next one finds its
+# pause, and stops the one at work last.
+
+GROUP_LIMIT = 50
+
+
+def pause_group(cfg: Config) -> tuple[list[Config], list[str]]:
+    """
+    This project and every project its "pauseGroup" names, theirs included, each once, this
+    one first; and the problems of the entries that could not be read.
+    """
+    def key(path: str) -> str:
+        return os.path.normcase(os.path.abspath(path))
+
+    members, problems = [cfg], []
+    seen = {key(cfg.config_path)}
+    queue = list(cfg.pause_group)
+    while queue and len(members) < GROUP_LIMIT:
+        path = queue.pop(0)
+        if key(path) in seen:
+            continue
+        seen.add(key(path))
+        try:
+            member = config_module.load_config(path)
+        except config_module.ConfigError as exc:
+            problems.append(f"{path}: {exc}")
+            continue
+        members.append(member)
+        queue += member.pause_group
+    return members, problems
+
+
+def _member_name(cfg: Config) -> str:
+    return os.path.basename(cfg.config_dir.rstrip("\\/")) or cfg.config_dir
+
+
+def _report_problems(problems: list[str]) -> None:
+    for problem in problems:
+        write_host(f"  Not reached (pauseGroup): {problem}")
+
+
+def invoke_group_pause(cfg: Config) -> int:
+    """`phasekit pause` with a "pauseGroup": every project of the group, the running ones last."""
+    members, problems = pause_group(cfg)
+
+    def running(member: Config) -> bool:
+        state = runner_state(member)
+        return state is not None and state.alive
+
+    order = sorted(members, key=running)  # stable: the idle ones first, each group in its order
+    write_host("")
+    write_host(f"  Pausing {len(members)} projects of the group ({', '.join(_member_name(m) for m in members)}).")
+    for member in order:
+        write_host("")
+        write_host(f"  == {_member_name(member)}  ({member.config_path})")
+        invoke_pause(member)
+    _report_problems(problems)
+    return 1 if problems else 0
+
+
+def invoke_group_resume(cfg: Config, start: bool = True) -> int:
+    """
+    `phasekit resume` with a "pauseGroup": the group as it was when it paused. A project that was
+    at work carries on, detached (with -NoStart, it is only lifted); one that was not running has
+    its pause lifted and is not started, so a program that runs the projects one after the other
+    starts each when its turn comes.
+    """
+    members, problems = pause_group(cfg)
+    codes = []
+    write_host("")
+    write_host(f"  Resuming {len(members)} projects of the group ({', '.join(_member_name(m) for m in members)}).")
+    for member in members:
+        pause = pause_state(member)
+        runner = runner_state(member)
+        write_host("")
+        write_host(f"  == {_member_name(member)}  ({member.config_path})")
+        if pause is None and not (runner is not None and runner.alive):
+            write_host("  Not paused.")
+            write_host("")
+        elif pause is not None and start and not pause.was_running:
+            lift_pause(member, pause)
+            where = f" at {pause.target}" if pause.target else ""
+            write_host(f"  The pause{where} is lifted; nothing was started: it was not running when it paused.")
+            write_host("  When its turn comes:  phasekit auto")
+            write_host("")
+        else:
+            codes.append(invoke_resume(member, start=start))
+    _report_problems(problems)
+    return 1 if problems or any(codes) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -786,6 +942,19 @@ WATCHDOG_DESCRIPTION = ("Restarts a phasekit sequence whose runner was killed. I
                         "stopped on purpose.")
 
 
+@contextlib.contextmanager
+def _environment(env: dict[str, str]) -> Any:
+    """This process's environment replaced by `env` for a while: what a detached child inherits."""
+    saved = dict(os.environ)
+    os.environ.clear()
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
 def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: int) -> int:
     """`watchdog.ps1 -Once`: one check now, what the scheduled task runs."""
     verdict = watchdog_check(cfg, max_restarts, window_minutes)
@@ -808,7 +977,10 @@ def watchdog_once(cfg: Config, push: bool, max_restarts: int, window_minutes: in
         argv += ["-Detach", "-NoFollow", "-Config", cfg.config_path]
         from phasekit import cli
 
-        code = cli.main(argv)
+        # The killed runner's accounts, not the scheduled task's: the mark it left records them.
+        dead = runner_state(cfg)
+        with _environment(accounts_module.with_account_environment(dict(os.environ), dead.env if dead else None)):
+            code = cli.main(argv)
         if code != 0:
             err_line = f"{stamp}  restart failed (exit {code})"
             write_host(err_line)

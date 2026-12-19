@@ -51,7 +51,7 @@ CONFIG_KEYS = frozenset({
     "verify", "dateFormat", "shell", "permissionMode", "stallMinutes", "noProgressMinutes", "escalationTimeoutHours",
     "notifyUrl", "lessonsMax", "lessonsMaxChars", "reviewModel", "reviewEffort", "arbiterModel",
     "arbiterEffort", "tiers", "limitFallback", "fixRounds", "planSections", "planReferenceLabel",
-    "usageLimit", "autoCompact", "gates", "autoSequence",
+    "usageLimit", "autoCompact", "gates", "autoSequence", "pauseGroup",
     # An editor's schema reference is not a setting, and not a typo.
     "$schema",
 })
@@ -173,6 +173,9 @@ class Config:
     review_models: list[str] = field(default_factory=lambda: ["opus"])
     gates: list[Any] = field(default_factory=list)
     auto_sequence: list[Any] = field(default_factory=list)
+    # The phasekit.json of the other projects that `phasekit pause` and `resume` hold and lift
+    # together with this one ("pauseGroup"), absolute.
+    pause_group: list[str] = field(default_factory=list)
     # What the file holds that phasekit does not read as written (a misspelt key, "false" in
     # quotes): not errors, since the run would work, but `phasekit lint` warns of each.
     key_warnings: list[str] = field(default_factory=list)
@@ -334,8 +337,15 @@ def config_from_dict(raw: dict[str, Any], path: str) -> Config:
         if not _is_rooted(value):
             value = os.path.join(config_dir, value)
         setattr(cfg, attr, os.path.abspath(value))
+    cfg.pause_group = [_group_member(config_dir, entry) for entry in cfg.pause_group]
     cfg.key_warnings = key_warnings(raw)
     return cfg
+
+
+def _group_member(config_dir: str, entry: str) -> str:
+    """A "pauseGroup" entry as the absolute path of a phasekit.json: a folder names the one in it."""
+    path = os.path.abspath(entry if _is_rooted(entry) else os.path.join(config_dir, entry))
+    return os.path.join(path, CONFIG_NAME) if not path.lower().endswith(".json") else path
 
 
 def _unknown_key(key: str, known: frozenset[str], where: str) -> str:
@@ -395,6 +405,12 @@ def _read_settings(cfg: Config, raw: dict[str, Any]) -> None:
         if chosen is None:
             raise _fail(f"\"permissionMode\" is '{given}'. It must be \"bypassPermissions\" or \"auto\".")
         cfg.permission_mode = chosen
+    if "pauseGroup" in raw and raw["pauseGroup"] is not None:
+        entries = _as_list(raw["pauseGroup"])
+        if not all(isinstance(e, str) and e.strip() for e in entries):
+            raise _fail("\"pauseGroup\" must be a list of paths: the folders (or the phasekit.json) of the "
+                        "other projects that pause and resume with this one.")
+        cfg.pause_group = [e.strip() for e in entries]
 
 
 def _read_numbers(cfg: Config, raw: dict[str, Any]) -> None:

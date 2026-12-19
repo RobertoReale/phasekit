@@ -34,6 +34,8 @@ and writes the stream-json the runner reads.
 | `run` | no `--resume` | writes `work.txt`, ticks `A.1` in `PLAN.md`, commits. The Python fake, on the `plan/phase-<target>` branch of any other target, writes `work-<target>.txt` and ticks that target instead, so a sequence of several targets has something to commit for each (`tests/contract/test_auto.py`, PLAN.md 4.7) |
 | `resume` | `--resume <id>` | a fix round: on the call `PK_FIX_AT` names, writes `good.txt` and commits |
 | `review` | `--allowedTools` | answers the next verdict from `PK_REVIEWS` |
+| `draft` | the prompt of `phasekit draft -File` (`report_draft.MARKER`) | covers every issue ID the prompt lists in a new task `B.1`, with its ledger row and `autoSequence` entry; `PK_DRAFT` changes that |
+| `draft-fix` | the problems `draft -File` sends back (`report_draft.FIX_MARKER`) | puts right what `PK_DRAFT` made the `draft` call do wrong |
 | `arbiter` | `--allowedTools`, and the prompt says "You are the ARBITER" | answers as `PK_ARBITER` says |
 
 **agy**
@@ -75,6 +77,7 @@ has when its Google login holds (`OAuth: authenticated successfully as ...`), or
 | `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
 | `PK_CRASH` | claude | `1`: the first run dies, exit 1, with nothing done and nothing said; `dirty`: after writing `work.txt`, uncommitted |
 | `PK_SESSION_ID` | claude | `<id>`: a new conversation gets this session id instead of a random one |
+| `PK_DRAFT` | claude | for `draft -File`, comma-separated: `miss` (the first session leaves the last ID out, the fix round lists it under "Not planned"), `touch` (every session writes `notes.txt`, a file it may not change), `commit` (the first session commits, the fix round undoes it) |
 | `PK_DEAD_SESSION` | claude | `1`: every resume prints `No conversation found with session ID: <id>` and exits 1 |
 | `PK_TRANSIENT` | claude | `<text>`: the first run ends on an `error_during_execution` result with that text, exit 1 |
 | `PK_STALL` | claude (Python fake only) | the first run goes quiet: `hang` (no output), `idle` (Antigravity's idle line, then none), each for `PK_STALL_SECONDS` (default 300); `talk`: a status line a second, for `PK_STALL_SECONDS` (default 6); `killhost` (Windows): stops the console hosts of the runner named in the temporary repository's mark, once that runner's command line names the repository, then hangs like `hang`. Then it does its work |

@@ -449,6 +449,37 @@ implementation started (pwsh's `-File ...\phasekit.ps1`, Python's `-m phasekit`)
 the implementation that typed `resume`, with the same phasekit arguments, and resume says so:
 a project can switch implementation while paused.
 
+The resumed runner gets the accounts the paused one had: the runner records
+`PHASEKIT_HOME`, `PHASEKIT_CLAUDE_HOME` and `CLAUDE_CONFIG_DIR` in its mark, and the pause
+copies them into `auto-paused.json`. A sequence started with those variables pointing at a
+folder that holds only some of the accounts comes back on the same ones, whatever window
+`resume` is typed in, and resume says so; when they differ from that window's, it starts the
+runner itself rather than through the logon task, which would start it with its own. The
+watchdog restarts a killed runner with that runner's accounts too.
+
+### When a program runs phasekit: `resume -NoStart` and `"pauseGroup"`
+
+A script that runs `phasekit auto` in the foreground, in one project after the other, cannot
+use a plain `resume`: it starts a detached runner at once, in parallel with whatever the script
+runs next. `phasekit resume -NoStart` only lifts the pause (the lock, the marker, the target
+handed on) and prints the command to start it with; the script's own `phasekit auto` then
+carries the stopped target on in its conversation, as a resumed runner would.
+
+Pausing such a script one project at a time has to be done in reverse order: as soon as the
+running project stops, the script moves on to the next one, which must already be paused.
+`"pauseGroup"` in `phasekit.json` lists the other projects (their folder, or their
+`phasekit.json`, relative to this one) that pause and resume with it:
+
+```json
+"pauseGroup": ["../efficient_study"]
+```
+
+`phasekit pause` in any of them then holds the projects that are not running first and stops
+the running one last. `phasekit resume` resumes the group as it was: a project that was at
+work carries on, detached; one that was not running has its pause lifted and is not started,
+for the script to start when its turn comes. `-NoStart` lifts every one and starts none. The
+groups of the projects named are followed too, so the list can be written in one project only.
+
 Closing the lid *without* pausing usually survives too — a dropped connection is resumed,
 and a usage-limit wait is measured against the wall clock — but a gate that was halfway
 through a browser suite fails on its own timeouts, and the agent then spends a turn

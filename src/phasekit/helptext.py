@@ -7,6 +7,8 @@ phasekit — plan-driven, unattended agent runs
 
   phasekit init [-Force]           scaffold PLAN.md, PROMPTS.md, phasekit.json here
   phasekit draft [-Text "..."]     an interactive session that interviews you and writes the plan
+  phasekit draft -File <report>    the plan from a report's issue index, unattended, checked that
+                 [-Issues IDs]     no issue is lost; -Issues: only these IDs or places (Python version)
   phasekit lint                    check the plan mechanically: ledger, sections, sequence, gates
   phasekit doctor [-Live]          check what a sequence needs before it starts: CLIs, logins, models
   phasekit models                  which model and effort each target runs on, and why
@@ -36,6 +38,7 @@ phasekit — plan-driven, unattended agent runs
   phasekit lessons drop <id>       retire one by hand (-Text gives the reason)
   phasekit pause                   stop the sequence now; nothing restarts it until resume
   phasekit resume                  carry on where the pause stopped, same conversation
+  phasekit resume -NoStart         lift the pause only; phasekit auto starts it (Python version)
   phasekit version                 which phasekit, python and OS this is; quote it in a bug report
 
 Options
