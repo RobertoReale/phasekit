@@ -7,6 +7,16 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-19
+
+### Fixed
+
+- **A wait with every account spent says when it really ends.** With `switchAccounts`, the
+  wait ends when another account comes back, often hours before the one the run waits on, but
+  the journal, the dashboard and `phasekit status` gave only that one's reset: "resuming at
+  ~18:52" for a run that carried on at 15:30 under another account, which read as three hours
+  lost. They now name the account back first and when (`resumes ~15:30 under ...`).
+
 ## [2.2.0] - 2026-12-19
 
 ### Added
@@ -444,7 +454,8 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/RobertoReale/phasekit/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/RobertoReale/phasekit/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/RobertoReale/phasekit/compare/v2.0.0...v2.1.0

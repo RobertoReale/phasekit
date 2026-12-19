@@ -467,6 +467,31 @@ def test_a_run_waiting_out_a_usage_limit_says_when_it_resumes(sandbox, phasekit)
     assert "the run at A.2 waits out a usage limit, resuming ~10/06/2026 11:15" in status, status
 
 
+@pytest.mark.area("forecast", "limits", "runs")
+def test_a_wait_that_another_account_ends_says_when_and_under_which(sandbox, phasekit):
+    # Every account spent: main's reset at 11:15, but b is back at 10:45 and the run carries on
+    # under it then. Python version only.
+    repo, logs = dashboard_repo(sandbox)
+    for d, email in ((".claude", "ada@example.com"), (".claude-b", "bob@example.com")):
+        write(phasekit.home / "accounts" / d / ".credentials.json", "{}")
+        write(phasekit.home / "accounts" / d / ".claude.json",
+              '{"oauthAccount": {"accountUuid": "u-%s", "emailAddress": "%s"}}' % (d, email))
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "main",
+                                               "until": "2026-06-10T11:15:00", "switchTo": "b",
+                                               "switchAt": "2026-06-10T10:45:00", "pid": os.getpid(),
+                                               "machine": socket.gethostname()})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  now "))
+    assert lines[at + 1] == ("            usage limit on ada@example.com: resumes ~10/06/2026 10:45 under "
+                             "bob@example.com (in 15m)"), out
+    code, status = render(phasekit, "status", env=frozen())
+    assert code == 0, status
+    assert "the run at A.2 waits out a usage limit, resuming ~10/06/2026 10:45 under account b" in status, status
+
+
 @pytest.mark.area("forecast", "runs")
 def test_a_wait_marker_left_by_a_process_that_is_gone_is_ignored(sandbox, phasekit):
     # A runner killed mid-wait leaves its marker: nothing waits any more.

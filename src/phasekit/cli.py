@@ -435,8 +435,9 @@ def run_status(args: argparse.Namespace) -> int:
         out.append(f'  waiting   : for your answer at {wait.target}:  phasekit reply {wait.target} -Text "..."')
     elif wait is not None:
         why = "a usage limit" if wait.kind == "limit" else "a dropped connection"
-        until = forecast_module.invariant(wait.until, fmts.stamp)
-        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{until}")
+        until = forecast_module.invariant(wait.resumes(), fmts.stamp)
+        under = f" under account {wait.switch_to}" if wait.resumes() != wait.until else ""
+        out.append(f"  waiting   : the run at {wait.target} waits out {why}, resuming ~{until}{under}")
     out += ["  How far along, and how much longer:  phasekit dashboard", ""]
     write_stdout("\n".join(out) + "\n")
     return 0

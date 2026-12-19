@@ -344,15 +344,22 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
                 f'            answer by {until}:  phasekit reply {w.target} -Text "..."',
                 f"            the question: {gates_module.join_path(frame.log_dir, 'auto-waiting.txt')}"]
     elif w.kind == "limit":
-        on = ""
-        if w.account:
+        on = under = ""
+        if w.account or w.switch_to:
             try:
                 labels = accounts_module.account_labels(accounts_module.claude_accounts())
             except Exception:
                 labels = plan_module.CaseInsensitiveDict()
-            on = f" on {labels.get(w.account) or w.account}"
+            if w.account:
+                on = f" on {labels.get(w.account) or w.account}"
+            if w.resumes() != w.until:
+                under = f" under {labels.get(w.switch_to) or w.switch_to}"
+                at = w.resumes()
+                left = max(0.0, (at - frame.now.replace(tzinfo=None)).total_seconds() / 60)
+                until = forecast_module.invariant(
+                    at, fmts.wait_other_day if at.date() != frame.now.date() else fmts.wait_same_day)
         out += [f"  now       {w.target:<6}{label:<44}waiting for a reset",
-                f"            usage limit{on}: resumes ~{until} (in {usage_module.format_duration(left)})"]
+                f"            usage limit{on}: resumes ~{until}{under} (in {usage_module.format_duration(left)})"]
     else:
         out += [f"  now       {w.target:<6}{label:<44}waiting to retry",
                 f"            the connection dropped: resumes ~{until} (in {usage_module.format_duration(left)})"]

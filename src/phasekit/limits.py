@@ -934,6 +934,7 @@ class _Retries:
         """
         cfg = self.cfg
         wait_account = ""
+        switch_to, switch_at = "", None
         watch_claude = (reason != "transient" and LIMITS.watch_claude_accounts
                         and not ieq(agent.AGENT.backend, "claude"))
         if reason == "transient":
@@ -951,7 +952,20 @@ class _Retries:
             # Only a spent Claude allowance is worth leaving for another account; agy's quota
             # is not a Claude account's.
             wait_account = accounts.active_account().name if ieq(agent.AGENT.backend, "claude") else ""
-            if wait_account and len(accounts.claude_accounts()) > 1:
+            # With switchAccounts the wait ends when another account comes back, often hours
+            # before this one: say which and when (2026-12-19: "resuming ~18:52" was read as
+            # three hours lost; the run carried on at 15:30 under the account back first).
+            back = None
+            if wait_account and ps_truthy(cfg.switch_accounts):
+                with contextlib.suppress(Exception):
+                    back = accounts.soonest_back(wait_account)
+                if back is not None and back[1] >= datetime.now() + timedelta(minutes=wait):
+                    back = None
+            if back is not None:
+                switch_to, switch_at = back[0].name, back[1]
+                note += (f" Every other account is spent too; account {switch_to} is back first: the run "
+                         f"carries on under it at ~{switch_at:%d/%m/%Y %H:%M}.")
+            elif wait_account and len(accounts.claude_accounts()) > 1:
                 note += " Or carry on now under another account:  phasekit account next"
         # And into the journal, where a person looks first: a wait the machine slept through
         # (2026-11-19) had no line there, and read as a runner that had stopped without a word.
@@ -963,10 +977,14 @@ class _Retries:
             # What the dashboard reads: a run waiting out a limit writes nothing for a long
             # while, and would read as a target gone quiet.
             os.makedirs(cfg.log_dir, exist_ok=True)
+            body: dict[str, object] = {"target": self.phase, "reason": reason, "account": wait_account,
+                                       "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
+                                       "machine": socket.gethostname()}
+            if switch_at is not None:
+                body["switchTo"] = switch_to
+                body["switchAt"] = switch_at.isoformat(timespec="seconds")
             with open(marker, "w", encoding="utf-8", newline="") as f:
-                f.write(json.dumps({"target": self.phase, "reason": reason, "account": wait_account,
-                                    "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
-                                    "machine": socket.gethostname()}) + "\n")
+                f.write(json.dumps(body) + "\n")
         set_machine_awake()
         LIMITS.claude_account_back = ""
         try:

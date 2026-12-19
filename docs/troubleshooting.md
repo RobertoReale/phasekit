@@ -564,7 +564,10 @@ looks again every minute. Choosing another account by hand ends the wait; so doe
 login in the waited-on account's directory (its record was about the old login). With
 `"switchAccounts": true` it also looks at every other account, and one whose record no longer
 applies (a new login, or a reset that has passed) is switched to at once, with a line in the
-journal: `account main is usable again - switched to it, the wait on b ends`. Two account
+journal: `account main is usable again - switched to it, the wait on b ends`. When every
+account is spent, the wait says which one comes back first and when (`account d is back
+first: the run carries on under it at ~15:30`), and the dashboard's `now` and `phasekit
+status` give that time, not the reset of the account the run waits on. Two account
 directories logged into the same subscription share one allowance, so switching between
 them gains nothing; `phasekit doctor` warns about that. The Python version acts on it too:
 a limit met under one directory sets aside every directory holding the same login, a switch

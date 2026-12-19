@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 # The same value as `version` in pyproject.toml (tests/unit/test_version_unit.py).
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 CONFIG_NAME = "phasekit.json"
 

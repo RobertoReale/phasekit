@@ -563,6 +563,30 @@ def used_shares(accounts: list[Account]) -> dict[str, float]:
             for a in accounts}
 
 
+def soonest_back(exclude: str, home_dir: str | None = None) -> tuple[Account, datetime] | None:
+    """
+    Of the other accounts, all known to be spent, the one whose allowance comes back first, and
+    when: where a run waiting out `exclude`'s limit will carry on with switchAccounts, since its
+    wait looks at them every minute. None when one is usable already, or none is known. An
+    account holding `exclude`'s login is left out: it comes back with it. Python version only.
+    """
+    accounts = claude_accounts(home_dir)
+    limits = read_account_limits(accounts)
+    logins = _logins(accounts)
+    shared = logins.get(exclude, "")
+    now = datetime.now()
+    best: tuple[Account, datetime] | None = None
+    for a in accounts:
+        if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
+            continue
+        until = limits.get(a.name)
+        if until is None or until <= now:
+            return None
+        if best is None or until < best[1]:
+            best = (a, until)
+    return best
+
+
 # A reading younger than this is trusted when switching; an older one is read again first. The
 # dashboard marks a reading old at the same age (forecast.STALE_READING_MINUTES).
 LIVE_READING_MINUTES = 15

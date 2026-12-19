@@ -22,6 +22,7 @@ end it, with `phasekit account b` (docs/port-notes.md, 2.5).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -496,6 +497,42 @@ def test_a_spent_week_is_waited_out_until_its_reset_not_retried_on_the_fixed_int
     assert m is not None, phase_logs(state)
     # Three days and two minutes, less the seconds between the fake's clock and the runner's.
     assert 3 * 1440 <= int(m.group(1)) <= 3 * 1440 + 2, m.group(0)
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_wait_with_every_account_spent_says_which_comes_back_first(empty_repo, phasekit, state):
+    """
+    Measured on 2026-12-19: b spent until 18:52, every other account until 15:30. The run said
+    "resuming at ~18:52" and carried on at 15:30 under d: the dashboard read as three hours
+    lost. The wait now names the account back first and when, and the dashboard shows that.
+    Python version only.
+    """
+    add_plan(empty_repo, {"switchAccounts": True}, good=True)
+    add_accounts(phasekit)
+    assert phasekit("account", "main").code == 0
+    back = datetime.now(timezone.utc) + timedelta(seconds=90)
+    write(phasekit.home / "account-limits.json", json.dumps({"b": {"until": back.isoformat(), "login": None}}))
+    marker = state.log_dir / "auto-limit-wait.json"
+    result = {}
+    runner = threading.Thread(target=lambda: result.update(r=auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude",
+                                                                  **SHORT_POLLS)))
+    runner.start()
+    deadline = time.monotonic() + 300
+    seen: dict = {}
+    while runner.is_alive() and time.monotonic() < deadline and not seen:
+        with contextlib.suppress(OSError, ValueError):
+            seen = json.loads(marker.read_text(encoding="utf-8"))
+        time.sleep(0.2)
+    assert seen.get("switchTo") == "b", seen
+    at = datetime.fromisoformat(seen["switchAt"])
+    assert abs((at.astimezone(timezone.utc) - back).total_seconds()) < 2, seen
+    assert journal_has(state, "account b is back first: the run carries on under it at"), state.journal()
+    runner.join(timeout=600)
+    assert not runner.is_alive()
+    r = result["r"]
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert accounts_used(phasekit) == [".claude", ".claude-b"], accounts_used(phasekit)
 
 
 @pytest.mark.area("streams", "runs", "sequence")

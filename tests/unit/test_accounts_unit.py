@@ -365,6 +365,25 @@ def test_a_reading_that_fails_leaves_the_choice_as_it_was(four_accounts: Path, m
     assert a is not None and a.name == "d"
 
 
+def test_the_account_back_first_is_named_only_when_every_one_is_spent(four_accounts: Path) -> None:
+    from datetime import datetime, timedelta
+
+    now = datetime.now()
+    accounts_module.set_account_limited("main", now + timedelta(hours=3))
+    accounts_module.set_account_limited("b", now + timedelta(minutes=50))
+    accounts_module.set_account_limited("c", now + timedelta(minutes=25))
+    assert accounts_module.soonest_back("main") is None, "d is usable: the run switches, it does not wait"
+    accounts_module.set_account_limited("d", now + timedelta(minutes=40))
+    back = accounts_module.soonest_back("main")
+    assert back is not None and back[0].name == "c"
+    # c holds main's login now: it comes back with main, so it is no way out.
+    for folder in (".claude", ".claude-c"):
+        (four_accounts / "accounts" / folder / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": "shared"}}), encoding="utf-8")
+    back = accounts_module.soonest_back("main")
+    assert back is not None and back[0].name == "d"
+
+
 def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     accounts_module._CREATED_ACCOUNT_DIRS.clear()
     monkeypatch.setattr(os.path, "normcase", lambda p: p)
