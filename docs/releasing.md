@@ -8,8 +8,10 @@ tags; no agent tags, pushes or uploads (AGENT-RULES, rule 8).
 
 ## Once: let PyPI trust the workflow
 
-1. On PyPI, under *Your account → Publishing*, add a pending publisher (the project does not
-   exist yet, so it is "pending" until the first upload creates it):
+This is done, and stays here for a fork or a new project.
+
+1. On PyPI, under *Your account → Publishing*, add a pending publisher ("pending" until the first
+   upload creates the project):
    - PyPI project name: `phasekit`
    - Owner: `RobertoReale`, repository: `phasekit`
    - Workflow name: `publish.yml`
@@ -44,3 +46,9 @@ tags; no agent tags, pushes or uploads (AGENT-RULES, rule 8).
 The workflow builds the sdist and the wheel, refuses a tag that does not name the version it
 built (`v2.0.1` on a 2.0.0 tree uploads nothing), runs the same check on the wheel, and only
 then uploads both files from a separate job, the only one allowed to request the PyPI token.
+
+Then make the GitHub release, with that version's section of `CHANGELOG.md` as its text:
+
+```sh
+gh release create v2.0.0 --title "phasekit 2.0.0" --notes-file notes.md
+```

@@ -112,8 +112,9 @@ verify, review, merge, next. Along the way:
   resumes the same conversation; with several Claude accounts it switches to a free one, and
   `limitFallback` can hand the target to another model meanwhile.
 - **A second opinion before every merge.** `"review"` runs an independent read-only reviewer
-  (of another model family, if you like); `"fixRounds"` gives a rejected target another try,
-  on a stronger model if you say so.
+  (of another model family, if you like), which answers for every condition of the task's
+  "Done when": one not met is a rejection. `"fixRounds"` gives a rejected target another try, on
+  a stronger model if you say so. Both are off by default.
 - **What one agent learns, the next one knows.** Lessons are written with their evidence,
   scored by the targets they helped and retired by the one they misled.
 - **Each task on the model that suits it.** Tiers route mechanical tasks to cheaper models
@@ -128,7 +129,7 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | Command | What it does |
 |---|---|
 | `phasekit draft [-Text "…"]` | An interactive session that interviews you and writes the plan |
-| `phasekit draft -File <report>` | The plan from a report's issue index, unattended, checked that no issue is lost ([guide](docs/guide.md#a-plan-from-an-audit-phasekit-draft--file)) |
+| `phasekit draft -File <report>` | The plan from a report's issue index, unattended, checked that no issue is lost ([guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md#a-plan-from-an-audit-phasekit-draft--file)) |
 | `phasekit init [-Force]` | Scaffold the plan, prompts, rules and `phasekit.json` from the templates |
 | `phasekit lint` | Check the plan mechanically: ledger, task sections, sequence, gates |
 | `phasekit doctor [-Live]` | Check what a sequence needs before it starts: CLIs, logins, models, gates, plan, clean tree |
@@ -139,7 +140,7 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | `phasekit finish <phase>` | Commit the work a lost conversation left on its branch |
 | `phasekit check <phase>` / `merge <phase>` | Are the merge preconditions met (changes nothing); verify, show the commits, merge into main |
 | `phasekit auto [-Detach] [-Push]` | Walk the sequence unattended: run, verify, merge, next |
-| `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation. `resume -NoStart` only lifts the pause, for a script that runs `auto` itself; `"pauseGroup"` pauses several projects as one ([troubleshooting](docs/troubleshooting.md#when-a-program-runs-phasekit-resume--nostart-and-pausegroup)) |
+| `phasekit pause` / `resume` | Stop the sequence now, across reboots; carry on in the same conversation. `resume -NoStart` only lifts the pause, for a script that runs `auto` itself; `"pauseGroup"` pauses several projects as one ([troubleshooting](https://github.com/RobertoReale/phasekit/blob/main/docs/troubleshooting.md#when-a-program-runs-phasekit-resume--nostart-and-pausegroup)) |
 | `phasekit status [<phase>]` | Branch, dirty files, commits, the ledger against the git log |
 | `phasekit dashboard [-Watch]` | How far along, what is running, how much is left |
 | `phasekit forecast [-Json]` | When the sequence ends, with the five-hour and weekly limits |
@@ -147,6 +148,7 @@ The [guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md) co
 | `phasekit steps [<phase>\|<target>]` | What every phase and target is, in the plan's own words |
 | `phasekit stats [-Json]` / `spend` | Tokens, API price, time and review rounds per target; what each target cost |
 | `phasekit account [<name>\|next] [-Live]` | The Claude accounts here and what each has used, or switch the one runs use |
+| `phasekit account add [<name>]` | A new account directory, with Claude Code opened on it to log in |
 | `phasekit models` | Which model and effort each target runs on, and why |
 | `phasekit review <target>` | An independent, read-only review of a target's branch |
 | `phasekit lessons [add \| drop <id>]` | What the agents learned, best first; add or retire one by hand |

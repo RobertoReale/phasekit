@@ -12,6 +12,7 @@ for 90 s, and only the guard stops it sooner.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -25,6 +26,19 @@ NOTES = "# notes\nNOTES-MARKER: write limits.py first.\n"
 
 def notes_path(repo: Path) -> Path:
     return repo / ".phasekit" / "notes" / "phase-A.1.md"
+
+
+def hook_shell() -> list[str]:
+    """
+    The shell Claude Code hands a hook's command to: sh, and on Windows Git Bash, the one of the
+    git on PATH (a plain `bash` there may be WSL's). cmd.exe does not know the command's single
+    quotes, which a path with a space needs.
+    """
+    if os.name != "nt":
+        return ["sh", "-c"]
+    core = Path(subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
+    bash = next(p / "bin" / "bash.exe" for p in core.parents if (p / "bin" / "bash.exe").exists())
+    return [str(bash), "-c"]
 
 
 def flags(phasekit) -> list[str]:
@@ -102,7 +116,7 @@ def test_a_run_gets_a_hook_that_prints_the_notice_after_a_compaction_and_a_resum
         cmd = h["hooks"][0]["command"]
         assert re.search(rf" context-notice ['\"]?A\.1['\"]? {source} -Config .*phasekit\.json['\"]?$", cmd), h
         # The command it names runs, from the shell, and prints the notice.
-        done = subprocess.run(h["hooks"][0]["command"], shell=True, cwd=empty_repo, capture_output=True, timeout=120,
+        done = subprocess.run([*hook_shell(), cmd], cwd=empty_repo, capture_output=True, timeout=120,
                               env=phasekit.environment())
         out = done.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
         assert done.returncode == 0 and "NOTES-MARKER: write limits.py first." in out, out

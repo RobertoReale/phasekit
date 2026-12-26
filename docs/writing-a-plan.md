@@ -1,6 +1,6 @@
 # Writing a plan
 
-The plan is the work. Everything else in this repository is a hundred lines of PowerShell.
+The plan is the work. phasekit only runs it, and a run is as good as the plan it was given.
 
 ## Start from an audit, not from ideas
 

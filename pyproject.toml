@@ -1,8 +1,7 @@
 # The Python implementation of phasekit (PLAN.md Phase 3), and the dev tools that check it
 # and the behaviour contract (tests/contract, PLAN.md 2.2).
 #
-# The package is ported one area at a time; until an area is ported its commands answer
-# "not ported yet" (PLAN.md 3.1). `uv run --extra dev` installs it into the project's .venv
+# `uv run --extra dev` installs it into the project's .venv
 # (git-ignored) in editable mode, so `python -m phasekit` runs the tree as it stands.
 # The version is also VERSION in src/phasekit/config.py (tests/unit/test_version_unit.py).
 #
