@@ -61,7 +61,7 @@ has when its Google login holds (`OAuth: authenticated successfully as ...`), or
 | Variable | Fake | Effect |
 |---|---|---|
 | `PK_FAKE_DIR` | both | the folder where the recorded files go (required) |
-| `PK_REVIEWS` | both | the reviewers' verdicts in order, comma-separated: `PASS`, `FAIL`, `NONE` (claude: an answer with no verdict). Past the end: `PASS` |
+| `PK_REVIEWS` | both | the reviewers' verdicts in order, comma-separated: `PASS`, `FAIL`, `NONE` (claude: an answer with no verdict), `UNMET` (claude: a `PASS` under a "Done when" clause it reports as not met). Past the end: `PASS` |
 | `PK_FIX_AT` | claude | the resume call that fixes the work (1 = the first; default 1) |
 | `PK_TAMPER` | claude | `1`: the reviewer writes `tampered.txt` |
 | `PK_ASK` | claude | `1`: the first run stops to ask a question, with nothing done |
@@ -73,6 +73,7 @@ has when its Google login holds (`OAuth: authenticated successfully as ...`), or
 | `PK_CLAUDE_LIMIT_MODELS` | claude | calls with those `--model` values meet the limit (`sonnet`, say: the fallback `haiku` does not) |
 | `PK_CLAUDE_LIMIT_LOGINS` | claude | calls under an account whose `.claude.json` holds one of those `accountUuid`s meet the limit: a login, not a directory, is what is spent |
 | `PK_CLAUDE_AUTH_ACCOUNTS` | claude | those accounts' login has expired (not for reviews) |
+| `PK_CLAUDE_BILLING_ACCOUNTS` | claude | those accounts are logged in but Claude Code refuses their subscription (a payment past due), with a timing field of 502 ms in the same output (not for reviews; `account -Live` too) |
 | `PK_CLAUDE_LOGGED_OUT` | claude | `claude auth status` reports those accounts (the last segment of `CLAUDE_CONFIG_DIR`, `.claude` when unset) logged out and exits 1 |
 | `PK_AGY_MODELS` | agy | the ids `agy models` lists, comma-separated (default: the fake models the tests use) |
 | `PK_CRASH` | claude | `1`: the first run dies, exit 1, with nothing done and nothing said; `dirty`: after writing `work.txt`, uncommitted |

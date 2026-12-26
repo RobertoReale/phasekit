@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from phasekit import accounts, agent, loopguard, models, streams, testhooks
 from phasekit import prompt as prompt_module
 from phasekit.config import Config, claude_env_command, ps_str, ps_truthy
+from phasekit.failures import NOT_A_JSON_VALUE, NOT_MILLISECONDS, STATUS_FIELD
 from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
 from phasekit.prompt import _has, _prop
@@ -49,10 +50,14 @@ AGY_AUTH_PATTERN = (r"Authentication required|authentication failed or timed out
 AUTH_PATTERN = (r"Failed to authenticate|OAuth (session|token) (has )?expired|authentication_failed|"
                 r"Invalid API key|Please run /login|Not logged in|" + AGY_AUTH_PATTERN)
 
+# Where a subscription Claude Code refuses (accounts.BILLING_PATTERN) is put right.
+BILLING_PAGE = "https://claude.ai/settings/billing"
+
 # A dropped link: the one failure worth retrying at once. Kept narrow on purpose.
 TRANSIENT_PATTERN = (r"Connection closed mid-response|connection error|Unable to connect to API|ECONNRESET|"
                      r"ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ETIMEDOUT|EPIPE|socket hang up|Overloaded|"
-                     r"\b(502|503|504|529)\b|Internal server error")
+                     rf"{STATUS_FIELD}|{NOT_A_JSON_VALUE}\b(502|503|504|529)\b{NOT_MILLISECONDS}|"
+                     r"Internal server error")
 
 # A conversation that outgrew its window. Matched only against what the runtime wrote.
 CONTEXT_PATTERN = (r"prompt is too long|input length and .{0,16}max_tokens.{0,16} exceed|"
@@ -142,17 +147,19 @@ def last_attempt_tail(lines: list[str]) -> str:
     return "\n".join(lines)
 
 
-StopReason = Literal["context", "auth", "limit", "transient", "stop"]
+StopReason = Literal["context", "billing", "auth", "limit", "transient", "stop"]
 
 
 def stop_reason(log_tail: str) -> StopReason:
     """
     Get-StopReason: why the agent stopped, in one word. Context first ("the context limit"
-    says limit), and context and auth on the runtime's word alone.
+    says limit), and context, billing and auth on the runtime's word alone.
     """
     runtime = limit_signal(log_tail, runtime_only=True)
     if _match(runtime, CONTEXT_PATTERN):
         return "context"
+    if _match(runtime, accounts.BILLING_PATTERN):
+        return "billing"
     if _match(runtime, AUTH_PATTERN):
         return "auth"
     signal = limit_signal(log_tail)
@@ -598,6 +605,7 @@ class LimitState:
     allow_limit_fallback: bool = False  # $script:AllowLimitFallback: only the sequence hands over
     limit_fallback_pending: bool = False  # $script:LimitFallbackPending
     limit_fallback_list: list[str] | None = field(default=None)  # $script:LimitFallbackList
+    limit_fallback_reason: str = ""  # Python version only: the stop reason that decided to fall back
     last_stop_reason: str = ""  # $script:LastStopReason
     # Python version only. Set by `phasekit auto` while the last model of limitFallback waits out
     # its own reset for a target that started on Claude: the wait then watches the Claude
@@ -610,6 +618,7 @@ class LimitState:
         self.allow_limit_fallback = False
         self.limit_fallback_pending = False
         self.limit_fallback_list = None
+        self.limit_fallback_reason = ""
         self.last_stop_reason = ""
         self.watch_claude_accounts = False
         self.claude_account_back = ""
@@ -815,7 +824,7 @@ class _Retries:
         if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
             set_agent_login_gone("agy", cfg, phase)
 
-        if reason in ("limit", "auth") and ieq(agent.AGENT.backend, "claude"):
+        if reason in ("limit", "auth", "billing") and ieq(agent.AGENT.backend, "claude"):
             switched = self._switch_account(reason, signal, tail)
             if switched is not None:
                 return switched
@@ -843,13 +852,17 @@ class _Retries:
 
     def _switch_account(self, reason: str, signal: str, tail: str) -> int | None:
         """
-        A Claude account's allowance ran out, or its login did: written down, then with
-        switchAccounts the same conversation carries on under an account that is not spent.
-        None when there is no account to carry on under.
+        A Claude account's allowance ran out, its login did, or its subscription was refused:
+        written down, then with switchAccounts the same conversation carries on under an account
+        that is not spent. None when there is no account to carry on under.
         """
         cfg = self.cfg
         spent = accounts.active_account()
-        if reason == "auth":
+        # An account that says its allowance is spent is one whose subscription works.
+        if reason != "auth":
+            with contextlib.suppress(Exception):
+                accounts.set_account_refused(spent.name, reason == "billing")
+        if reason in ("auth", "billing"):
             until = datetime.now() + timedelta(hours=6)
         else:
             announced = announced_wait_minutes(tail, signal)
@@ -859,13 +872,21 @@ class _Retries:
                 accounts.set_account_limited(spent.name, until)
         free = None
         if ps_truthy(cfg.switch_accounts) and self.switches < 2 * len(accounts.claude_accounts()):
+            known = [a.name for a in accounts.refused_accounts()]
             free = accounts.select_free_account(spent.name, live=True)
+            # Refused when they were read just now: never run, so nothing else would say it.
+            for a in accounts.refused_accounts():
+                if a.name not in known:
+                    self._note_and_journal(f"{NOTE_MARKER} account {a.name} is skipped for the rest of this run: its "
+                                           f"subscription cannot be used. Fix the billing: {BILLING_PAGE}")
         if not free:
             return None
         self.switches += 1
         accounts.set_active_account(free.name)
         if reason == "auth":
             what = f"The login of account {spent.name} has expired (log in again to use it)."
+        elif reason == "billing":
+            what = f"The subscription of account {spent.name} cannot be used (fix the billing: {BILLING_PAGE})."
         else:
             what = f"Usage limit reached on account {spent.name} (back ~{until:%d/%m/%Y %H:%M})."
         _note(self.log_path, f"{NOTE_MARKER} {what} Carrying on now under account {free.name}, "
@@ -874,23 +895,27 @@ class _Retries:
 
     def _stops_here(self, reason: str, signal: str, tail: str, exit_code: int) -> bool:
         """
-        The stops no wait helps: the target handed to limitFallback, a login that is gone, or a
-        stop that is neither a usage limit nor a dropped connection. Each says what to do.
+        The stops no wait helps: the target handed to limitFallback, a login that is gone, a
+        subscription that is refused, or a stop that is neither a usage limit nor a dropped
+        connection. Each says what to do.
         """
         cfg, phase, log_path = self.cfg, self.phase, self.log_path
         # Somewhere else to go: `phasekit auto` hands the target to the next model in
         # limitFallback instead of waiting. A run by hand waits as it always did.
-        if reason in ("limit", "auth") and LIMITS.allow_limit_fallback and len(cfg.limit_fallback) > 0:
+        if reason in ("limit", "auth", "billing") and LIMITS.allow_limit_fallback and len(cfg.limit_fallback) > 0:
             if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
                 why = "The Antigravity (agy) login is gone; agy is skipped for the rest of this run."
             elif reason == "auth":
                 why = "The account's login has expired."
+            elif reason == "billing":
+                why = "The account's subscription cannot be used (billing)."
             else:
                 why = "Usage limit reached."
             _note(log_path, f"{NOTE_MARKER} {why} Handing the target to the next model in limitFallback "
                             "instead of waiting.")
             LIMITS.limit_fallback_pending = True
             LIMITS.limit_fallback_list = list(cfg.limit_fallback)
+            LIMITS.limit_fallback_reason = reason
             return True
 
         if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
@@ -912,6 +937,18 @@ class _Retries:
             write_host(f"    phasekit continue {phase}")
             write_host(f"Full log: {log_path}")
             LIMITS.last_stop_reason = "auth"
+            return True
+
+        if reason == "billing":
+            who = accounts.active_account().name
+            write_host("")
+            write_host(f"Claude Code cannot use the subscription of account {who}, usually because a payment is")
+            write_host("past due. Waiting would change nothing. Fix the billing, then carry on:")
+            write_host(f"    {BILLING_PAGE}")
+            write_host(f"    phasekit continue {phase}")
+            write_host("Or carry on under another account:  phasekit account <name>")
+            write_host(f"Full log: {log_path}")
+            LIMITS.last_stop_reason = "billing"
             return True
 
         if reason == "stop":
@@ -965,7 +1002,7 @@ class _Retries:
                 switch_to, switch_at = back[0].name, back[1]
                 note += (f" Every other account is spent too; account {switch_to} is back first: the run "
                          f"carries on under it at ~{switch_at:%d/%m/%Y %H:%M}.")
-            elif wait_account and len(accounts.claude_accounts()) > 1:
+            elif wait_account and len(accounts.claude_accounts()) - len(accounts.refused_accounts()) > 1:
                 note += " Or carry on now under another account:  phasekit account next"
         # And into the journal, where a person looks first: a wait the machine slept through
         # (2026-11-19) had no line there, and read as a runner that had stopped without a word.

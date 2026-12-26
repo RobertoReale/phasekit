@@ -71,6 +71,12 @@ because you cannot tell which half broke the thing that broke.
 **A "done when" that is a feeling.** "Done when the code is cleaner" is not checkable, so
 the box gets ticked on vibes.
 
+**A way out the "done when" does not know about.** "Stop at the first PASS, or after 3 rounds,
+reporting what is left" next to "Done when the last review is PASS": after three failed rounds
+the agent has done what it was told, and the task is not done. Say in the **Done when** what
+counts then ("..., or three rounds were held and `report.md` lists what is left"), or tell the
+agent to stop and ask. `phasekit lint` warns about this one.
+
 **Too large, which you can only see afterwards.** `phasekit spend` reports how many
 requests each target took. A typical one lands between sixty and a hundred and twenty. One
 that took several hundred was not a unit of work, whatever the section heading claimed —

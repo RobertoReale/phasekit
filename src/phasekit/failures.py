@@ -15,11 +15,22 @@ from phasekit import git as git_module
 from phasekit.lessons import ieq
 
 _DEAD_SESSION = re.compile(r"No conversation found with session ID", re.IGNORECASE)
+
+# A 50x as a JSON value counts only under a key that names a status ("status", "statusCode",
+# "api_error_status"): "resume_live_check_ms":502 is a timing, and made a refused account look
+# like the network (2026-12-23). The first pattern is such a key, the second goes before a
+# number and the third after it, to leave out any other key's value and any "502 ms".
+STATUS_FIELD = r'status(?:_?code)?\\?"\s*:\s*50[234]\b'
+NOT_A_JSON_VALUE = r'(?<!":)(?<!": )'
+NOT_MILLISECONDS = r"(?!\s*(?:ms|milliseconds?)\b)"
+
 # A gateway status is a number on its own: never the digits inside a session id
 # ("fed2c591-4503-..."), a fraction of a second or a longer number, which made a crash look
 # like the network.
 _TRANSIENT = re.compile(r"api error|stalled mid-stream|connection (reset|closed|error)|ECONNRESET|ETIMEDOUT|"
-                        r"socket hang up|(?<![\w.+-])50[234](?![\w.:+-])|overloaded", re.IGNORECASE)
+                        rf"socket hang up|{STATUS_FIELD}|"
+                        rf"{NOT_A_JSON_VALUE}(?<![\w.+-])50[234](?![\w.:+-]){NOT_MILLISECONDS}|overloaded",
+                        re.IGNORECASE)
 
 
 def test_dead_session(log_tail: str) -> bool:

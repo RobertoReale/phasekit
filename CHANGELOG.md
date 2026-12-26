@@ -7,6 +7,29 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+### Added
+
+- **`phasekit lint` warns about a way out the "Done when" does not know about**: a task still to
+  do whose Change lets the agent give up ("after 3 rounds", "stop and report") while its Done
+  when has no branch for it. English plans only.
+
+### Fixed
+
+- **A timing of 502 ms is no longer read as an HTTP 502.** A 502, 503 or 504 that is a JSON
+  value counts as a gateway status only under a key that names a status, and never before "ms":
+  `"resume_live_check_ms":502` in Claude Code's output made any failed run look like the
+  network, retried five times.
+- **An account whose subscription is refused is left at once.** "Claude Code can't use your
+  Claude subscription, usually because a payment is past due" matched no rule. It is now a
+  problem of the account: with `switchAccounts` the run carries on under another one and does
+  not go back to it, `limitFallback` takes over otherwise, and with neither the sequence stops
+  and says to fix the billing. A switch that reads an account and finds it refused skips it, and
+  `phasekit account -Live` shows it as `refused (billing)`.
+- **A task whose "Done when" is not met is no longer passed by the reviewer in silence.** The
+  reviewer was never asked about it, and a task that had stopped after its last failed round was
+  merged. It now answers for each condition, met, not met or not checked, with the evidence; one
+  "not met" is a rejection, whatever verdict follows it.
+
 ## [2.3.0] - 2026-12-19
 
 ### Changed

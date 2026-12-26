@@ -32,7 +32,7 @@ from phasekit import prompt as prompt_module
 from phasekit.config import Config, ps_str, ps_truthy
 from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.git import safe_name
-from phasekit.lessons import _NET_WS, _S, _log_tail, net_len, net_trim
+from phasekit.lessons import _NET_WS, _S, _log_tail, ieq, net_len, net_trim
 from phasekit.models import SequenceEntry, agent_backend, agy_denial, agy_read_only_note, format_model_label
 from phasekit.plan import plan_section_text
 from phasekit.prompt import _prop
@@ -186,6 +186,12 @@ def _gate_names(config: Config) -> str:
     return ", ".join(names)
 
 
+def _done_label(config: Config) -> str:
+    """The plan's own label for a task's completion condition: "Done when", or the last of planSections."""
+    labels = [net_trim(ps_str(label)) for label in config.plan_sections or [] if ps_truthy(label)]
+    return next((label for label in labels if ieq(label, "Done when")), labels[-1] if labels else "Done when")
+
+
 def review_prompt(config: Config, target: str, base: str, branch: str, previous: PreviousReview | None = None,
                   diff: str = "", diff_stat: str = "") -> str:
     """Get-ReviewPrompt: what the reviewer is asked. `diff` is given to an Antigravity reviewer."""
@@ -238,6 +244,18 @@ itself ({gates}); do not try to run them. Look for:
 - a regression in code the task touched;
 - a report, ledger or commit message that claims more than the commit contains.
 
+The task is done only when the "{_done_label(config)}" section of its text holds (every task's, when
+{target} is a whole phase). Split that section into its separate conditions and check each one
+against the files and the commits. Write one line per condition in your final
+message, before the verdict, in one of these forms:
+  DONE WHEN: MET - <the condition> - <file:line or commit that shows it>
+  DONE WHEN: NOT MET - <the condition> - <file:line or commit that shows it>
+  DONE WHEN: NOT CHECKED - <the condition> - <what you would have to run>
+NOT CHECKED is for a condition only a command you cannot run would show, and is no reason to
+reject. Any NOT MET makes the verdict FAIL, even when another part of the task let the agent stop
+early: only an exception written in that section itself counts. A commit message that says
+something did not pass or is still open is evidence of NOT MET.
+
 Report only what you can point at, a file and line with the reason, and what you are
 confident is a defect. Not style, not preferences, not work outside this task's scope. If
 nothing meets that bar the verdict is PASS: a finding invented to look thorough costs a
@@ -258,10 +276,14 @@ class Verdict:
 _VERDICT_LINE = re.compile(rf"^{_S}*[*_#> ]*VERDICT[*_ ]*:{_S}*[*_ ]*(?P<v>PASS|FAIL)\b", _I)
 
 
+_UNMET_LINE = re.compile(rf"^{_S}*[-*_#> ]*DONE WHEN[*_ ]*:{_S}*[*_ ]*NOT MET\b", _I)
+
+
 def review_verdict(text: str | None) -> Verdict:
     """
     ConvertFrom-ReviewVerdict: PASS, FAIL or INCONCLUSIVE, and the findings, from the reviewer's
     last message. Only the last VERDICT line counts: an earlier one is the reviewer quoting the format.
+    A PASS over a condition the reviewer itself reports as NOT MET is a FAIL (Python version only).
     """
     out = Verdict()
     if not text:
@@ -276,8 +298,13 @@ def review_verdict(text: str | None) -> Verdict:
             f = after if after else before
             if net_len(f) > 6000:
                 f = "[...] " + utf16_tail(f, 6000)
-            if out.verdict == "FAIL":
-                out.findings = f
+            unmet = "\n".join(net_trim(line) for line in lines[:i] if _UNMET_LINE.search(line))
+            if out.verdict == "PASS" and unmet:
+                out.verdict = "FAIL"
+                out.findings = unmet
+            elif out.verdict == "FAIL":
+                # `before` holds those lines already; what follows the verdict does not.
+                out.findings = f"{unmet}\n{f}" if unmet and after else f
             return out
     return out
 

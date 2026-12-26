@@ -402,6 +402,61 @@ def test_an_expired_login_with_nowhere_to_go_stops_and_says_how_to_log_in(empty_
     assert not merged(empty_repo)
 
 
+# --- a subscription that cannot be used ------------------------------------------------------
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_refused_subscription_moves_to_another_account(empty_repo, phasekit, state):
+    """
+    2026-12-23: an account whose payment was past due read as a network error (a timing of 502 ms
+    beside it) and was retried on the same account while another one was usable.
+    """
+    add_plan(empty_repo, {"switchAccounts": True}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_BILLING_ACCOUNTS=".claude")
+    assert r.code == 0, r.output
+    assert merged(empty_repo)
+    assert calls(phasekit) == ["run sonnet medium", "resume sonnet medium"]
+    assert accounts_used(phasekit) == [".claude", ".claude-b"]
+    assert "network error" not in r.output
+    assert "The subscription of account main cannot be used" in r.output
+    assert "main" in state.account_limits()
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_refused_subscription_with_nowhere_to_go_stops_at_once(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"switchAccounts": True}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_BILLING_ACCOUNTS=".claude,.claude-b")
+    assert r.code == 1, r.output
+    # b is refused when it is read before the switch: no run is spent on it.
+    assert calls(phasekit) == ["run sonnet medium"]
+    assert not merged(empty_repo)
+    assert "network error" not in r.output
+    note = state.stopped()
+    assert "Why: account main: its subscription cannot be used" in note, note
+    assert "https://claude.ai/settings/billing" in note, note
+    assert "Nothing of A.1 is lost: its branch and its conversation are kept." in note
+    assert any("account b is skipped" in line for line in state.journal()), state.journal()
+
+
+@pytest.mark.area("streams", "runs", "sequence")
+def test_a_refused_subscription_hands_the_target_to_the_fallback(empty_repo, phasekit, state):
+    add_plan(empty_repo, {"limitFallback": [FALLBACK]}, good=True)
+    add_accounts(phasekit)
+    r = auto(phasekit, PK_CLAUDE_BILLING_ACCOUNTS=".claude")
+    assert r.code == 0, r.output
+    assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake "]
+    assert any("account refused (billing) on sonnet" in line for line in state.journal()), state.journal()
+
+
+def test_a_live_reading_says_an_account_is_refused(empty_repo, phasekit):
+    add_accounts(phasekit)
+    r = phasekit("account", "-Live", env={"PK_PROBE": ".claude=0.25/0.5", "PK_CLAUDE_BILLING_ACCOUNTS": ".claude-b"})
+    assert r.code == 0, r.output
+    assert any(line.strip().startswith("refused (billing)") for line in r.lines), r.output
+
+
 @pytest.mark.area("streams", "runs", "sequence")
 def test_a_lost_agy_login_skips_agy_and_the_run_goes_on(empty_repo, phasekit, state):
     """

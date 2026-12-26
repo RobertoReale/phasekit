@@ -474,6 +474,40 @@ def _write_account_limit_records_unlocked(f: str, records: CaseInsensitiveDict[L
     atomic_write_bytes(f, to_json(out).encode("utf-8", errors="replace"))
 
 
+# What Claude Code says when the account is logged in but its subscription cannot be used
+# (2026-12-23: "Claude Code can't use your Claude subscription, usually because a payment is past
+# due"), whatever its apostrophe is.
+BILLING_PATTERN = r"can\W{0,6}\w{0,5}t use your Claude subscription"
+
+# The subscriptions refused in this run (by login, else by account name). No reset brings one
+# back, so nothing moves to it on its own again while this process lives; its record in
+# account-limits.json keeps the other runs away for a while.
+REFUSED: set[str] = set()
+
+
+def _allowance_key(name: str, logins: CaseInsensitiveDict[str]) -> str:
+    """What an account's allowance belongs to: the login its directory holds, else its name."""
+    return lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+
+
+def set_account_refused(name: str, refused: bool = True) -> None:
+    """Writes down that `name`'s subscription was refused in this run, or that it works after all."""
+    key = _allowance_key(name, _logins(claude_accounts()))
+    if refused:
+        REFUSED.add(key)
+    else:
+        REFUSED.discard(key)
+
+
+def refused_accounts(home_dir: str | None = None) -> list[Account]:
+    """The accounts whose subscription was refused in this run."""
+    if not REFUSED:
+        return []
+    accounts = claude_accounts(home_dir)
+    logins = _logins(accounts)
+    return [a for a in accounts if _allowance_key(a.name, logins) in REFUSED]
+
+
 def usable_claude_account(home_dir: str | None = None) -> Account | None:
     """
     The Claude account a run can use right now: the active one when its allowance is not known
@@ -486,7 +520,8 @@ def usable_claude_account(home_dir: str | None = None) -> Account | None:
     active = active_account(home_dir)
     limits = read_account_limits(accounts)
     mine = next((a for a in accounts if ieq(a.name, active.name)), None)
-    if mine is not None and not (mine.name in limits and limits[mine.name] > datetime.now()):
+    if (mine is not None and not (mine.name in limits and limits[mine.name] > datetime.now())
+            and _allowance_key(mine.name, _logins(accounts)) not in REFUSED):
         return mine
     return select_free_account(active.name, home_dir)
 
@@ -550,7 +585,7 @@ def used_shares(accounts: list[Account]) -> dict[str, float]:
     logins = _logins(accounts)
 
     def allowance(name: str) -> str:
-        return lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+        return _allowance_key(name, logins)
 
     latest: dict[str, dict[str, AccountReading]] = {}
     for name, windows in read_shared_readings(now_unix, accounts).items():
@@ -568,7 +603,8 @@ def soonest_back(exclude: str, home_dir: str | None = None) -> tuple[Account, da
     Of the other accounts, all known to be spent, the one whose allowance comes back first, and
     when: where a run waiting out `exclude`'s limit will carry on with switchAccounts, since its
     wait looks at them every minute. None when one is usable already, or none is known. An
-    account holding `exclude`'s login is left out: it comes back with it. Python version only.
+    account holding `exclude`'s login is left out: it comes back with it. So is one whose
+    subscription was refused: a payment has no reset. Python version only.
     """
     accounts = claude_accounts(home_dir)
     limits = read_account_limits(accounts)
@@ -578,6 +614,8 @@ def soonest_back(exclude: str, home_dir: str | None = None) -> tuple[Account, da
     best: tuple[Account, datetime] | None = None
     for a in accounts:
         if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
+            continue
+        if _allowance_key(a.name, logins) in REFUSED:
             continue
         until = limits.get(a.name)
         if until is None or until <= now:
@@ -610,7 +648,7 @@ def refresh_readings(candidates: list[Account], accounts: list[Account]) -> list
     logins = _logins(accounts)
 
     def allowance(name: str) -> str:
-        return lower_invariant(logins.get(name, "")) or f"\x00{lower_invariant(name)}"
+        return _allowance_key(name, logins)
 
     last: dict[str, float] = {}
     for name, windows in read_shared_readings(now_unix, accounts).items():
@@ -627,6 +665,8 @@ def refresh_readings(candidates: list[Account], accounts: list[Account]) -> list
         results = list(pool.map(lambda a: probe_account(a, LIVE_READING_TIMEOUT), todo))
     found: Readings = CaseInsensitiveDict()
     for result in results:
+        if result.refused:
+            set_account_refused(result.account)
         if result.readings:
             found[result.account] = result.readings
     if found:
@@ -640,8 +680,9 @@ def select_free_account(exclude: str, home_dir: str | None = None, live: bool = 
     with the most room as last read (used_shares; Python version only); of equals, the next
     after `exclude` in the order `phasekit account` lists them. None when every other one ran
     out. An account whose directory holds the same login as `exclude` shares its allowance, so
-    it is no way out of `exclude`'s limit. With `live` (a switch about to happen, not a look),
-    the candidates whose reading is old are read again first (refresh_readings).
+    it is no way out of `exclude`'s limit; neither is one refused in this run. With `live` (a
+    switch about to happen, not a look), the candidates whose reading is old are read again
+    first (refresh_readings).
     """
     accounts = claude_accounts(home_dir)
     if len(accounts) < 2:
@@ -659,6 +700,8 @@ def select_free_account(exclude: str, home_dir: str | None = None, live: bool = 
         for i in range(1, n + 1):
             a = accounts[(start + i + n) % n]
             if ieq(a.name, exclude) or (shared and ieq(logins[a.name], shared)):
+                continue
+            if _allowance_key(a.name, logins) in REFUSED:
                 continue
             if a.name in limits and limits[a.name] > now:
                 continue
@@ -919,6 +962,7 @@ class ProbeResult:
     account: str
     readings: CaseInsensitiveDict[AccountReading]
     problem: str = ""
+    refused: bool = False  # logged in, but its subscription cannot be used (BILLING_PATTERN)
 
 
 def probe_account(a: Account, timeout: float = 120) -> ProbeResult:
@@ -945,6 +989,9 @@ def probe_account(a: Account, timeout: float = 120) -> ProbeResult:
         return ProbeResult(a.name, found, str(exc))
     text = (done.stdout or b"").decode("utf-8", errors="replace") + "\n" + \
         (done.stderr or b"").decode("utf-8", errors="replace")
+    if re.search(BILLING_PATTERN, text, re.IGNORECASE):
+        return ProbeResult(a.name, found, "refused (billing): its subscription cannot be used, usually a payment past "
+                                          "due - https://claude.ai/settings/billing", refused=True)
     now = time.time()
     for line in text.splitlines():
         if not is_rate_limit_line(line):

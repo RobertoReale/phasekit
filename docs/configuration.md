@@ -236,6 +236,12 @@ test what they claim or were weakened, a regression, a report that claims more t
 commit holds. It must point at a file and line, and it is told that an invented finding
 costs a round. It ends with `VERDICT: PASS` or `VERDICT: FAIL`.
 
+It also answers for each condition of the task's **Done when** (or your plan's own label, from
+`"planSections"`): `DONE WHEN: MET`, `NOT MET` or `NOT CHECKED`, the last for what only a command
+it cannot run would show. One `NOT MET` is a rejection, and phasekit holds to that even when the
+reviewer goes on to write `VERDICT: PASS`. Without `"review"` nobody but the agent itself checks
+the Done when; the gates only check what they run.
+
 ```json
 "review": true,
 "reviewModel": "opus",

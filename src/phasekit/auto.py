@@ -426,9 +426,12 @@ class _Sequence:
                 self.model, self.effort = nxt.model, nxt.effort
                 handed_over = True
                 login_gone = gone(ps_str(current))
-                what = "login gone" if login_gone else "usage limit"
+                refused = not login_gone and state.limit_fallback_reason == "billing"
+                what = "login gone" if login_gone else "account refused (billing)" if refused else "usage limit"
                 write_auto_progress(f"{phase} : {what} on {source} - handing over to {label(nxt.model, nxt.effort)}")
-                because = "that CLI's login is gone" if login_gone else "its usage allowance ran out"
+                because = ("that CLI's login is gone" if login_gone
+                           else "its account's subscription cannot be used" if refused
+                           else "its usage allowance ran out")
                 self.extra_prompt = (f"The session on {source} stopped because {because}, in the middle of the task. "
                                      "You continue it on another model; nothing of its work is lost."
                                      + (f"\n\nIt had just been told this, and was acting on it:\n{note}"
@@ -960,11 +963,22 @@ class _Sequence:
         return mode
 
     def _login_gone(self, target: str, exit_code: int) -> bool:
-        """An expired login is a person's to fix: True when the walk stops for it."""
+        """An expired login or a refused subscription is a person's to fix: True when the walk stops for it."""
         stop_reason = limits_module.LIMITS.last_stop_reason
         if exit_code != 0 and stop_reason == "auth" and ieq(agent_module.AGENT.backend, "agy"):
             self.stop(target, "the Antigravity (agy) login is gone, and no other model could carry on",
                       "Log in again: run  agy  in a terminal, then log in; then  phasekit resume.\n"
+                      f"  Nothing of {target} is lost: its branch and its conversation are kept.")
+            return True
+        if exit_code != 0 and stop_reason == "billing":
+            from phasekit.accounts import active_account
+
+            who = active_account()
+            self.stop(target, f"account {who.name}: its subscription cannot be used, usually because a payment is "
+                              "past due",
+                      f"Fix the billing:  {limits_module.BILLING_PAGE}\n"
+                      "  (or log another account in, or switch to one that works:  phasekit account <name>), then\n"
+                      "  phasekit resume.\n"
                       f"  Nothing of {target} is lost: its branch and its conversation are kept.")
             return True
         if exit_code != 0 and stop_reason == "auth":

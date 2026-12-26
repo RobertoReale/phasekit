@@ -402,3 +402,43 @@ def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: py
     # Exact-case path matches the created set and removes the directory cleanly.
     accounts_module._cleanup_unauthenticated_account_dir(lower)
     assert not Path(lower).exists()
+
+
+def test_a_refused_account_is_not_chosen_again_in_this_run(four_accounts: Path) -> None:
+    from datetime import datetime, timedelta
+
+    now = datetime.now()
+    try:
+        accounts_module.set_account_refused("b")
+        # No record holds it back: the refusal alone does, however long the run lasts.
+        assert _free("main") == "c"
+        accounts_module.set_account_limited("main", now + timedelta(hours=3))
+        accounts_module.set_account_limited("b", now + timedelta(minutes=5))
+        for name in ("c", "d"):
+            accounts_module.set_account_limited(name, now + timedelta(hours=1))
+        back = accounts_module.soonest_back("main")
+        assert back is not None and back[0].name == "c", "b's payment comes back at no known time"
+        # The active account, once refused, is not the usable one either.
+        accounts_module.set_active_account("b")
+        accounts_module.set_account_limited("b", now - timedelta(minutes=1))
+        assert accounts_module.usable_claude_account() is None
+        # Another subscription logged in to its directory is not the one refused.
+        (four_accounts / "accounts" / ".claude-b" / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": "another"}}), encoding="utf-8")
+        assert _free("main") == "b"
+    finally:
+        accounts_module.REFUSED.clear()
+
+
+def test_an_account_refused_when_read_is_left_out_of_the_switch(
+        four_accounts: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_probe(a: accounts_module.Account, timeout: float = 120) -> accounts_module.ProbeResult:
+        return accounts_module.ProbeResult(a.name, accounts_module.CaseInsensitiveDict(), refused=a.name == "b")
+
+    monkeypatch.setattr(accounts_module, "probe_account", fake_probe)
+    try:
+        a = accounts_module.select_free_account("main", live=True)
+        assert a is not None and a.name == "c"
+        assert [x.name for x in accounts_module.refused_accounts()] == ["b"]
+    finally:
+        accounts_module.REFUSED.clear()

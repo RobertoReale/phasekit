@@ -195,3 +195,27 @@ def test_no_hook_of_the_project_runs_in_a_read_only_session(monkeypatch) -> None
     cmd = models.convert_to_agent_command(["-p", "x", *review._read_only_common("agy:gemini-3-pro", "high")])
     assert cmd.args.count("--settings") == 1
     assert "disableAllHooks" not in cmd.args[cmd.args.index("--settings") + 1]
+
+
+def test_a_pass_over_a_clause_that_is_not_met_is_a_fail() -> None:
+    v = review.review_verdict("DONE WHEN: MET - stored - a.py:1\n"
+                              "- **DONE WHEN: NOT MET** - the last review is PASS - report.md:9 says FAIL\n\n"
+                              "VERDICT: PASS")
+    assert v.verdict == "FAIL"
+    assert "report.md:9 says FAIL" in v.findings and "a.py:1" not in v.findings
+
+
+@pytest.mark.parametrize("text", [
+    "DONE WHEN: MET - stored - a.py:1\nVERDICT: PASS",
+    "DONE WHEN: NOT CHECKED - pytest passes - needs a command\nVERDICT: PASS",
+    "The clause that was not met is met now.\nVERDICT: PASS",
+    "VERDICT: PASS",
+])
+def test_a_pass_stays_a_pass_with_no_unmet_clause(text: str) -> None:
+    assert review.review_verdict(text).verdict == "PASS"
+
+
+def test_a_fail_keeps_its_findings_and_the_unmet_clauses() -> None:
+    v = review.review_verdict("DONE WHEN: NOT MET - stored - a.py:1\nVERDICT: FAIL\n1. a.py:2 - wrong - shown")
+    assert v.verdict == "FAIL"
+    assert "1. a.py:2 - wrong - shown" in v.findings and "DONE WHEN: NOT MET - stored" in v.findings

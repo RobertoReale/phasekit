@@ -118,6 +118,19 @@ def test_the_reviewer_is_asked_for_a_verdict_line(repo, phasekit):
     assert "End your final message with a line that reads exactly VERDICT: PASS or VERDICT: FAIL." in prompt
 
 
+def test_the_reviewer_is_asked_about_every_clause_of_the_done_when(repo, phasekit):
+    work_branch(repo)
+    review(phasekit, PK_REVIEWS="PASS")
+    prompt = phasekit.fake_file("prompts.txt")
+    assert 'the "Done when" section' in prompt, prompt
+    for state in ("MET", "NOT MET", "NOT CHECKED"):
+        assert f"DONE WHEN: {state} - " in prompt, prompt
+    # A plan in another language names its own label.
+    set_config(repo, planSections=["Problema", "Fatto quando"])
+    review(phasekit, PK_REVIEWS="PASS")
+    assert 'the "Fatto quando" section' in phasekit.fake_file("prompts.txt")
+
+
 def test_a_review_changes_nothing(repo, phasekit):
     work_branch(repo)
     head = git(repo, "rev-parse", "HEAD")
@@ -344,6 +357,20 @@ def test_auto_stops_on_a_failing_review(empty_repo, phasekit, state):
     assert "What to do: Read the findings and the review log (" in note
     assert "phasekit reply A.1 -File <answer>" in note
     assert any("A.1 : review FAIL" in line for line in state.journal())
+
+
+@pytest.mark.area("runs", "sequence")
+def test_auto_stops_on_a_pass_over_a_done_when_that_is_not_met(empty_repo, phasekit, state):
+    # 2026-12-24: a task whose Done when was false was reviewed PASS, merged and ticked.
+    add_plan(empty_repo, settings={"review": True}, good=True)
+    r = auto(phasekit, PK_REVIEWS="UNMET")
+    assert r.code == 1, r.output
+    assert calls(phasekit) == ["run sonnet medium", "review opus high"]
+    assert not merged(empty_repo)
+    note = state.stopped()
+    assert "Why: the independent review rejected A.1\n" in note, note
+    assert "DONE WHEN: NOT MET - the last review is PASS - work.txt:1 says FAIL" in note, note
+    assert "DONE WHEN: MET" not in note, note
 
 
 @pytest.mark.area("runs", "sequence")

@@ -418,3 +418,52 @@ def test_fenced_code_blocks_do_not_truncate_task_sections_or_trigger_headings(re
     assert "  **Done when.** the setting is stored and read." in steps.lines, steps.output
 
 
+
+
+# ---------------------------------------------------------------------------
+# A Change that may give up, and a Done when that does not say so
+# ---------------------------------------------------------------------------
+
+def reviewed(change: str, done: str) -> str:
+    return f"### A.1 - Review\n\n**Problem.** It gives up after 3 tries.\n\n**Change.** {change}\n\n**Done when.** {done}"
+
+
+# The task of 2026-12-24: it stopped after its rounds, was merged, and its Done when was false.
+ROUNDS = ("Run up to three review rounds, fixing between them. Stop at the first PASS, or after 3 rounds,\n"
+          "reporting what is left.")
+GIVES_UP = ("task A.1 may give up (\"{0}\") but its 'Done when' does not say what happens then: "
+            "add an \"or\" branch to it, or have the task stop and ask")
+
+
+@pytest.mark.area("plan")
+@pytest.mark.parametrize("change,done,clause", [
+    (ROUNDS, "the last review of each course is PASS with no blocker or major open.", "after 3 rounds"),
+    ("Fix it; after at most five more attempts, give up.", "it passes.", "after at most five more attempts"),
+    ("Try the new API. If it is not there, stop and report.", "the API answers.", "stop and report"),
+])
+def test_a_task_that_may_give_up_without_saying_so_is_a_warning(repo, phasekit, change, done, clause):
+    make(repo, section=reviewed(change, done))
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    assert lint_findings(r) == [finding("warning", "PLAN.md line 5", GIVES_UP.format(clause))], r.output
+
+
+@pytest.mark.area("plan")
+@pytest.mark.parametrize("change,done", [
+    (ROUNDS, "the last review is PASS, or three rounds were held and report.md lists what is left."),
+    (ROUNDS, "every round is in report.md."),
+    ("Retry a request after 3 attempts with a longer wait.", "the request is retried."),
+    ("Rename the setting.", "the setting is renamed."),
+])
+def test_a_give_up_that_the_done_when_covers_is_fine(repo, phasekit, change, done):
+    make(repo, section=reviewed(change, done))
+    r = phasekit("lint")
+    assert r.code == 0, r.output
+    assert lint_findings(r) == [], r.output
+
+
+@pytest.mark.area("plan")
+def test_a_task_already_done_is_not_asked_how_it_gives_up(repo, phasekit):
+    make(repo, section=reviewed(ROUNDS, "the last review is PASS."), ledger="- [x] A.1 the only task")
+    r = phasekit("lint")
+    assert lint_findings(r) == [], r.output

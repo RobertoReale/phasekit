@@ -559,6 +559,15 @@ attempt wrote. The account is set aside for six hours, the run moves to another 
 `CLAUDE_CONFIG_DIR` pointing at the account, `claude`, then `/login`. Choosing the account by
 hand afterwards (`phasekit account <name>`) lifts the six hours.
 
+**A subscription that cannot be used** ("Claude Code can't use your Claude subscription, usually
+because a payment is past due"): the account is logged in, and no reset or retry brings it back.
+Its record sets it aside for six hours as an expired login's does, and the run that met it never
+switches to it again on its own. The run moves to another account or to `limitFallback`; with
+neither it stops at once and says to fix the billing (https://claude.ai/settings/billing). An
+account refused when a switch reads it is skipped before anything runs on it, with a line in the
+journal, and `phasekit account -Live` shows it as `refused (billing)`. Once it is paid,
+`phasekit account <name>` puts it back in use.
+
 **A wait that another account ends.** While the run waits for a spent account's reset, it
 looks again every minute. Choosing another account by hand ends the wait; so does a new
 login in the waited-on account's directory (its record was about the old login). With

@@ -558,6 +558,60 @@ def _structure_findings(lines: list[str], outline: Outline, labels: list[str], p
     return out
 
 
+_SECTION_LABEL = re.compile(r"^\s*(?:\*\*|__)(?P<label>[^*_]+?)[.:]?(?:\*\*|__)")
+_ROUNDS = (r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+){0,2}"
+           r"(?:rounds?|tries|try|attempts?|iterations?|passes)\b")
+_AFTER_ROUNDS = re.compile(rf"\bafter\s+(?:at most\s+|up to\s+)?{_ROUNDS}", _I)
+_STOPS = re.compile(r"\b(?:stop|give up|giving up|report(?:ing)?)\b", _I)
+_STOP_AND_REPORT = re.compile(r"\bstop and report\b", _I)
+# A Done when that says what happens then: an "or" branch, or a word on the rounds themselves.
+# A bare "or" is not one: "no blocker or major open".
+_OTHER_BRANCH = re.compile(r"[,;]\s*or\b|\beither\b|\botherwise\b|\bunless\b|\bwhichever\b|"
+                           r"\b(?:rounds?|tries|attempts?|iterations?)\b|\breport(?:s|ed)?\b", _I)
+
+
+def _labelled_text(body: list[str], *labels: str) -> str:
+    """The prose of the sections of a task that carry one of `labels`, as one line."""
+    out: list[str] = []
+    inside = False
+    for _, line in _iter_unfenced(body):
+        m = _SECTION_LABEL.match(line)
+        if m:
+            inside = any(m["label"].strip().casefold() == label.casefold() for label in labels)
+        if inside:
+            out.append(line)
+    return re.sub(r"\s+", " ", " ".join(out))
+
+
+def _give_up_clause(change: str) -> str:
+    """The words with which a task's Change lets the agent stop without succeeding; "" when none do."""
+    for sentence in re.split(r"(?<=[.!?])\s+", change):
+        m = _STOP_AND_REPORT.search(sentence) or (_AFTER_ROUNDS.search(sentence) if _STOPS.search(sentence) else None)
+        if m:
+            return m.group(0)
+    return ""
+
+
+def _give_up_findings(outline: Outline, ledger: CaseInsensitiveDict[bool], plan_name: str) -> list[Finding]:
+    """
+    The tasks still to do whose Change allows giving up while their Done when has no branch for it:
+    the agent stops as it was told, and the task's own condition is false (2026-12-24). It reads
+    the English labels and words of templates/DRAFT.md, so a plan in another language gets none.
+    """
+    out: list[Finding] = []
+    for task_id, ticked in ledger.items():
+        if ticked or task_id not in outline.targets:
+            continue
+        t = outline.targets[task_id]
+        done = _labelled_text(t.body, "Done when")
+        clause = _give_up_clause(_labelled_text(t.body, "Change", "What to do"))
+        if done and clause and not _OTHER_BRANCH.search(done):
+            out.append(_warning(f"{plan_name} line {t.line + 1}",
+                                f"task {task_id} may give up (\"{clause}\") but its 'Done when' does not say what "
+                                "happens then: add an \"or\" branch to it, or have the task stop and ask"))
+    return out
+
+
 def _sequence_findings(config: Config, ledger: CaseInsensitiveDict[bool],
                        plan_name: str) -> tuple[list[Finding], list[SequenceEntry]]:
     """The sequence against the ledger and the prompts."""
@@ -661,6 +715,7 @@ def lint_plan(config: Config) -> list[Finding]:
     labels = [label for label in config.plan_sections if label]
     ledger: CaseInsensitiveDict[bool] = CaseInsensitiveDict()
     out += _structure_findings(lines, outline, labels, plan_name, ledger)
+    out += _give_up_findings(outline, ledger, plan_name)
     out += plan_reference_findings(config, outline, list(ledger), plan_name)
     sequence_findings, seq = _sequence_findings(config, ledger, plan_name)
     out += sequence_findings

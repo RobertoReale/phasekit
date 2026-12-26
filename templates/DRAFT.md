@@ -131,7 +131,8 @@ When the person agrees with the outline, write:
   - a task: `### <key>.<n> — <title>`, with the sections **Problem.** (or **Spec.**),
     **Change.** (or **What to do.**), **Blast radius.** (or **Scope.**) and **Done when.**
     "Done when" is an observable condition, ideally a command and its output; a feeling is
-    not one.
+    not one. If the Change lets the agent give up ("after 3 rounds"), the Done when says what
+    counts as done then, or the task stops and asks.
   - the ledger, at the end: one `- [ ] <key>.<n> <title>` row per task, in order.
   Every task is one commit. A task that would take more than about a hundred requests is
   two tasks. Write the invariants with their reasons.

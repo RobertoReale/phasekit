@@ -190,6 +190,19 @@ def wait_for_log_count(text, count, seconds=60.0):
         time.sleep(0.1)
 
 
+def billing_refusal(sid):
+    """
+    A subscription Claude Code cannot use, as it said so on 2026-12-23: its words in the result,
+    beside a timing block whose 502 is milliseconds, not an HTTP status.
+    """
+    print('{"timings":{"resume_live_check_ms":502,"x":1},"session_id":"' + sid + '"}')
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": sid, "result":
+                      "Claude Code can't use your Claude subscription, usually because a payment is past due · "
+                      "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
+                      "or use an Anthropic API key instead"}, ensure_ascii=False, separators=(",", ":")))
+    return 1
+
+
 DRAFT_MARKER = "You are turning a verified report into tasks of a phasekit plan."
 DRAFT_FIX_MARKER = "phasekit checked the plan you wrote and found these problems."
 
@@ -284,6 +297,8 @@ def main():
         add_content(os.path.join(fake, "probes.txt"), "%s %s" % (acct, get_arg(a, "--model")))
         sid = str(uuid.uuid4())
         print('{"type":"system","subtype":"init","session_id":"' + sid + '","cwd":"."}')
+        if acct.lower() in [x.lower() for x in list_env("PK_CLAUDE_BILLING_ACCOUNTS")]:
+            return billing_refusal(sid)
         shares = dict(x.split("=", 1) for x in list_env("PK_PROBE") if "=" in x)
         if acct.lower() not in {k.lower() for k in shares}:
             print('{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"' + sid + '"}')
@@ -339,6 +354,10 @@ def main():
         print('{"is_error":true,"terminal_reason":"api_error","result":"Failed to authenticate: '
               'OAuth session expired and could not be refreshed","type":"result","session_id":"' + sid + '"}')
         return 1
+    # PK_CLAUDE_BILLING_ACCOUNTS: those accounts are logged in, but their subscription is refused.
+    if lowered in [x.lower() for x in list_env("PK_CLAUDE_BILLING_ACCOUNTS")] and kind != "review":
+        print(init)
+        return billing_refusal(sid)
     # PK_CLAUDE_LIMIT_KINDS=resume: only those kinds of call meet the limit (a fix round, say).
     spent_kind = kind in [x.lower() for x in list_env("PK_CLAUDE_LIMIT_KINDS")]
     # PK_CLAUDE_LIMIT_MODELS=sonnet: only calls on those models meet it.
@@ -609,6 +628,9 @@ def main():
         v = verdicts[count - 1] if count <= len(verdicts) else "PASS"
         if v.upper() == "NONE":
             text = "I looked around and have opinions."
+        elif v.upper() == "UNMET":
+            text = ("Looked at the diff.\n\nDONE WHEN: MET - the setting is stored - work.txt:1\n"
+                    "DONE WHEN: NOT MET - the last review is PASS - work.txt:1 says FAIL\n\nVERDICT: PASS")
         else:
             text = "Looked at the diff.\n\nVERDICT: %s\n1. work.txt:1 - the work is wrong - the task says so" % v
 
