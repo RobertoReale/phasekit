@@ -7,6 +7,8 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
 ### Added
 
 - **`phasekit lint` warns about a way out the "Done when" does not know about**: a task still to
@@ -494,7 +496,8 @@ history records it (2026-08-25 to 2026-11-17). It was never tagged: all of it sh
 - Licensed under Apache 2.0; versions published before 15 November 2026 remain available
   under MIT.
 
-[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/RobertoReale/phasekit/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/RobertoReale/phasekit/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/RobertoReale/phasekit/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/RobertoReale/phasekit/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/RobertoReale/phasekit/compare/v2.1.1...v2.2.0

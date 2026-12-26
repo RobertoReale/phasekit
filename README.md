@@ -81,6 +81,25 @@ Or by hand: `phasekit init` writes the files from the templates; set the **gates
 ([docs/writing-a-plan.md](https://github.com/RobertoReale/phasekit/blob/main/docs/writing-a-plan.md)), then `phasekit lint`, `phasekit gates`,
 `phasekit run 0` and, once you have read its commits, `phasekit merge 0`.
 
+## From an audit to the fixes
+
+[blindjury](https://github.com/RobertoReale/blindjury) has two agents audit a project without
+seeing each other's work, and a third check their reports. Its verdict ends with an index of the
+verified issues, which phasekit turns into a plan. In a project that has its `phasekit.json`
+(`phasekit init`, the gates set) and a clean tree:
+
+```sh
+blindjury run -r claude:opus -r codex -j claude:opus -p audit.md -w . -a full -o ../audit
+phasekit draft -File ../audit/issues.json   # one task or a "Not planned" line for every issue
+# read PLAN.md, then commit the files it names
+phasekit auto -Detach
+```
+
+Keep the audit's folder outside the repository, as here: `draft` wants a clean tree. The two
+tools share only that file, so any report that ends with the same index works. Read the plan
+before `auto`: a judge can be wrong, and this is the cheapest place to notice
+([guide](https://github.com/RobertoReale/phasekit/blob/main/docs/guide.md#a-plan-from-an-audit-phasekit-draft--file)).
+
 ## How a sequence runs
 
 `phasekit auto` walks the targets listed in `phasekit.json`: run the agent on its branch,
