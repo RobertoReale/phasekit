@@ -19,6 +19,10 @@ version you are running, and every agent log opens with the same line.
   with `PHASEKIT_HOME` or `PHASEKIT_CLAUDE_HOME` of its own, they showed those of the window they
   were typed in. `phasekit account` still lists and chooses that window's, and now says so when the
   run going on in the project uses others, with the variables to set to reach them.
+- **The forecast no longer counts on a `limitFallback` that is spent too.** With one set, it waited
+  for no reset, even while the fallback's own quota was gone for days, and gave a date too early. A
+  run now writes down until when an Antigravity model is spent; with every model of the list spent,
+  the forecast waits for Claude's resets until the first is back, and the allowance line says so.
 
 ## [2.4.0] - 2026-12-26
 

@@ -379,9 +379,9 @@ What phasekit does, measured against agy 1.5.9:
   Antigravity, so a fix round on the other CLI starts a fresh session over the branch,
   told what was rejected.
 - **A spent quota is a wait.** When agy reports one (`RESOURCE_EXHAUSTED`, "quota"), the
-  run waits and resumes the same conversation. agy announces no reset time, so the wait is
-  `waitMinutes`, repeated up to `maxRetries`; for a weekly limit raise those, or let the
-  sequence stop.
+  run waits and resumes the same conversation. The wait lasts until the reset agy announces
+  ("Resets in 4h34m50s"); with none announced it is `waitMinutes`, repeated up to
+  `maxRetries`: for a weekly limit raise those, or let the sequence stop.
 
 `phasekit spend` counts Antigravity's usage too (each response's own token count). The
 forecast's allowance model and `phasekit account` are Claude's only.

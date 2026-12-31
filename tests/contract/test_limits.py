@@ -710,8 +710,14 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
     guard_fakes(env)
     proc = subprocess.Popen(phasekit.command + ["auto"], cwd=str(empty_repo), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
+    quotas = state.log_dir / "auto-quota-spent.json"
     try:
         assert _fallback_wait_started(state, proc, timeout=300), state.journal()
+        # What the forecast reads: the fallback is spent until the reset it announced.
+        spent = json.loads(quotas.read_text(encoding="utf-8"))
+        assert list(spent) == [FALLBACK], spent
+        left = datetime.fromisoformat(spent[FALLBACK]) - datetime.now(timezone.utc)
+        assert timedelta(hours=4) < left < timedelta(hours=5), spent
         # The wait says whose quota it is, and that a Claude account ends it hours sooner
         # (2026-12-31). Which one is back first depends on how far off main's "resets 9pm" is.
         waiting = json.loads((state.log_dir / "auto-limit-wait.json").read_text(encoding="utf-8"))
@@ -737,7 +743,7 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
 
 
 @pytest.mark.area("streams", "runs", "sequence")
-def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, phasekit):
+def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, phasekit, state):
     """
     Measured on 2026-12-03: an account's record held its 5-hour reset, but its weekly window was
     read as full until Friday; switching to it at that reset only met the limit again. A window
@@ -749,8 +755,13 @@ def test_an_account_whose_week_is_read_as_spent_is_not_switched_to(empty_repo, p
     write(phasekit.home / "account-readings.json", json.dumps({"b": {"login": None, "windows": {
         "five_hour": {"used": 0.0, "resetsAt": now + 3600, "readAt": now},
         "seven_day": {"used": 1.0, "resetsAt": now + 3 * 86400, "readAt": now}}}}))
+    # A record left by an earlier stop: the fallback works again, so the forecast may count on it.
+    quotas = state.log_dir / "auto-quota-spent.json"
+    quotas.parent.mkdir(parents=True, exist_ok=True)
+    write(quotas, json.dumps({FALLBACK: (datetime.now(timezone.utc) + timedelta(hours=9)).isoformat()}))
     r = auto(phasekit, PK_CLAUDE_LIMIT_ACCOUNTS=".claude")
     assert r.code == 0, r.output
+    assert json.loads(quotas.read_text(encoding="utf-8")) == {}
     assert merged(empty_repo)
     assert calls(phasekit) == ["run sonnet medium", "agy-fresh claude-opus-fake "], calls(phasekit)
     assert ".claude-b" not in accounts_used(phasekit), accounts_used(phasekit)

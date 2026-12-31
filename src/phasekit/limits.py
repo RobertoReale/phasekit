@@ -11,6 +11,7 @@ functions of legacy/pwsh/lib/PhaseKit.ps1 (PLAN.md 3.10).
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import math
 import os
@@ -27,7 +28,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from phasekit import accounts, agent, loopguard, models, streams, testhooks
 from phasekit import prompt as prompt_module
-from phasekit.config import Config, claude_env_command, ps_str, ps_truthy
+from phasekit.config import Config, atomic_write_bytes, claude_env_command, ps_str, ps_truthy
 from phasekit.failures import NOT_A_JSON_VALUE, NOT_MILLISECONDS, STATUS_FIELD
 from phasekit.gates import join_path, write_auto_progress, write_host
 from phasekit.lessons import _NET_WS, ieq, lower_invariant, net_len, net_trim
@@ -296,6 +297,48 @@ def limit_wait_file(log_dir: str) -> str:
     connection), under which account and until when. There only while the wait lasts.
     """
     return os.path.join(log_dir, "auto-limit-wait.json")
+
+
+def quota_file(log_dir: str) -> str:
+    """
+    `auto-quota-spent.json`: the Antigravity models a run found spent, and until when. Only the
+    forecast reads it: a run always tries the model again.
+    """
+    return os.path.join(log_dir, "auto-quota-spent.json")
+
+
+def read_spent_quotas(log_dir: str) -> dict[str, datetime]:
+    """Model, lower case -> when its quota is expected back (local). What cannot be read is left out."""
+    try:
+        with open(quota_file(log_dir), encoding="utf-8-sig") as f:
+            raw = json.loads(f.read())
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, datetime] = {}
+    for model, until in raw.items() if isinstance(raw, dict) else ():
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            at = datetime.fromisoformat(ps_str(until))
+            out[lower_invariant(model)] = at.astimezone().replace(tzinfo=None) if at.tzinfo is not None else at
+    return out
+
+
+def note_quota(log_dir: str, model: str, until: datetime | None) -> None:
+    """
+    Writes down that an Antigravity model's quota is spent until `until`, or, with None, that
+    the model works. Never raises: the record is only the forecast's.
+    """
+    if not log_dir or models.agent_backend(model) != "agy":
+        return
+    with contextlib.suppress(Exception):
+        spent = read_spent_quotas(log_dir)
+        key = lower_invariant(model)
+        if until is None and key not in spent:
+            return
+        spent.pop(key, None)
+        if until is not None:
+            spent[key] = until
+        body = {m: at.astimezone(timezone.utc).isoformat(timespec="seconds") for m, at in sorted(spent.items())}
+        atomic_write_bytes(quota_file(log_dir), (json.dumps(body) + "\n").encode("utf-8"))
 
 
 def _add_content(path: str, value: str) -> None:
@@ -724,6 +767,8 @@ def invoke_agent_retries(cfg: Config, phase: str, first_args: list[str], log_pat
             return exit_code
         exit_code = resumed
 
+    if exit_code == 0 and ieq(agent.AGENT.backend, "agy"):
+        note_quota(cfg.log_dir, retries.model, None)
     return exit_code
 
 
@@ -745,6 +790,7 @@ class _Retries:
         self.allow_credits = allow_credits
         self.stall = stall
         self.live = list(common)
+        self.model = next((ps_str(v) for flag, v in itertools.pairwise(common) if flag == "--model"), "")
         self.attempt = 0
         self.restarts = 0
         self.switches = 0
@@ -845,6 +891,11 @@ class _Retries:
         # Said once, in the journal and as a notice; the sequence skips agy from here on.
         if reason == "auth" and ieq(agent.AGENT.backend, "agy"):
             set_agent_login_gone("agy", cfg, phase)
+
+        # Written down before the target is handed on or waits: the forecast must not count on it.
+        if reason == "limit" and ieq(agent.AGENT.backend, "agy"):
+            minutes = announced_wait_minutes(tail, signal) or cfg.wait_minutes
+            note_quota(cfg.log_dir, self.model, datetime.now() + timedelta(minutes=minutes))
 
         if reason in ("limit", "auth", "billing") and ieq(agent.AGENT.backend, "claude"):
             switched = self._switch_account(reason, signal, tail)

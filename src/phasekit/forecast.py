@@ -256,10 +256,11 @@ class WalkAllowance:
 
 
 def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], now: float,
-                  overhead_minutes: float = 8) -> Walk:
+                  overhead_minutes: float = 8, free_from: float | None = None) -> Walk:
     """
     Invoke-ForecastWalk: the work, (minutes, usd) pieces, walked through the windows minute by
     minute of work. A full window stops the clock until its reset; one of unknown size never does.
+    From `free_from` on (unix seconds) no window does: a limitFallback that is spent is back then.
     """
     t = now
     wins: list[_WalkWindow] = []
@@ -281,6 +282,9 @@ def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], no
         guard = 0
         while left > 0.5 and guard < 100000:
             guard += 1
+            if free_from is not None and t >= free_from:
+                t += left
+                break
             # Windows that ended give their room back.
             for w in wins:
                 if w.end is not None and t >= w.end:
@@ -293,7 +297,7 @@ def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], no
                 if w.end is None and not w.fixed:
                     w.end = t + w.length
 
-            step = left
+            step = left if free_from is None else min(left, free_from - t)
             blocked: _WalkWindow | None = None
             for w in wins:
                 if w.end is not None:
@@ -310,7 +314,7 @@ def forecast_walk(work: list[tuple[float, float]], allowance: dict[str, Any], no
             if blocked is not None:
                 if blocked.end is None:
                     blocked.end = t + blocked.length
-                t = blocked.end
+                t = blocked.end if free_from is None else min(blocked.end, free_from)
                 waits += 1
                 continue
 
@@ -355,6 +359,8 @@ class Forecast:
     slow: Finish | None = None
     # The median agent time of the targets measured, which the typical walk gives each target.
     typical_target: float | None = None
+    # Every model of limitFallback has spent its quota: when the first is back (local).
+    fallback_back: datetime | None = None
 
 
 @dataclass
@@ -365,13 +371,17 @@ class _Sample:
 
 
 def completion_forecast(rows: list[Row], history: SpendIndex, recent: int = 12, at: datetime | None = None,
-                        elsewhere: str = "none") -> Forecast:
+                        elsewhere: str = "none", fallback_back: datetime | None = None,
+                        claude_back: datetime | None = None) -> Forecast:
     """
     Get-CompletionForecast: when the sequence ends, from the last `recent` finished targets. A
     target on another model is priced by the model ratio; one already running owes what is left
     of a typical one, never less than a tenth. `elsewhere` says where the work goes when the
     measured allowance is full: 'none' (it waits), 'account' (a free account, an empty
-    allowance), 'fallback' (limitFallback: nothing waits).
+    allowance), 'fallback' (limitFallback: nothing waits). `fallback_back` is when a limitFallback
+    whose quota is spent too is back: until then the work waits for Claude's resets, after it for
+    none. With `elsewhere` 'back' every Claude account is spent as well and the first is back at
+    `claude_back`, on an empty allowance: the work starts at the sooner of the two.
     """
     moment = at if at is not None else phasekit_now()
     now = to_unix(moment)
@@ -406,21 +416,25 @@ def completion_forecast(rows: list[Row], history: SpendIndex, recent: int = 12, 
         overhead = median
 
     allowance = allowance_model(history, now)
+    free_from = to_unix(fallback_back) if fallback_back is not None else None
+    start = now
+    if free_from is not None and claude_back is not None:
+        start = max(now, min(free_from, to_unix(claude_back)))
     walk_allowance: dict[str, Any]
     if elsewhere == "fallback":
         walk_allowance = {"five_hour": None, "seven_day": None}
-    elif elsewhere == "account":
+    elif elsewhere in ("account", "back"):
         walk_allowance = {}
         for kind, hours in ALLOWANCE_WINDOW_HOURS.items():
             a = allowance.get(kind)
             # A five-hour window opens with the first request; a week is assumed to start now.
             walk_allowance[kind] = WalkAllowance(size=a.size if a is not None else None, used=0.0,
-                                                 resets_at=now + hours * 3600.0 if kind == "seven_day" else None)
+                                                 resets_at=start + hours * 3600.0 if kind == "seven_day" else None)
     else:
         walk_allowance = dict(allowance)
 
     result = Forecast(now=from_unix(now), samples=len(samples), overhead_minutes=overhead, elsewhere=elsewhere,
-                      allowance=allowance)
+                      allowance=allowance, fallback_back=fallback_back)
     if not samples:
         return result
 
@@ -444,8 +458,9 @@ def completion_forecast(rows: list[Row], history: SpendIndex, recent: int = 12, 
                     c = max(c - h.usd, c * 0.1)
             work.append((m, c))
             total += m
-        walk = forecast_walk(work, walk_allowance, now, overhead)
-        setattr(result, which, Finish(finish=from_unix(walk.finish), waits=walk.waits, work_minutes=total))
+        walk = forecast_walk(work, walk_allowance, start, overhead, free_from)
+        waits = walk.waits + (1 if start > now else 0)
+        setattr(result, which, Finish(finish=from_unix(walk.finish), waits=waits, work_minutes=total))
     return result
 
 
@@ -545,7 +560,11 @@ def format_forecast_lines(forecast: Forecast | None, walking: bool = True,
             reset = ", resets " + invariant(to_local(from_unix(a.resets_at)), fmts.reset)
         parts.append(f"{label} {net_percent0(a.used)} used{reset}")
     after = {"fallback": "; when spent, limitFallback takes over, so the forecast waits for no reset",
-             "account": "; a free account takes over now"}.get(forecast.elsewhere.lower(), "")
+             "account": "; a free account takes over now",
+             "back": "; every account is spent"}.get(forecast.elsewhere.lower(), "")
+    if forecast.fallback_back is not None:
+        after += (f"; limitFallback is spent until {invariant(forecast.fallback_back, fmts.reset)}, "
+                  "so the forecast waits for resets until then")
     lines.append(Line("  allowance " + "   ".join(parts) + "   (estimated, account in use" + after + ")",
                       "DarkGray"))
     return lines
@@ -929,17 +948,44 @@ def dashboard_frame(config: Config, targets: str | list[str] | None = None, live
                  waiting=waiting, ended=ended, total_spend=total_spend)
 
 
+def _fallback_back(config: Config) -> datetime | None:
+    """
+    When the first model of limitFallback is back, with every one of them known to be spent.
+    None when one can take over now, which is what a model never found spent is taken for, and
+    for a project whose own model is not Claude's: the allowance walked is not the one it uses.
+    """
+    from phasekit.limits import read_spent_quotas
+
+    if agent_backend(ps_str(config.model)) != "claude":
+        return None
+    spent = read_spent_quotas(config.log_dir)
+    backs = [spent.get(lower_invariant(ps_str(f).strip())) for f in config.limit_fallback if ps_truthy(f)]
+    known = [b for b in backs if b is not None and b > phasekit_now()]
+    return min(known) if known and len(known) == len(backs) else None
+
+
 def _frame_forecast(config: Config, rows: list[Row]) -> Forecast | None:
     """The allowance-aware estimate: a failure here must never cost the rest of the dashboard."""
     try:
         history = usage_history(config.log_dir)
-        if any(ps_truthy(f) for f in config.limit_fallback):
+        fallback = any(ps_truthy(f) for f in config.limit_fallback)
+        fallback_back = _fallback_back(config) if fallback else None
+        if fallback_back is not None and accounts_module.usable_claude_account() is None:
+            # Nothing to run on. The fallback's wait ends at the first Claude account back, with
+            # or without switchAccounts, and that one starts on an empty window.
+            soonest = accounts_module.soonest_back("")
+            if soonest is not None:
+                return completion_forecast(rows, history, elsewhere="back", fallback_back=fallback_back,
+                                           claude_back=soonest[1])
+        if fallback and fallback_back is None:
             elsewhere = "fallback"
         elif config.switch_accounts and accounts_module.select_free_account(
                 accounts_module.active_account().name) is not None:
             elsewhere = "account"
         else:
             elsewhere = "none"
+        if fallback_back is not None:
+            return completion_forecast(rows, history, elsewhere=elsewhere, fallback_back=fallback_back)
         return completion_forecast(rows, history, elsewhere=elsewhere)
     except Exception:  # pwsh: catch { $forecast = $null }
         return None

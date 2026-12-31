@@ -11,6 +11,7 @@ from phasekit import accounts as accounts_module
 from phasekit import config as config_module
 from phasekit import forecast as forecast_module
 from phasekit import git as git_module
+from phasekit import limits as limits_module
 from phasekit import models as models_module
 from phasekit import plan as plan_module
 from phasekit import usage as usage_module
@@ -151,3 +152,109 @@ def test_lint_warns_on_lowercase_mm_date_format_without_hh_or_mm(tmp_path: Path)
         )
         ok_findings = plan_module.lint_plan(config_module.load_config(str(cfg_path)))
         assert not any("did you mean 'MM' for month?" in f.message for f in ok_findings)
+
+
+HOUR = 3600.0
+
+
+def test_a_walk_waits_for_no_reset_once_the_fallback_is_back() -> None:
+    now = 1_700_000_000.0
+    spent = {
+        "five_hour": forecast_module.WalkAllowance(size=50.0, used=1.0, resets_at=now + 4 * HOUR),
+        "seven_day": forecast_module.WalkAllowance(size=None, used=0.0, resets_at=None),
+    }
+
+    def walk(minutes: float, usd: float, free_from: float | None) -> forecast_module.Walk:
+        return forecast_module.forecast_walk([(minutes, usd)], spent, now, 0, free_from)
+
+    # The fallback back first ends the wait; back later, Claude's own reset does.
+    assert walk(60, 5, now + 2 * HOUR) == forecast_module.Walk(finish=now + 3 * HOUR, waits=1)
+    assert walk(60, 5, now + 9 * HOUR) == forecast_module.Walk(finish=now + 5 * HOUR, waits=1)
+    # Two hours fill the window again: the fallback, back by then, takes over an hour later.
+    assert walk(180, 75, now + 7 * HOUR) == forecast_module.Walk(finish=now + 8 * HOUR, waits=2)
+    assert walk(180, 75, None) == forecast_module.Walk(finish=now + 10 * HOUR, waits=2)
+    # Already back: the same as no window at all.
+    assert walk(180, 75, now) == forecast_module.Walk(finish=now + 3 * HOUR, waits=0)
+
+
+def _fallback_project(tmp_path: Path, monkeypatch, **settings) -> config_module.Config:
+    root = tmp_path / "home" / "accounts"
+    for folder in (".claude", ".claude-b"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / ".credentials.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PHASEKIT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PHASEKIT_CLAUDE_HOME", str(root))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("PHASEKIT_NOW", raising=False)
+    accounts_module.set_active_account("main")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    t = datetime.now().timestamp() - 7200
+    history = usage_module.new_spend_index([], [])
+    history.targets["A.1"] = usage_module.TargetUsage(target="A.1", active=60.0, usd=5.0, first_t=t, last_t=t + HOUR)
+    monkeypatch.setattr(forecast_module, "usage_history", lambda _d: history)
+    options = {"model": "opus", "limit_fallback": ["agy:one", "agy:Two"], "switch_accounts": True, **settings}
+    return config_module.Config(config_path=str(tmp_path / "phasekit.json"), config_dir=str(tmp_path),
+                                working_dir=str(tmp_path), code_dir=str(tmp_path), log_dir=str(logs), **options)
+
+
+def _row(target: str, state: str) -> forecast_module.Row:
+    return forecast_module.Row(target=target, label="", about="", model="opus", effort="high", context=0,
+                               custom=False, note=None, state=state, commits=0, attempts=1, minutes=60.0,
+                               latest=None, first=None, last=None)
+
+
+def _forecast(cfg: config_module.Config) -> forecast_module.Forecast:
+    f = forecast_module._frame_forecast(cfg, [_row("A.1", "done"), _row("A.2", "queued")])
+    assert f is not None and f.typical is not None
+    return f
+
+
+def test_the_forecast_counts_on_the_fallback_until_every_model_of_it_is_spent(tmp_path: Path, monkeypatch) -> None:
+    cfg = _fallback_project(tmp_path, monkeypatch)
+    now = datetime.now()
+    assert _forecast(cfg).elsewhere == "fallback"
+    limits_module.note_quota(cfg.log_dir, "agy:one", now + timedelta(hours=64))
+    assert _forecast(cfg).elsewhere == "fallback"  # the second model can still take over
+    limits_module.note_quota(cfg.log_dir, "agy:two", now + timedelta(hours=70))
+    f = _forecast(cfg)
+    assert f.elsewhere == "account" and f.fallback_back is not None
+    assert abs(f.fallback_back - (now + timedelta(hours=64))) < timedelta(seconds=2)
+    text = forecast_module.format_forecast_lines(f)[1].text
+    assert "limitFallback is spent until" in text and "takes over, so" not in text, text
+    # A model that works again, or a reset gone by, and the fallback counts again.
+    limits_module.note_quota(cfg.log_dir, "agy:one", None)
+    assert _forecast(cfg).elsewhere == "fallback"
+    limits_module.note_quota(cfg.log_dir, "agy:one", now - timedelta(minutes=1))
+    assert _forecast(cfg).elsewhere == "fallback"
+
+
+def test_with_everything_spent_the_forecast_starts_at_the_first_one_back(tmp_path: Path, monkeypatch) -> None:
+    # 2026-12-31: agy spent for 64 hours, account b back in under four; the date ignored both.
+    cfg = _fallback_project(tmp_path, monkeypatch, limit_fallback=["agy:one"])
+    now = datetime.now()
+    accounts_module.set_account_limited("main", now + timedelta(hours=9))
+    accounts_module.set_account_limited("b", now + timedelta(hours=4))
+
+    def ends_in() -> float:
+        f = _forecast(cfg)
+        assert f.elsewhere == "back" and f.typical is not None and f.typical.waits == 1
+        assert "every account is spent; limitFallback is spent until" in forecast_module.format_forecast_lines(f)[1].text
+        return (f.typical.finish.timestamp() - now.timestamp()) / HOUR - f.overhead_minutes / 60
+
+    limits_module.note_quota(cfg.log_dir, "agy:one", now + timedelta(hours=64))
+    assert abs(ends_in() - 5) < 0.02  # four hours to b, one of work
+    limits_module.note_quota(cfg.log_dir, "agy:one", now + timedelta(hours=2))
+    assert abs(ends_in() - 3) < 0.02  # the fallback is back first
+
+
+def test_a_quota_record_that_cannot_be_read_changes_nothing(tmp_path: Path, monkeypatch) -> None:
+    cfg = _fallback_project(tmp_path, monkeypatch, limit_fallback=["agy:one"])
+    for text in ("", "not json", "[1]", '{"agy:one": "soon"}', '{"agy:one": null}', '{"agy:one": 5}'):
+        Path(limits_module.quota_file(cfg.log_dir)).write_text(text, encoding="utf-8")
+        assert _forecast(cfg).elsewhere == "fallback", text
+    # Only Antigravity's quotas are kept here, and a broken record is written over.
+    limits_module.note_quota(cfg.log_dir, "sonnet", datetime.now() + timedelta(hours=1))
+    assert limits_module.read_spent_quotas(cfg.log_dir) == {}
+    limits_module.note_quota(cfg.log_dir, "agy:one", datetime.now() + timedelta(hours=1))
+    assert list(limits_module.read_spent_quotas(cfg.log_dir)) == ["agy:one"]

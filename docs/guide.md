@@ -597,8 +597,10 @@ and the weekly one, the way the run will meet them:
 - **When the work can go elsewhere.** The size of a window is measured from every account's
   logs together; how full it is, from the account in use. With `limitFallback` set, a spent Claude allowance hands the
   target to the fallback instead of stopping it, so the walk waits for no reset, and the
-  allowance line says so. With `switchAccounts` and another account free now, the walk
-  starts on an empty allowance.
+  allowance line says so. Once a run has found every model of the list spent, the walk waits
+  for Claude's resets until the first of them is back, and the line says until when; with
+  every Claude account spent too, it starts when the first of all these is back. With
+  `switchAccounts` and another account free now, the walk starts on an empty allowance.
 
 It assumes the machine stays on and no stop waits for a person: the pace so far, above, is
 the reading that includes those.
@@ -610,6 +612,9 @@ phasekit forecast -Json     # the same as JSON, local ISO times, for another too
 
 The logs are parsed once and cached in `usage-cache.json` in the log directory, keyed by
 each file's name, size and write time, so only the log being written is read again.
+
+A run writes the Antigravity models it finds spent, and until when, in `auto-quota-spent.json`
+in the log directory. Only the forecast reads it: a run always tries the model again.
 
 The dashboard remembers nothing else: every number is read fresh from the repository, the
 plan and the log directory. That is what makes it honest about a run it
