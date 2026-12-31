@@ -353,6 +353,17 @@ def run_detached(args: argparse.Namespace, word: str) -> int:
 
 def run_status(args: argparse.Namespace) -> int:
     """Invoke-Status: the repository, the account, the tree, the ledger and the last log. Exit 0."""
+    from phasekit.sequence_state import runner_accounts
+
+    cfg = load_or_throw(args)
+    if cfg is None:
+        return 1
+    with runner_accounts(cfg):
+        return _status(args, cfg)
+
+
+def _status(args: argparse.Namespace, cfg: config_module.Config) -> int:
+    """run_status, once it sees the accounts the run going on uses."""
     from datetime import datetime
 
     from phasekit import accounts as accounts_module
@@ -363,9 +374,6 @@ def run_status(args: argparse.Namespace) -> int:
     from phasekit import resilience as resilience_module
     from phasekit import streams as streams_module
 
-    cfg = load_or_throw(args)
-    if cfg is None:
-        return 1
     date_fmt = getattr(args, "date_format", None) or cfg.date_format
     try:
         fmts = forecast_module.date_formats(date_fmt)
@@ -598,6 +606,7 @@ def run_account(args: argparse.Namespace) -> int:
                        "then /login")
         write_host("  A run waiting out a usage limit resumes within a minute; a conversation already")
         write_host("  working keeps its account until it stops. Interactive sessions are not affected.")
+        _note_other_accounts(args)
         write_host("")
         return 0
 
@@ -660,8 +669,31 @@ def run_account(args: argparse.Namespace) -> int:
     write_host("")
     write_host("  Switch:  phasekit account <name or email>    or    phasekit account next")
     write_host("  Add:     phasekit account add [<name>]   (Claude Code opens on it to log in)")
+    _note_other_accounts(args)
     write_host("")
     return 0
+
+
+def _note_other_accounts(args: argparse.Namespace) -> None:
+    """
+    `account`, typed in a project whose run going on was started with other account variables:
+    what it lists and chooses is not that run's, and nothing else would say so.
+    """
+    from phasekit import gates as gates_module
+    from phasekit import resilience as resilience_module
+    from phasekit.sequence_state import runner_accounts
+
+    with contextlib.suppress(config_module.ConfigError, OSError):
+        path = getattr(args, "config", None) or config_module.find_config()
+        if not path:
+            return
+        with runner_accounts(config_module.load_config(path)) as env:
+            if env is None:
+                return
+        gates_module.write_host("")
+        gates_module.write_host("  NOTE: the run going on in this project uses other accounts than the ones above.")
+        gates_module.write_host("  phasekit dashboard shows its own; to list or choose them here, set these first:")
+        gates_module.write_host(f"    {resilience_module._assignments(env)}")
 
 
 def _add_account(name: str | None) -> int:
@@ -878,9 +910,11 @@ def _frame_or_throw(cfg: config_module.Config, targets: str | None) -> forecast_
     from phasekit import forecast as forecast_module
     from phasekit import git as git_module
     from phasekit import models as models_module
+    from phasekit.sequence_state import runner_accounts
 
     try:
-        return forecast_module.dashboard_frame(cfg, targets)
+        with runner_accounts(cfg):
+            return forecast_module.dashboard_frame(cfg, targets)
     except (models_module.SequenceError, git_module.GitError, OSError, ValueError) as exc:
         throw(str(exc))
         return None
@@ -943,6 +977,7 @@ def run_dashboard(args: argparse.Namespace) -> int:
 
     from phasekit import forecast as forecast_module
     from phasekit.dashboard import _NullMethodCall, screen_width, show_dashboard
+    from phasekit.sequence_state import runner_accounts
 
     cfg = load_or_throw(args)
     if cfg is None:
@@ -975,7 +1010,8 @@ def run_dashboard(args: argparse.Namespace) -> int:
             drawn = True
         out: list[str] = []
         try:
-            show_dashboard(frame, out, screen_width(), date_format=date_fmt)
+            with runner_accounts(cfg):  # the emails it shows are those accounts' too
+                show_dashboard(frame, out, screen_width(), date_format=date_fmt)
         except _NullMethodCall as exc:
             write_stdout("".join(f"{line}\n" for line in out))
             throw(str(exc))

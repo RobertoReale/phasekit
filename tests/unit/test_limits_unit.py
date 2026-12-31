@@ -97,6 +97,56 @@ def test_wait_until_deadline_wakes_early_when_account_limit_is_cleared(tmp_path:
     assert len(sleeps) == 1
 
 
+def test_the_countdown_says_whose_limit_it_is_and_which_account_ends_the_wait(tmp_path: Path, monkeypatch) -> None:
+    # 2026-12-31: agy's quota was back in 64 hours, account b in under four. Every line of the
+    # countdown gave the 64 hours, and none said whose they were.
+    home = tmp_path / "home"
+    for d in (".claude", ".claude-b"):
+        (home / "accounts" / d).mkdir(parents=True)
+        (home / "accounts" / d / ".credentials.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PHASEKIT_HOME", str(home))
+    monkeypatch.setenv("PHASEKIT_CLAUDE_HOME", str(home / "accounts"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    start = datetime.now().replace(microsecond=0)
+    clock = [start]
+
+    class FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0] if tz is None else clock[0].astimezone(tz)
+
+    def fake_sleep(_seconds: float) -> None:
+        clock[0] += timedelta(minutes=16)
+
+    def countdown(until: datetime, **kwargs) -> str:
+        clock[0] = start
+        said: list[str] = []
+        monkeypatch.setattr(limits, "write_host", said.append)
+        limits.wait_until_deadline(until, **kwargs)
+        return next(line for line in said if "still waiting" in line)
+
+    accounts_module.set_account_limited("main", start + timedelta(hours=9))
+    accounts_module.set_account_limited("b", start + timedelta(hours=3))
+    monkeypatch.setattr(limits, "datetime", FakeDateTime)
+    monkeypatch.setattr(limits.time, "sleep", fake_sleep)
+    monkeypatch.setattr(limits, "write_auto_progress", lambda *a, **k: None)
+    # The wait's length is what the countdown is about, not what ends it.
+    monkeypatch.setattr(limits, "_check_watch_claude", lambda _log: False)
+    monkeypatch.setattr(limits, "_check_wait_break", lambda *a: False)
+    b_back = f"(resuming ~{start + timedelta(hours=3):%d/%m/%Y %H:%M} under account b, back first)"
+
+    line = countdown(start + timedelta(hours=8), quota="Antigravity (agy)", watch_claude=True)
+    assert line == f"[phasekit] ... still waiting out the usage limit on Antigravity (agy), 164 min to go {b_back}"
+    line = countdown(start + timedelta(hours=8), account="main", switch_accounts=True)
+    assert line == f"[phasekit] ... still waiting out the usage limit on account main, 164 min to go {b_back}"
+    # Without switchAccounts no other account ends the wait; nor does one that is back later.
+    own = f"(resuming ~{start + timedelta(hours=2):%d/%m/%Y %H:%M})"
+    for switch in (False, True):
+        line = countdown(start + timedelta(hours=2), account="main", switch_accounts=switch)
+        assert line == f"[phasekit] ... still waiting out the usage limit on account main, 104 min to go {own}"
+
+
 def test_push_notice_sanitizes_newlines_in_headers(monkeypatch) -> None:
     captured: list[urllib.request.Request] = []
 

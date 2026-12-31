@@ -384,6 +384,28 @@ def test_the_account_back_first_is_named_only_when_every_one_is_spent(four_accou
     assert back is not None and back[0].name == "d"
 
 
+def test_with_no_account_left_out_the_first_back_of_all_is_named(four_accounts: Path) -> None:
+    # What a fallback model's wait asks: any Claude account that comes back ends it.
+    from datetime import datetime, timedelta
+
+    now = datetime.now()
+    accounts_module.set_account_limited("main", now + timedelta(minutes=10))
+    for name in ("b", "c"):
+        accounts_module.set_account_limited(name, now + timedelta(hours=1))
+    assert accounts_module.soonest_back("") is None, "d is usable: that wait ends at its first look"
+    accounts_module.set_account_limited("d", now + timedelta(hours=1))
+    back = accounts_module.soonest_back("")
+    assert back is not None and back[0].name == "main"
+
+
+def test_other_account_variables_are_other_accounts_only_when_they_name_other_places(four_accounts: Path) -> None:
+    here = accounts_module.account_environment()
+    assert accounts_module.same_accounts(here)
+    assert accounts_module.same_accounts({**here, "CLAUDE_CONFIG_DIR": "/elsewhere/.claude-b"})
+    assert not accounts_module.same_accounts({**here, "PHASEKIT_HOME": str(four_accounts / "studio")})
+    assert not accounts_module.same_accounts({**here, "PHASEKIT_CLAUDE_HOME": str(four_accounts / "studio")})
+
+
 def test_created_dir_key_preserves_case_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     accounts_module._CREATED_ACCOUNT_DIRS.clear()
     monkeypatch.setattr(os.path, "normcase", lambda p: p)

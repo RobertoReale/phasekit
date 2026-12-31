@@ -492,6 +492,67 @@ def test_a_wait_that_another_account_ends_says_when_and_under_which(sandbox, pha
     assert "the run at A.2 waits out a usage limit, resuming ~10/06/2026 10:45 under account b" in status, status
 
 
+@pytest.mark.area("forecast", "limits", "runs")
+def test_a_fallback_wait_says_whose_quota_and_which_account_ends_it(sandbox, phasekit):
+    # The fallback's quota is back at 11:15, b at 10:45, and the run goes back to Claude then.
+    repo, logs = dashboard_repo(sandbox)
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "",
+                                               "quota": "Antigravity (agy)",
+                                               "until": "2026-06-10T11:15:00", "switchTo": "b",
+                                               "switchAt": "2026-06-10T10:45:00", "pid": os.getpid(),
+                                               "machine": socket.gethostname()})
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    assert ("            usage limit on Antigravity (agy): resumes ~10/06/2026 10:45 under b (in 15m)"
+            in out.splitlines()), out
+
+
+@pytest.mark.area("forecast", "limits", "runs")
+def test_the_dashboard_shows_the_accounts_of_the_run_going_on_not_the_windows(sandbox, phasekit):
+    """
+    2026-12-31: a run started with a PHASEKIT_HOME and PHASEKIT_CLAUDE_HOME of its own. A dashboard
+    typed in another window showed that window's accounts, and `phasekit account` chose among them
+    with nothing saying that the run would not see the choice. Python version only.
+    """
+    repo, logs = dashboard_repo(sandbox)
+    studio = sandbox / "studio"
+    for home, uuid, email in ((phasekit.home / "accounts", "u-ada", "ada@example.com"),
+                              (studio / "accounts", "u-bob", "bob@example.com")):
+        write(home / ".claude" / ".credentials.json", "{}")
+        write(home / ".claude" / ".claude.json",
+              '{"oauthAccount": {"accountUuid": "%s", "emailAddress": "%s"}}' % (uuid, email))
+    put_log(logs / "phase-A.2-20260610-100000.log", in_progress(fixture("claude.log")), datetime(2026, 6, 10, 10, 5, 0))
+    wait_marker(logs, "auto-limit-wait.json", {"target": "A.2", "reason": "limit", "account": "main",
+                                               "until": "2026-06-10T11:15:00", "pid": os.getpid(),
+                                               "machine": socket.gethostname()})
+    from phasekit.agent import process_start
+
+    started = process_start(os.getpid())
+    assert started is not None
+    mark = {"pid": os.getpid(), "machine": socket.gethostname(), "target": "A.2",
+            "pidStart": datetime.fromtimestamp(started).isoformat(), "started": "2026-06-10T09:14:58",
+            "env": {"PHASEKIT_HOME": str(studio), "PHASEKIT_CLAUDE_HOME": str(studio / "accounts")}}
+    write(logs / "auto-running.json", json.dumps(mark) + "\n")
+
+    code, out = render(phasekit, "dashboard", env=frozen())
+    assert code == 0, out
+    assert "usage limit on bob@example.com: resumes" in out and "ada@example.com" not in out, out
+    note = "NOTE: the run going on in this project uses other accounts than the ones above."
+    for command in (("account",), ("account", "main")):
+        code, out = render(phasekit, *command, env=frozen())
+        assert code == 0 and note in out, out
+        assert f"PHASEKIT_HOME={studio}" in out, out
+    assert (phasekit.home / "account").exists() and not (studio / "account").exists()
+
+    # The same accounts as this window's, or no run going on: nothing to say.
+    mark["env"] = {"PHASEKIT_HOME": str(phasekit.home), "PHASEKIT_CLAUDE_HOME": str(phasekit.home / "accounts"),
+                   "CLAUDE_CONFIG_DIR": "/elsewhere"}
+    write(logs / "auto-running.json", json.dumps(mark) + "\n")
+    code, out = render(phasekit, "account", env=frozen())
+    assert code == 0 and "NOTE:" not in out, out
+
+
 @pytest.mark.area("forecast", "runs")
 def test_a_wait_marker_left_by_a_process_that_is_gone_is_ignored(sandbox, phasekit):
     # A runner killed mid-wait leaves its marker: nothing waits any more.

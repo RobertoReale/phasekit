@@ -517,7 +517,7 @@ def test_an_agy_quota_with_a_reset_time_waits_until_that_time(empty_repo, phasek
         assert len(now) == 1, dashboard.output
         assert now[0].startswith("  now       A.1") and now[0].endswith("waiting for a reset"), dashboard.output
         # The date is shown when the reset falls on another day.
-        assert re.search(r"usage limit: resumes ~(\d\d/\d\d/\d{4} )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
+        assert re.search(r"usage limit on Antigravity \(agy\): resumes ~(\d\d/\d\d/\d{4} )?\d\d:\d\d \(in 4h 3\dm\)", dashboard.output), \
             dashboard.output
         # Killed mid-wait, the runner left its marker behind: nothing waits any more.
         after = phasekit("dashboard")
@@ -581,7 +581,8 @@ def test_a_wait_with_every_account_spent_says_which_comes_back_first(empty_repo,
     assert seen.get("switchTo") == "b", seen
     at = datetime.fromisoformat(seen["switchAt"])
     assert abs((at.astimezone(timezone.utc) - back).total_seconds()) < 2, seen
-    assert journal_has(state, "account b is back first: the run carries on under it at"), state.journal()
+    assert journal_has(state, "The allowance spent is account main's. Every other account is spent too; "
+                              "account b is back first: the run carries on under it at"), state.journal()
     runner.join(timeout=600)
     assert not runner.is_alive()
     r = result["r"]
@@ -711,6 +712,13 @@ def test_a_fallback_wait_ends_when_a_claude_account_is_usable_again(empty_repo, 
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
     try:
         assert _fallback_wait_started(state, proc, timeout=300), state.journal()
+        # The wait says whose quota it is, and that a Claude account ends it hours sooner
+        # (2026-12-31). Which one is back first depends on how far off main's "resets 9pm" is.
+        waiting = json.loads((state.log_dir / "auto-limit-wait.json").read_text(encoding="utf-8"))
+        assert waiting["quota"] == "Antigravity (agy)" and waiting["switchTo"] in ("main", "b"), waiting
+        assert journal_has(state, "The quota spent is Antigravity (agy)'s. Every Claude account is spent too; "
+                                  f"account {waiting['switchTo']} is back first: the run carries on under it at"), \
+            state.journal()
         records = json.loads(limits_file.read_text(encoding="utf-8"))
         records["b"]["until"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
         write(limits_file, json.dumps(records))

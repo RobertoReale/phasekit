@@ -533,6 +533,11 @@ one allowance. Runs keep the account they use; with `"switchAccounts": true` the
 one when another is spent, or `phasekit account <name>` picks it now. As many accounts as you
 like can be added this way. (Python version.)
 
+**A run with accounts of its own.** A run started with `PHASEKIT_HOME` or `PHASEKIT_CLAUDE_HOME`
+set keeps its accounts, choice and records there. `phasekit dashboard`, `forecast` and `status` show
+that run's accounts from any window; `phasekit account` lists and chooses those of the window it is
+typed in, and says so when the project's run going on uses others, with the variables to set first.
+
 The choice is stored in `~/.phasekit/account` and concerns phasekit only: interactive
 sessions keep whatever `CLAUDE_CONFIG_DIR` says. An account must have been logged in once
 — start `claude` with `CLAUDE_CONFIG_DIR` pointing at it and run `/login`.
@@ -574,9 +579,12 @@ login in the waited-on account's directory (its record was about the old login).
 `"switchAccounts": true` it also looks at every other account, and one whose record no longer
 applies (a new login, or a reset that has passed) is switched to at once, with a line in the
 journal: `account main is usable again - switched to it, the wait on b ends`. When every
-account is spent, the wait says which one comes back first and when (`account d is back
-first: the run carries on under it at ~15:30`), and the dashboard's `now` and `phasekit
-status` give that time, not the reset of the account the run waits on. Two account
+account is spent, the wait says whose allowance it waits for and which account comes back first
+and when (`The allowance spent is account b's. Every other account is spent too; account d is back
+first: the run carries on under it at ~15:30`), and the dashboard's `now`, `phasekit status` and
+the line repeated every 15 minutes give that time, not the reset of the account the run waits on.
+The wait of a `limitFallback` model on its own quota says the same: `The quota spent is
+Antigravity (agy)'s`, then the Claude account whose return ends it. Two account
 directories logged into the same subscription share one allowance, so switching between
 them gains nothing; `phasekit doctor` warns about that. The Python version acts on it too:
 a limit met under one directory sets aside every directory holding the same login, a switch

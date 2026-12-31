@@ -7,6 +7,19 @@ version you are running, and every agent log opens with the same line.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A wait says whose limit it is, and which account ends it.** While the last model of
+  `limitFallback` waited out its own quota, the console, the log and the dashboard gave only that
+  quota's reset ("resuming at ~03/01/2027 05:37"), 64 hours away and without a name, though the run
+  goes back to Claude as soon as an account is usable, here in under four. The message now names
+  whose allowance is spent, an account's or Antigravity's, and the Claude account back first; the
+  line repeated every 15 minutes says both too, and counts down to the moment the run carries on.
+- **`dashboard`, `forecast` and `status` show the accounts of the run going on.** For a run started
+  with `PHASEKIT_HOME` or `PHASEKIT_CLAUDE_HOME` of its own, they showed those of the window they
+  were typed in. `phasekit account` still lists and chooses that window's, and now says so when the
+  run going on in the project uses others, with the variables to set to reach them.
+
 ## [2.4.0] - 2026-12-26
 
 ### Added

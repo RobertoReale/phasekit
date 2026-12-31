@@ -753,9 +753,10 @@ class Wait:
     target: str
     until: datetime  # local wall clock
     account: str = ""
-    # With switchAccounts and every account spent: the one back first, and when (local).
+    # Every account spent: the one back first, which ends the wait, and when (local).
     switch_to: str = ""
     switch_at: datetime | None = None
+    quota: str = ""  # whose quota is spent when it is no Claude account's: "Antigravity (agy)"
 
     def resumes(self) -> datetime:
         """When the run carries on: under the account back first, when that is sooner."""
@@ -809,7 +810,8 @@ def waiting_state(config: Config) -> Wait | None:
                 if switch_at.tzinfo is not None:
                     switch_at = switch_at.astimezone().replace(tzinfo=None)
         return Wait(kind=reason, target=ps_str(m.get("target")), until=until, account=ps_str(m.get("account")),
-                    switch_to=ps_str(m.get("switchTo")) if switch_at is not None else "", switch_at=switch_at)
+                    switch_to=ps_str(m.get("switchTo")) if switch_at is not None else "", switch_at=switch_at,
+                    quota=ps_str(m.get("quota")))
     return None
 
 

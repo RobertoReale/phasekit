@@ -61,6 +61,24 @@ def with_account_environment(env: dict[str, str], recorded: dict[str, str] | Non
     return out
 
 
+def same_accounts(recorded: dict[str, str]) -> bool:
+    """
+    Whether a process with these account variables sees the accounts this one sees: the same
+    choice and records, in the same directories. CLAUDE_CONFIG_DIR alone is no difference: it
+    only says which account is used while none is chosen.
+    """
+    def places(env: Mapping[str, str]) -> tuple[str, str]:
+        user = os.path.expanduser("~")
+        return (_place(env.get("PHASEKIT_HOME") or os.path.join(user, ".phasekit")),
+                _place(env.get("PHASEKIT_CLAUDE_HOME") or user))
+
+    return places(recorded) == places(os.environ)
+
+
+def _place(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 def account_state_file() -> str:
     """Get-AccountStateFile: `$PHASEKIT_HOME/account`, or `~/.phasekit/account`."""
     home = os.environ.get("PHASEKIT_HOME") or os.path.join(os.path.expanduser("~"), ".phasekit")
@@ -604,7 +622,8 @@ def soonest_back(exclude: str, home_dir: str | None = None) -> tuple[Account, da
     when: where a run waiting out `exclude`'s limit will carry on with switchAccounts, since its
     wait looks at them every minute. None when one is usable already, or none is known. An
     account holding `exclude`'s login is left out: it comes back with it. So is one whose
-    subscription was refused: a payment has no reset. Python version only.
+    subscription was refused: a payment has no reset. With `exclude` empty, of all of them: what
+    ends the wait of a fallback model. Python version only.
     """
     accounts = claude_accounts(home_dir)
     limits = read_account_limits(accounts)

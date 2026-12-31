@@ -15,6 +15,7 @@ import re
 import socket
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -175,6 +176,35 @@ def runner_state(config: Config) -> RunnerState | None:
     return RunnerState(pid=pid, target=ps_str(_prop(m, "target")), started=started,
                        machine=ps_str(_prop(m, "machine")), here=here, alive=alive, argv=argv,
                        env=recorded_environment(_prop(m, "env")))
+
+
+@contextlib.contextmanager
+def runner_accounts(config: Config) -> Iterator[dict[str, str] | None]:
+    """
+    While it lasts, this process sees the accounts of the run going on in this project, when
+    they are not this window's: a runner started with PHASEKIT_HOME or PHASEKIT_CLAUDE_HOME of
+    its own keeps its choice, records and readings there, and a dashboard typed elsewhere would
+    show, and write to, those of other accounts. Yields the runner's variables, or None when
+    nothing had to change.
+    """
+    from phasekit.accounts import ACCOUNT_VARIABLES, account_environment, same_accounts
+
+    runner = None
+    with contextlib.suppress(Exception):
+        runner = runner_state(config)
+    if runner is None or not runner.alive or runner.env is None or same_accounts(runner.env):
+        yield None
+        return
+    saved = account_environment()
+    try:
+        for name in ACCOUNT_VARIABLES:
+            os.environ.pop(name, None)
+        os.environ.update(runner.env)
+        yield runner.env
+    finally:
+        for name in ACCOUNT_VARIABLES:
+            os.environ.pop(name, None)
+        os.environ.update(saved)
 
 
 def _set_runner_mark_unlocked(config: Config, target: str) -> None:

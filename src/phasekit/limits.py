@@ -370,8 +370,23 @@ def _check_watch_claude(log_path: str) -> bool:
     return True
 
 
+def _back_first(account: str, switch_accounts: bool, watch_claude: bool,
+                before: datetime) -> tuple[accounts.Account, datetime] | None:
+    """
+    The Claude account whose return ends this wait, and when, if that is sooner than `before`:
+    another one than `account` with switchAccounts; any of them while a fallback model waits
+    (`watch_claude`), its own quota being no Claude account's. None when no return ends it sooner.
+    """
+    if not (watch_claude or (account and switch_accounts)):
+        return None
+    back = None
+    with contextlib.suppress(Exception):
+        back = accounts.soonest_back("" if watch_claude else account)
+    return back if back is not None and back[1] < before else None
+
+
 def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "", poll_seconds: int = 60,
-                        switch_accounts: bool = False, watch_claude: bool = False) -> None:
+                        switch_accounts: bool = False, watch_claude: bool = False, quota: str = "") -> None:
     """
     Wait-UntilDeadline: sleeps until a wall-clock time in short steps against the clock, which
     a suspended machine cannot make drift. The countdown goes to the log as well, so a wait
@@ -380,7 +395,9 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
     `switch_accounts`, every account is looked at: one whose record no longer applies is chosen
     and the wait ends, said in the log and the journal (2026-11-21). With `watch_claude` (a
     fallback model's wait, Python version only), a Claude account that is usable again ends the
-    wait too: it is made the active one and named in LIMITS.claude_account_back.
+    wait too: it is made the active one and named in LIMITS.claude_account_back. `quota` names
+    whose allowance is waited for when it is not a Claude account's; the countdown says whose it
+    is, and counts down to the return of the account that ends the wait first, when one does.
     """
     last_note = datetime.now()
     account_dir = None
@@ -401,8 +418,13 @@ def wait_until_deadline(deadline: datetime, log_path: str = "", account: str = "
                                          switch_accounts, had_active_limit):
             break
         if (datetime.now() - last_note).total_seconds() / 60 >= 15:
-            note = (f"{NOTE_MARKER} ... still waiting out the usage limit, {streams._n0(left / 60)} min to go "
-                    f"(resuming ~{deadline:%d/%m/%Y %H:%M})")
+            whose = f" on {quota}" if quota else f" on account {account}" if account else ""
+            back = _back_first(account, switch_accounts, watch_claude, deadline)
+            under = f" under account {back[0].name}, back first" if back else ""
+            at = back[1] if back else deadline
+            to_go = max(0.0, (at - datetime.now()).total_seconds() / 60)
+            note = (f"{NOTE_MARKER} ... still waiting out the usage limit{whose}, {streams._n0(to_go)} min to go "
+                    f"(resuming ~{at:%d/%m/%Y %H:%M}{under})")
             write_host(note)
             if log_path:
                 _add_content(log_path, note)
@@ -970,7 +992,7 @@ class _Retries:
         the run stops here, and `phasekit auto` takes the target back to Claude.
         """
         cfg = self.cfg
-        wait_account = ""
+        wait_account = quota = ""
         switch_to, switch_at = "", None
         watch_claude = (reason != "transient" and LIMITS.watch_claude_accounts
                         and not ieq(agent.AGENT.backend, "claude"))
@@ -988,20 +1010,22 @@ class _Retries:
                     f"(attempt {self.attempt} of {cfg.max_retries}).")
             # Only a spent Claude allowance is worth leaving for another account; agy's quota
             # is not a Claude account's.
-            wait_account = accounts.active_account().name if ieq(agent.AGENT.backend, "claude") else ""
-            # With switchAccounts the wait ends when another account comes back, often hours
-            # before this one: say which and when (2026-12-19: "resuming ~18:52" was read as
-            # three hours lost; the run carried on at 15:30 under the account back first).
-            back = None
-            if wait_account and ps_truthy(cfg.switch_accounts):
-                with contextlib.suppress(Exception):
-                    back = accounts.soonest_back(wait_account)
-                if back is not None and back[1] >= datetime.now() + timedelta(minutes=wait):
-                    back = None
+            if ieq(agent.AGENT.backend, "claude"):
+                wait_account = accounts.active_account().name
+                note += f" The allowance spent is account {wait_account}'s."
+            else:
+                quota = "Antigravity (agy)"
+                note += f" The quota spent is {quota}'s."
+            # The wait ends when another account comes back, often hours before this one: say
+            # which and when (2026-12-19: "resuming ~18:52" was read as three hours lost; the run
+            # carried on at 15:30 under the account back first). So does a fallback's wait
+            # (2026-12-31: agy's reset, 64 hours away, was all it said; b was back in under four).
+            back = _back_first(wait_account, ps_truthy(cfg.switch_accounts), watch_claude,
+                               datetime.now() + timedelta(minutes=wait))
             if back is not None:
                 switch_to, switch_at = back[0].name, back[1]
-                note += (f" Every other account is spent too; account {switch_to} is back first: the run "
-                         f"carries on under it at ~{switch_at:%d/%m/%Y %H:%M}.")
+                note += (f" Every {'Claude' if quota else 'other'} account is spent too; account {switch_to} is "
+                         f"back first: the run carries on under it at ~{switch_at:%d/%m/%Y %H:%M}.")
             elif wait_account and len(accounts.claude_accounts()) - len(accounts.refused_accounts()) > 1:
                 note += " Or carry on now under another account:  phasekit account next"
         # And into the journal, where a person looks first: a wait the machine slept through
@@ -1017,6 +1041,8 @@ class _Retries:
             body: dict[str, object] = {"target": self.phase, "reason": reason, "account": wait_account,
                                        "until": deadline.isoformat(timespec="seconds"), "pid": os.getpid(),
                                        "machine": socket.gethostname()}
+            if quota:
+                body["quota"] = quota
             if switch_at is not None:
                 body["switchTo"] = switch_to
                 body["switchAt"] = switch_at.isoformat(timespec="seconds")
@@ -1027,7 +1053,8 @@ class _Retries:
         try:
             wait_until_deadline(deadline, self.log_path,
                                 "" if reason == "transient" else wait_account,
-                                switch_accounts=ps_truthy(cfg.switch_accounts), watch_claude=watch_claude)
+                                switch_accounts=ps_truthy(cfg.switch_accounts), watch_claude=watch_claude,
+                                quota=quota)
         finally:
             set_machine_awake(off=True)
             with contextlib.suppress(OSError):

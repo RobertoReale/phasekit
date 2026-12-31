@@ -344,7 +344,7 @@ def _dashboard_waiting(frame: forecast_module.Frame, out: list[str],
                 f'            answer by {until}:  phasekit reply {w.target} -Text "..."',
                 f"            the question: {gates_module.join_path(frame.log_dir, 'auto-waiting.txt')}"]
     elif w.kind == "limit":
-        on = under = ""
+        on, under = f" on {w.quota}" if w.quota else "", ""
         if w.account or w.switch_to:
             try:
                 labels = accounts_module.account_labels(accounts_module.claude_accounts())
